@@ -22,7 +22,7 @@ final class GitUsageTest extends TestCase {
 	/**
 	 * The scripts of bin/ that run git.
 	 */
-	const SCRIPTS = array( 'worktree.sh', 'mutate.php', 'hooks/pre-push' );
+	const SCRIPTS = array( 'worktree.sh', 'mutate.php', 'hooks/pre-push', 'install-hooks.sh' );
 
 	/**
 	 * The lines of PHP source on which a program is started with git, or a script that runs git, named in a string.

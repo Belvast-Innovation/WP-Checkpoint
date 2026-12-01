@@ -293,6 +293,74 @@ final class PrePushHookTest extends TestCase {
 		$this->assertSame( 2, $this->installer( $apart )['code'] );
 	}
 
+	/**
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public function places_to_set_it(): array {
+		return array(
+			'in the repository\'s configuration' => array( '', 'elsewhere/hooks' ),
+			'in the user\'s configuration'       => array( '--global ', '/nowhere/hooks' ),
+		);
+	}
+
+	/**
+	 * With core.hooksPath set git does not read the repository's hooks directory: a hook there is not run.
+	 *
+	 * @dataProvider places_to_set_it
+	 */
+	public function test_a_hook_git_would_not_run_is_not_called_installed( string $scope, string $value ): void {
+		$installed = $this->repo . '/.git/hooks/pre-push';
+		$this->install();
+		$this->assertSame( 0, $this->installer( $this->tree, array( '--check' ) )['code'], 'the control: installed, and git reads the directory' );
+		copy( dirname( __DIR__, 3 ) . '/bin/gate.sh', $this->repo . '/bin/real-gate.sh' );
+		$gate = function (): array {
+			return SandboxGit::command( $this->repo, array( 'bash', $this->repo . '/bin/real-gate.sh', 'echo step-ran' ), array( 'WPCHECKPOINT_TEST_OUTPUT' => $this->sandbox . '/out' ) );
+		};
+		$this->assertSame( '', $gate()['stderr'], 'the control: the gate has nothing to say' );
+
+		$this->git( $this->repo, 'config ' . $scope . 'core.hooksPath ' . $value );
+		// The control: git itself does not run the hook now.
+		$push = $this->push( $this->tree, 'HEAD:refs/heads/pushed' );
+		$this->assertSame( 0, $push['code'], $push['stdout'] . $push['stderr'] );
+		$this->assertSame( 0, $this->runs(), 'git did not run the installed hook' );
+		foreach ( array( $this->repo, $this->tree ) as $from ) {
+			$check = $this->installer( $from, array( '--check' ) );
+			$this->assertSame( 3, $check['code'], 'not called installed, as seen from ' . basename( $from ) );
+			$this->assertSame( $value . "\n", $check['stdout'], 'the setting is given' );
+		}
+		$run = $gate();
+		$this->assertSame( 0, $run['code'], 'only a hint: ' . $run['stdout'] . $run['stderr'] );
+		$this->assertStringContainsString( 'core.hooksPath is set to ' . $value . ': git does not run the pre-push hook', $run['stderr'] );
+		$this->assertStringContainsString( 'step 1 passed', $run['stdout'] );
+		// Nothing is installed either, and what is there is left.
+		file_put_contents( $installed, "#!/bin/sh\n# wp-checkpoint pre-push hook, an older one\n" );
+		$before = (string) file_get_contents( $installed );
+		$run    = $this->installer( $this->repo );
+		$this->assertSame( 3, $run['code'], $run['stdout'] . $run['stderr'] );
+		$this->assertStringContainsString( 'Nothing was installed', $run['stderr'] );
+		$this->assertSame( $before, file_get_contents( $installed ) );
+
+		// Unset, the installer and the check are as before.
+		$this->git( $this->repo, 'config ' . $scope . '--unset core.hooksPath' );
+		$run = $this->installer( $this->repo );
+		$this->assertSame( 0, $run['code'], $run['stdout'] . $run['stderr'] );
+		$this->assertSame( 0, $this->installer( $this->tree, array( '--check' ) )['code'] );
+	}
+
+	public function test_a_setting_that_names_the_repository_s_own_hooks_directory_changes_nothing(): void {
+		$this->install();
+		$this->git( $this->repo, 'config core.hooksPath .git/hooks' );
+		$this->assertSame( 0, $this->installer( $this->repo, array( '--check' ) )['code'], 'named as from the working tree' );
+		$this->git( $this->repo, 'config core.hooksPath ' . escapeshellarg( $this->repo . '/.git/../.git/hooks' ) );
+		foreach ( array( $this->repo, $this->tree ) as $from ) {
+			$this->assertSame( 0, $this->installer( $from, array( '--check' ) )['code'], 'named in another spelling, as seen from ' . basename( $from ) );
+		}
+		// The control: git runs the hook there.
+		$push = $this->push( $this->tree, 'HEAD:refs/heads/pushed' );
+		$this->assertSame( 0, $push['code'], $push['stdout'] . $push['stderr'] );
+		$this->assertSame( 1, $this->runs() );
+	}
+
 	public function test_the_gate_says_in_one_line_when_the_hook_is_missing_and_runs_all_the_same(): void {
 		copy( dirname( __DIR__, 3 ) . '/bin/gate.sh', $this->repo . '/bin/real-gate.sh' );
 		$gate = function (): array {

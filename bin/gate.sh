@@ -9,8 +9,18 @@
 #
 # Exit status: 0 when every step passed, else the status of the step that failed.
 #
-# Says in one line when the repository's pre-push hook is missing or is not bin/hooks/pre-push (bin/install-hooks.sh);
-# the gate runs all the same.
+# Says in one line when the repository's pre-push hook is missing or is not bin/hooks/pre-push, or when git would
+# not run it because core.hooksPath names another directory (bin/install-hooks.sh); the gate runs all the same.
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+# A hint, nothing more: the pre-push hook that runs this gate is not part of a clone. Asked before git's environment
+# is removed below: the script asked removes what names a repository itself, and reads git's configuration as a push
+# would find it.
+elsewhere="$(bash "$REPO/bin/install-hooks.sh" --check)"
+case "$?" in
+	1) echo "gate: the pre-push hook is not installed, or is not bin/hooks/pre-push as it is now; run bin/install-hooks.sh" >&2 ;;
+	3) echo "gate: core.hooksPath is set to $elsewhere: git does not run the pre-push hook of this repository's hooks directory, so nothing checks a push; see bin/install-hooks.sh" >&2 ;;
+esac
 
 # git's own environment is not the checks': started from a hook, they would inherit GIT_DIR, and a git command of a
 # test would act on the hook's repository, whatever directory it ran in (tests/Fixtures/SandboxGit.php).
@@ -18,14 +28,8 @@ for name in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
 	unset "$name"
 done
 set -u
-REPO="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${WPCHECKPOINT_TEST_OUTPUT:-$REPO/../wp-checkpoint-test-output}"
 mkdir -p "$OUT" || exit 1
-# A hint, nothing more: the pre-push hook that runs this gate is not part of a clone.
-bash "$REPO/bin/install-hooks.sh" --check
-if [ "$?" -eq 1 ]; then
-	echo "gate: the pre-push hook is not installed, or is not bin/hooks/pre-push as it is now; run bin/install-hooks.sh" >&2
-fi
 if [ "$#" -eq 0 ]; then
 	set -- \
 		'vendor/bin/phpcs' \

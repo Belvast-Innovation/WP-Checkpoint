@@ -3,7 +3,9 @@
 #
 # Usage: bin/install-hooks.sh            install, or replace an older hook of this plugin
 #        bin/install-hooks.sh --check    say nothing; status 0 when the installed hook is bin/hooks/pre-push as it is
-#                                        now, 1 when it is not there or differs, 2 when this is not a working copy
+#                                        now, 1 when it is not there or differs, 2 when this is not a working copy,
+#                                        3 when git would not run it: core.hooksPath names another directory (on the
+#                                        standard output then: that setting's value, and nothing else)
 #
 # The hook goes into the hooks directory of the repository's common directory, so one installation serves the main
 # working copy and every linked worktree. It is not part of a clone: run this once after cloning, and again when
@@ -12,9 +14,21 @@
 # A hook that is there and is not this plugin's (it does not hold the line bin/hooks/pre-push is known by) is left
 # as it is and the installation is refused: move it away first.
 #
-# No git command is run: the common directory is read from the working copy's .git (a directory, or the file a
-# linked worktree has, which names its own directory, whose "commondir" names the common one). Not looked at: a
-# core.hooksPath setting, with which git does not read this hooks directory at all.
+# The common directory is read from the working copy's .git (a directory, or the file a linked worktree has, which
+# names its own directory, whose "commondir" names the common one). With core.hooksPath set, in the repository's
+# configuration or the user's or the system's, git reads that directory for hooks and not this one: git is asked for
+# the setting (the one git command run here, and it only reads), and where it names another directory nothing is
+# installed and nothing is called installed. Without git on the PATH the setting is not known and taken as not set.
+
+# What names a repository to git in the environment is not this script's: started from a hook, a git command here
+# would be answered for the hook's repository, not for this working copy's. What names configuration stays
+# (GIT_CONFIG_*): the setting is asked for as a push from here would find it.
+for name in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
+	case "$name" in
+		GIT_CONFIG_*) ;;
+		*) unset "$name" ;;
+	esac
+done
 set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)" || exit 2
 SOURCE="$REPO/bin/hooks/pre-push"
@@ -37,6 +51,31 @@ if [ -z "$common" ] || [ ! -d "$common" ] || [ ! -f "$common/HEAD" ]; then
 	exit 2
 fi
 target="$common/hooks/pre-push"
+
+# Where git looks for hooks when it is told to look elsewhere: a relative path is one in the working tree.
+elsewhere=''
+if command -v git >/dev/null 2>&1; then
+	elsewhere="$(cd "$REPO" && git config --get core.hooksPath 2>/dev/null)"
+fi
+if [ -n "$elsewhere" ]; then
+	case "$elsewhere" in
+		/*) named="$elsewhere" ;;
+		'~/'*) named="${HOME:-}/${elsewhere#'~/'}" ;;
+		*) named="$REPO/$elsewhere" ;;
+	esac
+	named="$(cd "$named" 2>/dev/null && pwd -P)"
+	if [ -n "$named" ] && [ "$named" = "$(cd "$common/hooks" 2>/dev/null && pwd -P)" ]; then
+		elsewhere=''
+	fi
+fi
+if [ -n "$elsewhere" ]; then
+	if [ "${1:-}" = '--check' ]; then
+		printf '%s\n' "$elsewhere"
+		exit 3
+	fi
+	echo "install-hooks: core.hooksPath is set to $elsewhere: git runs the hooks of that directory and would not run one installed in $common/hooks. Nothing was installed. Unset it (git config --unset core.hooksPath, with --global where it is the user's), then run this again." >&2
+	exit 3
+fi
 
 if [ "${1:-}" = '--check' ]; then
 	[ -f "$target" ] && [ -x "$target" ] && cmp -s "$SOURCE" "$target" && exit 0
