@@ -30,9 +30,10 @@ for name in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
 	esac
 done
 set -u
-REPO="$(cd "$(dirname "$0")/.." && pwd)" || exit 2
+REPO="$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)" || exit 2
 SOURCE="$REPO/bin/hooks/pre-push"
-MARK='wp-checkpoint pre-push hook'
+# The line a hook of this plugin has, whole (bin/hooks/pre-push): a hook that only mentions it is not one.
+MARK='# Installed by bin/install-hooks.sh, which knows a hook of this plugin by this line: wp-checkpoint pre-push hook.'
 
 common=''
 if [ -d "$REPO/.git" ]; then
@@ -53,32 +54,35 @@ fi
 target="$common/hooks/pre-push"
 
 # Where git looks for hooks when it is told to look elsewhere: a relative path is one in the working tree.
+# Set at all is what counts, an empty value too: git then reads no hooks directory.
 elsewhere=''
-if command -v git >/dev/null 2>&1; then
-	elsewhere="$(cd "$REPO" && git config --get core.hooksPath 2>/dev/null)"
-fi
-if [ -n "$elsewhere" ]; then
+is_set=0
+if command -v git >/dev/null 2>&1 && elsewhere="$(cd "$REPO" && git config --get core.hooksPath 2>/dev/null)"; then
+	is_set=1
 	case "$elsewhere" in
+		'') named='' ;;
 		/*) named="$elsewhere" ;;
 		'~/'*) named="${HOME:-}/${elsewhere#'~/'}" ;;
 		*) named="$REPO/$elsewhere" ;;
 	esac
-	named="$(cd "$named" 2>/dev/null && pwd -P)"
+	if [ -n "$named" ]; then
+		named="$(cd "$named" 2>/dev/null && pwd -P)"
+	fi
 	if [ -n "$named" ] && [ "$named" = "$(cd "$common/hooks" 2>/dev/null && pwd -P)" ]; then
-		elsewhere=''
+		is_set=0
 	fi
 fi
-if [ -n "$elsewhere" ]; then
+if [ "$is_set" -eq 1 ]; then
 	if [ "${1:-}" = '--check' ]; then
 		printf '%s\n' "$elsewhere"
 		exit 3
 	fi
-	echo "install-hooks: core.hooksPath is set to $elsewhere: git runs the hooks of that directory and would not run one installed in $common/hooks. Nothing was installed. Unset it (git config --unset core.hooksPath, with --global where it is the user's), then run this again." >&2
+	echo "install-hooks: core.hooksPath is set to \"$elsewhere\": git runs the hooks of that directory and would not run one installed in $common/hooks. Nothing was installed. Unset it (git config --unset core.hooksPath, with --global where it is the user's), then run this again." >&2
 	exit 3
 fi
 
 if [ "${1:-}" = '--check' ]; then
-	[ -f "$target" ] && [ -x "$target" ] && cmp -s "$SOURCE" "$target" && exit 0
+	[ -f "$target" ] && [ ! -L "$target" ] && [ -x "$target" ] && cmp -s "$SOURCE" "$target" && exit 0
 	exit 1
 fi
 if [ "$#" -ne 0 ]; then
@@ -94,7 +98,7 @@ if [ -e "$target" ] || [ -L "$target" ]; then
 		echo "install-hooks: the pre-push hook is installed and is bin/hooks/pre-push as it is now ($target)."
 		exit 0
 	fi
-	if [ ! -f "$target" ] || [ -L "$target" ] || ! grep -qF "$MARK" "$target"; then
+	if [ ! -f "$target" ] || [ -L "$target" ] || ! grep -qxF "$MARK" "$target"; then
 		echo "install-hooks: $target is there and is not this plugin's hook; it was left as it is. Move it away, then run this again." >&2
 		exit 1
 	fi

@@ -185,6 +185,59 @@ final class PrePushHookTest extends TestCase {
 		foreach ( $before as $what => $was ) {
 			$this->assertSame( $was, $after[ $what ], 'the repository\'s ' . $what . ' after its hook ran' );
 		}
+
+		// Another tree is checked, whatever was noted of the first.
+		file_put_contents( $from . '/more.txt', 'another tree' );
+		$this->git( $from, 'add more.txt' );
+		$this->git( $from, 'commit -q -m second' );
+		$other = $this->push( $from, $refspec );
+		$this->assertSame( 0, $other['code'], $other['stdout'] . $other['stderr'] );
+		$this->assertSame( 2, $this->runs(), 'a tree that was not noted is checked' );
+		$this->assertCount( 2, $this->passed() );
+	}
+
+	public function test_the_hook_s_look_at_the_working_tree_writes_no_index(): void {
+		$this->install();
+		$index = $this->repo . '/.git/worktrees/tree/index';
+		$this->git( $this->tree, 'status --porcelain' );
+		// A tracked file with another time: a status that may write refreshes the index for it.
+		$this->assertTrue( touch( $this->tree . '/bin/gate.sh', time() + 120 ) );
+		clearstatcache();
+		$before = hash_file( 'sha256', $index );
+		$push   = $this->push( $this->tree, 'HEAD:refs/heads/pushed' );
+		$this->assertSame( 0, $push['code'], $push['stdout'] . $push['stderr'] );
+		$this->assertSame( 1, $this->runs(), 'the hook ran, and looked at the working tree' );
+		$this->assertSame( $before, hash_file( 'sha256', $index ), 'the hook did not write the index' );
+		// The control: a plain status does.
+		$this->git( $this->tree, 'status --porcelain' );
+		$this->assertNotSame( $before, hash_file( 'sha256', $index ) );
+	}
+
+	public function test_a_tag_with_an_object_of_its_own_is_pushed_when_it_is_of_the_commit_checked_out(): void {
+		$this->install();
+		$this->git( $this->tree, 'tag -a -m first v1' );
+		file_put_contents( $this->tree . '/more.txt', 'a later commit' );
+		$this->git( $this->tree, 'add more.txt' );
+		$this->git( $this->tree, 'commit -q -m second' );
+		$this->git( $this->tree, 'tag -a -m second v2' );
+		$refused = $this->push( $this->tree, 'v1' );
+		$this->assertNotSame( 0, $refused['code'], $refused['stdout'] . $refused['stderr'] );
+		$this->assertStringContainsString( 'not the commit checked out here', $refused['stderr'] );
+		$this->assertSame( 0, $this->runs() );
+		$let = $this->push( $this->tree, 'v2' );
+		$this->assertSame( 0, $let['code'], $let['stdout'] . $let['stderr'] );
+		$this->assertSame( 1, $this->runs(), 'the tag of the commit checked out is checked and pushed' );
+	}
+
+	public function test_a_file_git_was_told_not_to_show_is_seen_all_the_same(): void {
+		$this->install();
+		$this->git( $this->repo, 'config status.showUntrackedFiles no' );
+		file_put_contents( $this->tree . '/left.txt', 'not committed' );
+		$this->assertSame( '', $this->git( $this->tree, 'status --porcelain' ), 'the control: git\'s own status does not show it' );
+		$refused = $this->push( $this->tree, 'HEAD:refs/heads/pushed' );
+		$this->assertNotSame( 0, $refused['code'], $refused['stdout'] . $refused['stderr'] );
+		$this->assertStringContainsString( 'the working tree is not clean', $refused['stderr'] );
+		$this->assertSame( 0, $this->runs() );
 	}
 
 	public function test_a_working_tree_that_is_not_clean_is_not_pushed(): void {
@@ -277,13 +330,21 @@ final class PrePushHookTest extends TestCase {
 		$run = $this->installer( $this->repo );
 		$this->assertSame( 0, $run['code'], $run['stdout'] . $run['stderr'] );
 		$this->assertTrue( is_executable( $installed ) );
-		// Somebody else's hook is left as it is.
-		$other = "#!/bin/sh\n# somebody else's\nexit 0\n";
-		file_put_contents( $installed, $other );
-		$run = $this->installer( $this->repo );
-		$this->assertSame( 1, $run['code'], $run['stdout'] . $run['stderr'] );
-		$this->assertStringContainsString( 'is not this plugin\'s hook', $run['stderr'] );
-		$this->assertSame( $other, file_get_contents( $installed ) );
+		// A link to the hook of a working tree is not the hook installed: it changes with what is checked out there.
+		$this->assertSame( 0, $this->installer( $this->repo, array( '--check' ) )['code'], 'the control: installed' );
+		rename( $installed, $installed . '.aside' );
+		symlink( $source, $installed );
+		$this->assertSame( 1, $this->installer( $this->repo, array( '--check' ) )['code'] );
+		rename( $installed, $installed . '.link' );
+		rename( $installed . '.aside', $installed );
+		// Somebody else's hook is left as it is, one that mentions this plugin's too.
+		foreach ( array( "#!/bin/sh\n# somebody else's\nexit 0\n", "#!/bin/sh\n# my own checks, then the wp-checkpoint pre-push hook by hand\nexit 0\n" ) as $other ) {
+			file_put_contents( $installed, $other );
+			$run = $this->installer( $this->repo );
+			$this->assertSame( 1, $run['code'], $run['stdout'] . $run['stderr'] );
+			$this->assertStringContainsString( 'is not this plugin\'s hook', $run['stderr'] );
+			$this->assertSame( $other, file_get_contents( $installed ) );
+		}
 		// Not a working copy: neither installed nor "missing".
 		$apart = $this->sandbox . '/apart';
 		mkdir( $apart . '/bin/hooks', 0777, true );
@@ -300,6 +361,7 @@ final class PrePushHookTest extends TestCase {
 		return array(
 			'in the repository\'s configuration' => array( '', 'elsewhere/hooks' ),
 			'in the user\'s configuration'       => array( '--global ', '/nowhere/hooks' ),
+			'set to nothing'                     => array( '', '' ),
 		);
 	}
 
@@ -318,7 +380,7 @@ final class PrePushHookTest extends TestCase {
 		};
 		$this->assertSame( '', $gate()['stderr'], 'the control: the gate has nothing to say' );
 
-		$this->git( $this->repo, 'config ' . $scope . 'core.hooksPath ' . $value );
+		$this->git( $this->repo, 'config ' . $scope . 'core.hooksPath ' . escapeshellarg( $value ) );
 		// The control: git itself does not run the hook now.
 		$push = $this->push( $this->tree, 'HEAD:refs/heads/pushed' );
 		$this->assertSame( 0, $push['code'], $push['stdout'] . $push['stderr'] );
@@ -330,10 +392,10 @@ final class PrePushHookTest extends TestCase {
 		}
 		$run = $gate();
 		$this->assertSame( 0, $run['code'], 'only a hint: ' . $run['stdout'] . $run['stderr'] );
-		$this->assertStringContainsString( 'core.hooksPath is set to ' . $value . ': git does not run the pre-push hook', $run['stderr'] );
+		$this->assertStringContainsString( 'core.hooksPath is set to "' . $value . '": git does not run the pre-push hook', $run['stderr'] );
 		$this->assertStringContainsString( 'step 1 passed', $run['stdout'] );
 		// Nothing is installed either, and what is there is left.
-		file_put_contents( $installed, "#!/bin/sh\n# wp-checkpoint pre-push hook, an older one\n" );
+		file_put_contents( $installed, (string) file_get_contents( dirname( __DIR__, 3 ) . '/bin/hooks/pre-push' ) . "# an older version\n" );
 		$before = (string) file_get_contents( $installed );
 		$run    = $this->installer( $this->repo );
 		$this->assertSame( 3, $run['code'], $run['stdout'] . $run['stderr'] );

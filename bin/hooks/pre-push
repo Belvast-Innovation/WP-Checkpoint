@@ -12,12 +12,15 @@
 # - The gate checks the working tree, so what is pushed must be it: the tree is clean and every commit pushed is
 #   the one checked out here. Anything else is refused (push it from where it is checked out).
 # - A tree the hook has passed is not checked again (its hash is in wpcheckpoint-gate-passed beside the hooks).
+#   The note is of the committed tree only: what the gate reads besides it (vendor/, the PHP it runs on, files git
+#   ignores) is not part of it, so the same tree pushed from a working tree where those differ is not checked again.
 set -u
 top="$(git rev-parse --show-toplevel)" || exit 1
 common="$(cd "$(git rev-parse --git-common-dir)" && pwd)" || exit 1
 head="$(git rev-parse HEAD)" || exit 1
 tree="$(git rev-parse 'HEAD^{tree}')" || exit 1
-dirty="$(git --no-optional-locks status --porcelain)" || exit 1
+# Untracked files are asked for whatever the configuration says of them (status.showUntrackedFiles).
+dirty="$(git --no-optional-locks status --porcelain --untracked-files=normal)" || exit 1
 [ -n "${WPCHECKPOINT_HOOK_TRACE:-}" ] && echo "pre-push: git set GIT_DIR for this hook: ${GIT_DIR:-no}" >&2
 
 zero='0000000000000000000000000000000000000000'
@@ -26,7 +29,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 	[ -z "${local_ref:-}" ] && continue
 	[ "$local_sha" = "$zero" ] && continue
 	any=1
-	if [ "$local_sha" != "$head" ]; then
+	# The commit it is of: a tag that has an object of its own names that object, not the commit.
+	commit="$(git rev-parse -q --verify "$local_sha^{commit}" 2>/dev/null </dev/null)" || commit="$local_sha"
+	if [ "$commit" != "$head" ]; then
 		echo "pre-push: $local_ref is at $local_sha, not the commit checked out here ($head); the gate checks the working tree. Push it from where it is checked out." >&2
 		exit 1
 	fi

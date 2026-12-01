@@ -12,14 +12,14 @@
 # Says in one line when the repository's pre-push hook is missing or is not bin/hooks/pre-push, or when git would
 # not run it because core.hooksPath names another directory (bin/install-hooks.sh); the gate runs all the same.
 
-REPO="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)"
 # A hint, nothing more: the pre-push hook that runs this gate is not part of a clone. Asked before git's environment
 # is removed below: the script asked removes what names a repository itself, and reads git's configuration as a push
 # would find it.
 elsewhere="$(bash "$REPO/bin/install-hooks.sh" --check)"
 case "$?" in
 	1) echo "gate: the pre-push hook is not installed, or is not bin/hooks/pre-push as it is now; run bin/install-hooks.sh" >&2 ;;
-	3) echo "gate: core.hooksPath is set to $elsewhere: git does not run the pre-push hook of this repository's hooks directory, so nothing checks a push; see bin/install-hooks.sh" >&2 ;;
+	3) echo "gate: core.hooksPath is set to \"$elsewhere\": git does not run the pre-push hook of this repository's hooks directory, so nothing checks a push; see bin/install-hooks.sh" >&2 ;;
 esac
 
 # git's own environment is not the checks': started from a hook, they would inherit GIT_DIR, and a git command of a
