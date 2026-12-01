@@ -93,7 +93,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$steps    = array();
 		foreach ( $export->steps() as $step ) {
 			if ( $step instanceof FileScanStep ) {
-				$steps[] = new FileScanStep( $resolved['roots'], new Exclusions(), $resolved['warnings'], Manifest::DEFAULT_CHUNK, null, $resolved['states'] );
+				$steps[] = new FileScanStep( $resolved['roots'], new Exclusions(), $resolved['warnings'], Manifest::DEFAULT_CHUNK, null, $resolved['states'], $resolved['sources'] );
 				if ( ! $counted || $before ) {
 					$steps[] = new ClosureStep(
 						'scan_as_before',
@@ -674,7 +674,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( Job::FAILED, $job->status, 'it fails: ' . $job->step . ' ' . wp_json_encode( $job->questions ) );
 		$this->assertSame( RestoreFilesPreflightStep::ID, $job->step, 'in the files preflight: nothing is staged yet' );
 		$this->assertStringContainsString( 'The backup holds files for the "uploads" group under two names', (string) $job->last_error );
-		$this->assertStringContainsString( 'move the directory named uploads that is not the site\'s uploads directory out of its content directory and make a new backup', (string) $job->last_error );
+		$this->assertStringContainsString( 'Make a new backup of the original site with this version of WP Checkpoint: it records each directory\'s files under one name', (string) $job->last_error );
 		$this->assertStringContainsString( 'restore by hand', (string) $job->last_error );
 		$this->assertSame( array(), $job->questions );
 		foreach ( $this->dirs as $group => $dir ) {
@@ -1176,7 +1176,9 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	public function data_states_that_do_not_say_the_group_was_empty(): array {
 		return array(
 			'the directory was not there' => array( 'absent', 'The site the backup was made on did not have 1 of them' ),
-			'the directory was not read'  => array( 'unread', 'Of 1 of them the backup holds no file although it did not find the directory empty' ),
+			'the directory was not read'  => array( 'unread', 'Of 1 of them the backup holds no file and does not say what the directory held when it was made' ),
+			'it had entries and none of its files was archived' => array( 'not-archived', 'Of 1 of them the backup holds no file although the directory was read and was not empty when the backup was made' ),
+			'a state of a later version'  => array( 'half-read', 'Of 1 of them the backup says something this version of WP Checkpoint does not understand' ),
 		);
 	}
 
@@ -1258,7 +1260,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			'its directory is a link the scan refuses'      => array( 'refused', 'unread' ),
 			'a file is where its directory should be'       => array( 'file', 'unread' ),
 			'its directory is another group\'s directory'   => array( 'merged', 'unread' ),
-			'its directory holds a directory and no file'   => array( 'dirs-only', 'unread' ),
+			'its directory holds a directory and no file'   => array( 'dirs-only', 'not-archived' ),
 			'its directory is not there'                    => array( 'gone', 'absent' ),
 		);
 	}
@@ -1938,19 +1940,29 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	}
 
 	/**
-	 * Where WordPress itself puts a directory under a setting, and what the export would call it. The settings are
-	 * the real ones (the option, the filter), read through the functions the export reads; the files of the cases
-	 * that follow are in the sandbox, in a layout of the same shape: this is not a round trip on a site set up so.
+	 * Where WordPress itself puts a directory under a setting, as the export reads it: relative to the WordPress
+	 * directory, or to the content directory as "wp-content/", when inside one; else as it is. The settings are the
+	 * real ones (the option, the filter), read through the functions the export reads; the files of the cases that
+	 * follow are in the sandbox, in a layout of the same shape: this is not a round trip on a site set up so.
 	 *
 	 * @param string $group Group.
-	 * @return string The archive prefix.
+	 * @return string Where the site has the group.
 	 */
 	private static function exported_as( string $group ): string {
-		$given = ScanRoots::site_directories_as_given();
-		return ScanRoots::prefix( $group, rtrim( \WPCheckpoint\Support\Paths::normalize( (string) $given[ $group ] ), '/' ), rtrim( \WPCheckpoint\Support\Paths::normalize( ABSPATH ), '/' ), rtrim( \WPCheckpoint\Support\Paths::normalize( WP_CONTENT_DIR ), '/' ) );
+		$given   = rtrim( \WPCheckpoint\Support\Paths::normalize( (string) ScanRoots::site_directories_as_given()[ $group ] ), '/' );
+		$abspath = rtrim( \WPCheckpoint\Support\Paths::normalize( ABSPATH ), '/' );
+		$content = rtrim( \WPCheckpoint\Support\Paths::normalize( WP_CONTENT_DIR ), '/' );
+		if ( 0 === strpos( $given, $abspath . '/' ) ) {
+			return substr( $given, strlen( $abspath ) + 1 );
+		}
+		return 0 === strpos( $given, $content . '/' ) ? 'wp-content/' . substr( $given, strlen( $content ) + 1 ) : $given;
 	}
 
 	public function test_wordpress_puts_uploads_and_themes_where_the_settings_say_and_the_export_names_them_so(): void {
+		// Whatever the settings say, the archive path of a group is its own (the layouts that follow are archives
+		// written before that, by where the directory was).
+		$this->assertSame( 'wp-content/uploads', ScanRoots::prefix( 'uploads' ) );
+		$this->assertSame( 'wp-content/themes', ScanRoots::prefix( 'themes' ) );
 		$this->assertSame( 'wp-content/uploads', self::exported_as( 'uploads' ), 'the control: the default' );
 		$this->assertSame( 'wp-content/themes', self::exported_as( 'themes' ), 'the control: the default' );
 		try {
@@ -1962,7 +1974,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			$this->assertSame( 'wp-content/media', self::exported_as( 'uploads' ) );
 			update_option( 'upload_path', $this->sandbox . '/outside' );
 			wp_upload_dir( null, false, true );
-			$this->assertSame( 'wp-content/uploads', self::exported_as( 'uploads' ), 'outside both: under the canonical name' );
+			$this->assertSame( \WPCheckpoint\Support\Paths::normalize( $this->sandbox . '/outside' ), self::exported_as( 'uploads' ), 'outside both' );
+			$this->assertSame( \WPCheckpoint\Support\Paths::normalize( $this->sandbox . '/outside' ), ScanRoots::resolve( array( 'uploads' ) )['sources']['uploads'], 'and the export notes where the site has it' );
 		} finally {
 			delete_option( 'upload_path' );
 			wp_upload_dir( null, false, true );

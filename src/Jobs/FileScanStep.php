@@ -97,9 +97,11 @@ final class FileScanStep implements Step {
 	 * @param int                                                                             $chunk_bytes   Content chunk size (bounds the largest indexable file).
 	 * @param callable|null                                                                   $clean         Text cleaner for where a root that is a link leads; null: not shown.
 	 * @param array<string, string>                                                           $unscanned     The groups ScanRoots::resolve() gave no root, with what is known of each (its "states").
+	 * @param array<string, string>                                                           $sources       Where the site has each group (its "sources").
 	 */
-	public function __construct( array $roots, Exclusions $exclusions, array $root_warnings = array(), int $chunk_bytes = Manifest::DEFAULT_CHUNK, $clean = null, array $unscanned = array() ) {
+	public function __construct( array $roots, Exclusions $exclusions, array $root_warnings = array(), int $chunk_bytes = Manifest::DEFAULT_CHUNK, $clean = null, array $unscanned = array(), array $sources = array() ) {
 		$this->unscanned     = $unscanned;
+		$this->sources       = $sources;
 		$this->roots         = $roots;
 		$this->exclusions    = $exclusions;
 		$this->root_warnings = $root_warnings;

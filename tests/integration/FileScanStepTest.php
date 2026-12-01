@@ -395,8 +395,9 @@ final class FileScanStepTest extends JobTestCase {
 		$resolved = ScanRoots::resolve( array( 'uploads', 'mu-plugins' ), '', $overrides );
 		$this->assertSame( array( 'wp-content/uploads', 'wp-content/mu-plugins' ), array_column( $resolved['roots'], 'prefix' ) );
 		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
-		sort( $lines );
-		$this->assertSame( array( 'wp-content/mu-plugins/top.txt', 'wp-content/uploads/new.jpg' ), $lines, 'both are backed up, neither under the other\'s path' );
+		$this->assertContains( 'wp-content/mu-plugins/top.txt', $lines, 'what is in the old wp-content/uploads directory is the must-use plugins\'' );
+		$this->assertSame( array( 'wp-content/uploads/new.jpg' ), array_values( preg_grep( '#\Awp-content/uploads/#', $lines ) ), 'and the uploads are the ones kept elsewhere, nothing of the other directory under their path' );
+		$this->assertSame( array(), array_values( preg_grep( '#\Awp-content/(?:uploads|mu-plugins)/#', $lines, PREG_GREP_INVERT ) ) );
 		$this->assertSame( 0, $state['counts']['unreadable'] );
 	}
 
