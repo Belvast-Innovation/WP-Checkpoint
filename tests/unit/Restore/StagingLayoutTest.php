@@ -345,6 +345,77 @@ final class StagingLayoutTest extends TestCase {
 	 * The group a path is spelled into is read from the backup alone: what the manifest's count of each group's
 	 * files is compared with. map() also knows this site, and gives no place where spelled() still names a group.
 	 */
+	/**
+	 * Sites a backup may be of: its manifest's site.abspath and site.content_dir.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public function sites_a_backup_is_of(): array {
+		return array(
+			'the default layout'                                  => array( '/srv/www', '/srv/www/wp-content' ),
+			'the content directory in WordPress as app'           => array( '/srv/www', '/srv/www/app' ),
+			'the content directory deeper in WordPress'           => array( '/srv/www', '/srv/www/shared/content' ),
+			'the content directory outside WordPress'             => array( '/srv/www/wp', '/srv/www/app' ),
+			'a Windows site'                                      => array( 'C:/sites/example', 'C:/sites/example/app' ),
+			'values that are not canonical'                       => array( '/srv/www/', '/srv/www/../content' ),
+		);
+	}
+
+	/**
+	 * An archive with canonical paths says so in its manifest (files.layout), and the restore then reads no path
+	 * under the site's own name for the content directory. With the mark taken away the same archive is read by
+	 * the rule for archives written before it, and every path goes to the same group: canonical paths are all
+	 * "as written" there too.
+	 *
+	 * @dataProvider sites_a_backup_is_of
+	 */
+	public function test_canonical_paths_are_read_the_same_with_and_without_the_manifests_word_for_them( string $abspath, string $content ): void {
+		$paths = array(
+			'wp-content/plugins/akismet/akismet.php',
+			'wp-content/themes/t/style.css',
+			'wp-content/uploads/2026/09/a.jpg',
+			'wp-content/mu-plugins/loader.php',
+			'wp-content/index.php',
+			'wp-content/languages/de_DE.mo',
+			'wp-content/app/x.txt',
+			'wp-content/shared/content/y.txt',
+			'wp-content/plugins',
+		);
+		$marked   = self::reading( '' );
+		$apart    = StagingLayout::content_apart( $abspath, $content );
+		$unmarked = self::reading( StagingLayout::content_prefix( $abspath, $content ), '' === $apart ? array() : array( $apart ) );
+		$this->assertSame( '', $apart, 'none of these sites has its content directory under the WordPress directory\'s wp-content (that case: the next test)' );
+		$groups = array();
+		foreach ( $paths as $path ) {
+			$with    = $marked->map( $path );
+			$without = $unmarked->map( $path );
+			$this->assertSame( $with, $without, $path );
+			$this->assertSame( $marked->spelled( $path ), $unmarked->spelled( $path ), $path );
+			$this->assertFalse( $unmarked->reread( $path ), $path . ' is read as written' );
+			$groups[] = null === $with ? 'none' : $with['group'];
+		}
+		$this->assertSame( array( 'plugins', 'themes', 'uploads', 'mu-plugins', StagingLayout::OTHER, StagingLayout::OTHER, StagingLayout::OTHER, StagingLayout::OTHER, 'none' ), $groups, 'the control: the paths are of every group' );
+	}
+
+	/**
+	 * The one site for which the two readings differ: a content directory under the WordPress directory's
+	 * "wp-content" ("wp-content/app"). An archive written before canonical paths has everything under that entry,
+	 * so without the mark the entry is taken as belonging to no group and asked about; with it, a path there is
+	 * other content as written. The difference is towards asking, never towards another group.
+	 */
+	public function test_without_the_mark_the_entry_a_manifest_places_the_content_directory_under_is_asked_about(): void {
+		$apart = StagingLayout::content_apart( '/srv/www', '/srv/www/wp-content/app' );
+		$this->assertSame( 'app', $apart );
+		$this->assertSame( '', StagingLayout::content_prefix( '/srv/www', '/srv/www/wp-content/app' ) );
+		$marked   = self::reading( '' );
+		$unmarked = self::reading( '', array( $apart ) );
+		$this->assertSame( StagingLayout::OTHER, $marked->map( 'wp-content/app/x.txt' )['group'] );
+		$this->assertNull( $unmarked->map( 'wp-content/app/x.txt' ), 'no group: the restore asks' );
+		foreach ( array( 'wp-content/plugins/akismet/akismet.php', 'wp-content/uploads/a.jpg', 'wp-content/index.php' ) as $path ) {
+			$this->assertSame( $marked->map( $path ), $unmarked->map( $path ), $path . ': every other path is read the same' );
+		}
+	}
+
 	public function test_the_group_a_path_is_spelled_into_does_not_depend_on_this_site(): void {
 		$layout = self::standard();
 		$this->assertSame( 'plugins', $layout->spelled( 'wp-content/plugins/akismet/akismet.php' ) );
