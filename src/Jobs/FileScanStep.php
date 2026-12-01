@@ -59,6 +59,13 @@ final class FileScanStep implements Step {
 	private $unscanned = array();
 
 	/**
+	 * Where this site has each group to back up, group => directory (ScanRoots::resolve()'s "sources").
+	 *
+	 * @var array<string, string>
+	 */
+	private $sources = array();
+
+	/**
 	 * Whether roots and exclusions come from plan.json in the work
 	 * directory (the export job) instead of the constructor (tests).
 	 *
@@ -140,10 +147,13 @@ final class FileScanStep implements Step {
 			$this->roots         = $resolved['roots'];
 			$this->root_warnings = $resolved['warnings'];
 			$this->unscanned     = $resolved['states'];
+			$this->sources       = $resolved['sources'];
 			$this->exclusions    = new Exclusions( isset( $plan['exclusions'] ) && is_array( $plan['exclusions'] ) ? array_map( 'strval', $plan['exclusions'] ) : array() );
 		}
-		$cursor  = $context->cursor();
-		$state   = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ? $cursor['scan'] : FileScanner::initial_state();
+		$cursor = $context->cursor();
+		// A scan started here gives its paths the layout of ScanRoots::prefix(), and says so from its first
+		// checkpoint on: one started by a version before that goes on without the word, whatever version ends it.
+		$state   = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ? $cursor['scan'] : FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT );
 		$length  = isset( $cursor['bytes'] ) ? (int) $cursor['bytes'] : 0;
 		$options = array( 'abspath' => defined( 'ABSPATH' ) ? (string) ABSPATH : '' );
 		if ( null !== $this->clean ) {
@@ -266,6 +276,9 @@ final class FileScanStep implements Step {
 			// What is known of each group the backup was to hold: the scanner's word for the ones with a root, the
 			// resolver's for the ones without.
 			'group_states'            => ( isset( $state['group_states'] ) && is_array( $state['group_states'] ) ? $state['group_states'] : array() ) + $this->unscanned,
+			// The layout of the paths, when the whole scan was made with it; where the site has each group.
+			'layout'                  => isset( $state['layout'] ) && is_string( $state['layout'] ) ? $state['layout'] : '',
+			'group_sources'           => $this->sources,
 			'exclusions'              => $this->exclusions->globs(),
 		);
 		$json = wp_json_encode( $summary, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );

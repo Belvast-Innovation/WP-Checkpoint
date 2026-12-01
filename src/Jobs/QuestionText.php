@@ -474,12 +474,39 @@ final class QuestionText {
 				$text .= ' ' . sprintf(
 					/* translators: %d: number of content directories */
 					_n(
-						'Of %d of them the backup holds no file although it did not find the directory empty when it was made (it could not read it, its files were left out, or it was backed up as part of another directory): the backup does not say what it held, and replacing it does not bring that back.',
-						'Of %d of them the backup holds no file although it did not find the directories empty when it was made (it could not read them, their files were left out, or they were backed up as part of another directory): the backup does not say what they held, and replacing them does not bring that back.',
+						'Of %d of them the backup holds no file and does not say what the directory held when it was made (it could not be read, or it was backed up as part of another directory): replacing it does not bring that back.',
+						'Of %d of them the backup holds no file and does not say what the directories held when it was made (they could not be read, or they were backed up as part of another directory): replacing them does not bring that back.',
 						(int) $states['unread'],
 						'wp-checkpoint'
 					),
 					(int) $states['unread']
+				);
+			}
+			$left_out = (int) ( $states['not-archived'] ?? 0 );
+			if ( $left_out > 0 ) {
+				$text .= ' ' . sprintf(
+					/* translators: %d: number of content directories */
+					_n(
+						'Of %d of them the backup holds no file although the directory was read and was not empty when the backup was made: its files were left out of the backup (by an exclusion, or when the backup was reviewed), could not be read, or it held only directories. Replacing it does not bring back what it held.',
+						'Of %d of them the backup holds no file although the directories were read and were not empty when the backup was made: their files were left out of the backup (by an exclusion, or when the backup was reviewed), could not be read, or they held only directories. Replacing them does not bring back what they held.',
+						$left_out,
+						'wp-checkpoint'
+					),
+					$left_out
+				);
+			}
+			// A state this version does not know (a backup made by a later one): it is not known to say "empty".
+			$unknown = array_sum( array_diff_key( $states, array_flip( \WPCheckpoint\Archive\Manifest::GROUP_STATES ) ) );
+			if ( $unknown > 0 ) {
+				$text .= ' ' . sprintf(
+					/* translators: %d: number of content directories */
+					_n(
+						'Of %d of them the backup says something this version of WP Checkpoint does not understand (it was made by a later version): whether the directory was empty when the backup was made is not known here.',
+						'Of %d of them the backup says something this version of WP Checkpoint does not understand (it was made by a later version): whether the directories were empty when the backup was made is not known here.',
+						$unknown,
+						'wp-checkpoint'
+					),
+					$unknown
 				);
 			}
 			if ( $lost > 0 ) {

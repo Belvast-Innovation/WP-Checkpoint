@@ -402,7 +402,7 @@ final class ManifestStepTest extends TestCase {
 		$this->drive( $this->step() );
 		$this->assertSame( array( 'plugins' => 0, 'uploads' => 2 ), $this->manifest()->group_counts_declared() );
 		// Its directory had an entry (the fixture's summary says one) and the archive has no file of it: not "empty".
-		$this->assertSame( array( 'plugins' => 'unread', 'uploads' => 'listed' ), $this->manifest()->group_states_declared() );
+		$this->assertSame( array( 'plugins' => 'not-archived', 'uploads' => 'listed' ), $this->manifest()->group_states_declared() );
 	}
 
 	/**
@@ -414,8 +414,8 @@ final class ManifestStepTest extends TestCase {
 		$roots = array( 'wp-content/uploads' => 'uploads', 'wp-content/plugins' => 'plugins' );
 		return array(
 			'its directory was listed and had no entry'       => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'listed' ), 'root_entries' => array( 'uploads' => 2, 'plugins' => 0 ) ), 'listed', $roots ),
-			'its directory was listed and had entries'        => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'listed' ), 'root_entries' => array( 'uploads' => 2, 'plugins' => 3 ) ), 'unread', $roots ),
-			'listed, and how many entries it had is not said' => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'listed' ), 'root_entries' => array( 'uploads' => 2 ) ), 'unread', $roots ),
+			'its directory was listed and had entries'        => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'listed' ), 'root_entries' => array( 'uploads' => 2, 'plugins' => 3 ) ), 'not-archived', $roots ),
+			'listed, and how many entries it had is not said' => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'listed' ), 'root_entries' => array( 'uploads' => 2 ) ), 'not-archived', $roots ),
 			'its directory was not there'                     => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'absent' ), 'root_entries' => array( 'uploads' => 2 ) ), 'absent', array( 'wp-content/uploads' => 'uploads' ) ),
 			'its directory was not read'                      => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'unread' ), 'root_entries' => array( 'uploads' => 2 ) ), 'unread', array( 'wp-content/uploads' => 'uploads' ) ),
 			'the scan says nothing of it'                     => array( array( 'group_states' => array( 'uploads' => 'listed' ), 'root_entries' => array( 'uploads' => 2 ) ), 'unread', array( 'wp-content/uploads' => 'uploads' ) ),
@@ -457,7 +457,7 @@ final class ManifestStepTest extends TestCase {
 		ExportPlan::write( $this->ctx->work(), ExportPlan::PLAN, array( 'base' => self::BASE, 'tables' => array( 'wp_posts' ), 'notes' => array(), 'groups' => array( 'plugins', 'uploads' ), 'exclusions' => array( 'wp-content/cache' ) ) );
 		$this->scanned( array( 'wp-content/uploads' => 'uploads', 'wp-content/plugins' => 'plugins' ), array(), array( 'root_entries' => array( 'uploads' => 2, 'plugins' => null ) ) );
 		$this->drive( $this->step() );
-		$this->assertSame( array( 'plugins' => 'unread', 'uploads' => 'listed' ), $this->manifest()->group_states_declared() );
+		$this->assertSame( array( 'plugins' => 'not-archived', 'uploads' => 'listed' ), $this->manifest()->group_states_declared() );
 	}
 
 	public function test_a_scan_summary_without_the_groups_states_gives_a_manifest_without_the_counts(): void {
