@@ -991,7 +991,15 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertGreaterThan( 0, $declared['mu-plugins'], 'the control: the groups have files' );
 		$this->swapped( $job );
 		foreach ( self::NAMED as $group ) {
-			$this->assertSame( $trees[ $group ], self::tree( $this->dirs[ $group ] ), $group . ' is as it was when the backup was made' );
+			// But this plugin's own directory, which a restore leaves the running one of in the plugins directory.
+			$now = array_filter(
+				self::tree( $this->dirs[ $group ] ),
+				static function ( $relative ): bool {
+					return 'wp-checkpoint' !== explode( '/', str_replace( '\\', '/', (string) $relative ) )[0];
+				},
+				ARRAY_FILTER_USE_KEY
+			);
+			$this->assertSame( $trees[ $group ], $now, $group . ' is as it was when the backup was made' );
 			$this->assertFileDoesNotExist( $this->dirs[ $group ] . '/after-export-' . $group . '.txt' );
 		}
 	}
