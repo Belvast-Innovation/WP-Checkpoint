@@ -154,19 +154,6 @@ final class ScanLayoutsTest extends TestCase {
 					return null === $best ? null : $best['path'] . substr( $p, strlen( $best['prefix'] ) );
 				},
 			),
-			'the refused root takes a shared path at pack time' => array(
-				'I4: packed from another file',
-				null,
-				static function ( array $roots, array $ids, string $p, string $abspath ): ?string {
-					$best = null;
-					foreach ( $roots as $root ) {
-						if ( 0 === strpos( $p, $root['prefix'] . '/' ) && ( null === $best || strlen( $root['prefix'] ) > strlen( $best['prefix'] ) ) ) {
-							$best = $root; // The first of equal prefixes, refused or not.
-						}
-					}
-					return null === $best ? null : $best['path'] . substr( $p, strlen( $best['prefix'] ) );
-				},
-			),
 		);
 	}
 

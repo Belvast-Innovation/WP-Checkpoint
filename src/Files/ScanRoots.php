@@ -116,20 +116,17 @@ final class ScanRoots {
 					continue 2;
 				}
 			}
-			$kept[ $group ] = self::prefix( $group, $chosen[ $group ], $abspath, $content );
+			$kept[ $group ] = self::prefix( $group );
 		}
 
 		// 3. Roots in scan order. Each skips the plugin's storage, the groups not chosen, and the directories of
-		// the other roots (those roots back them up under their own paths), all by real path. Where another
-		// root's archive path lies below this root's while that root is elsewhere (a group outside both the
-		// WordPress and the content directory is shown as "wp-content/<group>"), the directory of that name here
-		// would give the same archive paths: it is left out and listed with the unreadable entries ('collide'),
-		// with a warning when it exists. Two different directories with one archive path: the later is refused.
-		$fold  = static function ( string $text ): string {
-			return Paths::is_windows() ? strtolower( $text ) : $text;
-		};
+		// the other roots (those roots back them up under their own paths), all by real path. A named group's
+		// files are archived under "wp-content/<group>" wherever its directory is and whatever it is called
+		// (prefix()), so a directory of the content directory that has a group's name without being that group's
+		// directory would give the same archive paths: it is left out and listed with the unreadable entries
+		// ('collide'), with a warning when it exists; whether or not that group is backed up (a restore reads the
+		// path as the group's all the same). No two roots have one archive path: each group has its own.
 		$roots = array();
-		$taken = array();
 		foreach ( $chosen as $group => $path ) {
 			if ( ! isset( $kept[ $group ] ) ) {
 				continue;
@@ -145,26 +142,25 @@ final class ScanRoots {
 				'hold'      => 'other-content' === $group ? array() : array( $content ),
 				'refuse'    => '',
 			);
-			// A refused root takes no archive path: it backs nothing up.
-			if ( isset( $taken[ $fold( $prefix ) ] ) && ! isset( $refused[ $group ] ) ) {
-				$root['refuse'] = 'another content group is backed up under the same path';
-			}
-			if ( ! isset( $refused[ $group ] ) ) {
-				$taken[ $fold( $prefix ) ] = true;
-			}
-			foreach ( $kept as $other => $other_prefix ) {
+			foreach ( array_keys( $kept ) as $other ) {
 				if ( $other === $group ) {
 					continue;
 				}
 				if ( ! isset( $refused[ $other ] ) ) {
 					$root['also_skip'][] = $chosen[ $other ];
 				}
-				if ( 0 === strpos( $fold( $other_prefix ), $fold( $prefix . '/' ) ) ) {
-					$there = $path . '/' . substr( $other_prefix, strlen( $prefix ) + 1 );
-					if ( Links::key( $there ) !== $real[ $other ] ) {
+			}
+			if ( 'other-content' === $group ) {
+				foreach ( self::GROUPS as $named ) {
+					if ( 'other-content' === $named ) {
+						continue;
+					}
+					$there = $path . '/' . $named;
+					$own   = rtrim( Paths::normalize( (string) $dirs[ $named ] ), '/' );
+					if ( '' === $own || Links::key( $there ) !== Links::key( $own ) ) {
 						$root['collide'][] = $there;
 						if ( file_exists( $there ) ) {
-							$warnings[] = 'The directory ' . $other_prefix . ' in the "' . $group . '" directory was not backed up: the "' . $other . '" group, backed up under that path, is in another place on this site.';
+							$warnings[] = 'The directory ' . $prefix . '/' . $named . ' in the "' . $group . '" directory was not backed up: the path is the "' . $named . '" group\'s in a backup, and that group\'s directory is in another place on this site.';
 						}
 					}
 				}
@@ -213,27 +209,20 @@ final class ScanRoots {
 	}
 
 	/**
-	 * The archive path prefix of a group directory.
+	 * The layout of the archive paths prefix() gives (the manifest's files.layout).
+	 */
+	const LAYOUT = 'canonical';
+
+	/**
+	 * The archive path prefix of a group: the canonical one, whatever the group's directory is called on this site
+	 * and wherever it is. A named group's files are under "wp-content/<group>", the rest of the content directory
+	 * under "wp-content".
 	 *
-	 * @param string $group   Group.
-	 * @param string $path    Normalised absolute directory.
-	 * @param string $abspath Normalised ABSPATH.
-	 * @param string $content Normalised content directory.
+	 * @param string $group Group.
 	 * @return string
 	 */
-	public static function prefix( string $group, string $path, string $abspath, string $content ): string {
-		$abspath = rtrim( $abspath, '/' );
-		$content = rtrim( $content, '/' );
-		if ( '' !== $abspath && Paths::is_prefix( $abspath, $path, Paths::is_windows() ) ) {
-			return substr( $path, strlen( $abspath ) + 1 );
-		}
-		if ( '' !== $content && Paths::is_prefix( $content, $path, Paths::is_windows() ) ) {
-			return 'wp-content/' . substr( $path, strlen( $content ) + 1 );
-		}
-		if ( '' !== $content && Paths::same( $content, $path, Paths::is_windows() ) ) {
-			return 'wp-content';
-		}
-		return 'wp-content/' . $group;
+	public static function prefix( string $group ): string {
+		return 'other-content' === $group ? 'wp-content' : 'wp-content/' . $group;
 	}
 
 	/**
