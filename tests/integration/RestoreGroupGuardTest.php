@@ -62,23 +62,28 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	 * A real export of the sandbox's site as it stands: the plugin's own export steps, the scan and the pack given
 	 * the sandbox's directories in place of WordPress's (ScanRoots::resolve_dirs()). Returns the backup's base name.
 	 *
-	 * @param bool $counted Whether the manifest counts each group's files, as an export does now. False: the scan
-	 *                      summary is left as an earlier version's scan wrote it (without the group of each root),
-	 *                      which gives an archive as they were written before the counts.
+	 * @param bool      $counted Whether the manifest counts each group's files, as an export does now. False: the scan
+	 *                           summary is left as an earlier version's scan wrote it (without the group of each
+	 *                           root), which gives an archive as they were written before the counts.
+	 * @param bool|null $before  Whether the paths are as exports wrote them before they were canonical: each group
+	 *                           under where its directory was on the site (paths_as_before()), the manifest
+	 *                           without files.layout. Null: as the counts (an archive without them was written
+	 *                           before the paths were canonical too).
 	 */
-	private function real_export( bool $counted = true ): string {
+	private function real_export( bool $counted = true, $before = null ): string {
 		global $wpdb;
-		$resolved = ScanRoots::resolve_dirs(
-			array_merge(
-				$this->dirs,
-				array(
-					'abspath' => '' === $this->export_abspath ? $this->abspath : $this->export_abspath,
-					'content' => $this->dirs['other-content'],
-				)
-			),
-			ScanRoots::GROUPS,
-			Plugin::instance()->directories()->base()
+		$before   = null === $before ? ! $counted : (bool) $before;
+		$given    = array_merge(
+			$this->dirs,
+			array(
+				'abspath' => '' === $this->export_abspath ? $this->abspath : $this->export_abspath,
+				'content' => $this->dirs['other-content'],
+			)
 		);
+		$resolved = ScanRoots::resolve_dirs( $given, ScanRoots::GROUPS, Plugin::instance()->directories()->base() );
+		if ( $before ) {
+			$resolved['roots'] = self::paths_as_before( $resolved['roots'], $given );
+		}
 		$export   = new ExportJob(
 			static function () {
 				return Plugin::instance()->directories();
@@ -89,12 +94,17 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		foreach ( $export->steps() as $step ) {
 			if ( $step instanceof FileScanStep ) {
 				$steps[] = new FileScanStep( $resolved['roots'], new Exclusions(), $resolved['warnings'], Manifest::DEFAULT_CHUNK, null, $resolved['states'] );
-				if ( ! $counted ) {
+				if ( ! $counted || $before ) {
 					$steps[] = new ClosureStep(
 						'scan_as_before',
-						static function ( JobContext $context ): StepResult {
+						static function ( JobContext $context ) use ( $counted, $before ): StepResult {
 							$summary = ExportPlan::read( $context->work_path(), FileScanStep::SUMMARY );
-							unset( $summary['root_groups'] );
+							if ( ! $counted ) {
+								unset( $summary['root_groups'] );
+							}
+							if ( $before ) {
+								unset( $summary['layout'], $summary['group_sources'] );
+							}
 							ExportPlan::write( $context->work_path(), FileScanStep::SUMMARY, $summary );
 							return StepResult::done( 'The scan summary is as an earlier version wrote it' );
 						}
@@ -141,6 +151,46 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$made = array_values( array_diff( (array) glob( $backups . '/*.manifest.json' ), $before ) );
 		$this->assertCount( 1, $made, 'one backup was made' );
 		return substr( basename( (string) $made[0] ), 0, -strlen( '.manifest.json' ) );
+	}
+
+	/**
+	 * The roots of an export as they were before the paths were canonical: each group's files under where its
+	 * directory was (relative to the WordPress directory when inside it, to the content directory as "wp-content/"
+	 * when inside that, else "wp-content/<group>"), and the directory of the content directory left out that would
+	 * have given another root's paths. What ScanRoots did then, kept here to make archives of that kind.
+	 *
+	 * @param array<int, array<string, mixed>> $roots Roots as resolved now.
+	 * @param array<string, string>            $dirs  The directories they were resolved from.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function paths_as_before( array $roots, array $dirs ): array {
+		$abspath = rtrim( \WPCheckpoint\Support\Paths::normalize( (string) $dirs['abspath'] ), '/' );
+		$content = rtrim( \WPCheckpoint\Support\Paths::normalize( (string) $dirs['content'] ), '/' );
+		foreach ( $roots as $i => $root ) {
+			$path = (string) $root['path'];
+			if ( 0 === strpos( $path, $abspath . '/' ) ) {
+				$prefix = substr( $path, strlen( $abspath ) + 1 );
+			} elseif ( 0 === strpos( $path, $content . '/' ) ) {
+				$prefix = 'wp-content/' . substr( $path, strlen( $content ) + 1 );
+			} elseif ( $path === $content ) {
+				$prefix = 'wp-content';
+			} else {
+				$prefix = 'wp-content/' . $root['group'];
+			}
+			$roots[ $i ]['prefix']  = $prefix;
+			$roots[ $i ]['collide'] = array();
+		}
+		foreach ( $roots as $i => $root ) {
+			foreach ( $roots as $other ) {
+				if ( $other['group'] !== $root['group'] && 0 === strpos( (string) $other['prefix'], $root['prefix'] . '/' ) ) {
+					$there = $root['path'] . '/' . substr( (string) $other['prefix'], strlen( (string) $root['prefix'] ) + 1 );
+					if ( realpath( $there ) !== realpath( (string) $other['path'] ) ) {
+						$roots[ $i ]['collide'][] = $there;
+					}
+				}
+			}
+		}
+		return $roots;
 	}
 
 	/**
@@ -871,13 +921,11 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	}
 
 	/**
-	 * Layouts in which a group's directory is not where the restore reads it from the paths. An export counts the
-	 * group's files by its directory; the restore's reading of the paths gives other counts, and the restore fails
-	 * before it stages anything, where an archive without the counts is asked about (the tests of each layout
-	 * above).
-	 *
-	 * UNTIL THE EXPORT WRITES CANONICAL PATHS (the next change of T042): each of these then becomes a round trip
-	 * like the default layout's, and is to be turned into one (the counts agree, the restore completes).
+	 * Layouts in which a group's directory is not at "wp-content/<group>" of the WordPress directory. An export
+	 * writes each group's files under that path all the same (canonical paths), so each is a round trip like the
+	 * default layout's. An archive of the versions that counted the files and still wrote the paths by where the
+	 * directories were fails the restore before it stages anything; one without the counts is asked about (the
+	 * tests of each layout above).
 	 *
 	 * @return array<string, array{0: string}>
 	 */
@@ -891,9 +939,9 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	}
 
 	/**
-	 * @dataProvider data_layouts_the_restore_reads_differently
+	 * Put the sandbox's site into one of the layouts of data_layouts_the_restore_reads_differently().
 	 */
-	public function test_an_export_of_a_layout_the_restore_reads_differently_fails_the_restore_before_anything_changes( string $layout ): void {
+	private function laid_out( string $layout ): void {
 		$content = $this->dirs['other-content'];
 		if ( 'my-mu' === $layout ) {
 			rename( $content . '/mu-plugins', $content . '/my-mu' );
@@ -912,7 +960,48 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			$this->dirs['uploads'] = $this->sandbox . '/files';
 			$this->export_abspath  = $this->sandbox;
 		}
-		$base = $this->real_export();
+	}
+
+	/**
+	 * The round trip in each layout: the export writes every group's files under the group's own path and says so,
+	 * the restore reads the same counts from the paths, asks nothing, and every directory is as it was when the
+	 * backup was made.
+	 *
+	 * @dataProvider data_layouts_the_restore_reads_differently
+	 */
+	public function test_an_export_of_a_layout_of_its_own_is_restored_into_it_without_a_question( string $layout ): void {
+		$this->laid_out( $layout );
+		$trees = array();
+		foreach ( $this->dirs as $group => $dir ) {
+			$trees[ $group ] = self::tree( $dir );
+		}
+		$base     = $this->real_export();
+		$manifest = Manifest::from_json( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $base . '.manifest.json' ) );
+		$this->assertTrue( $manifest->canonical_layout(), 'the manifest says the paths are canonical' );
+		$sources = $manifest->group_sources_declared();
+		foreach ( self::NAMED as $group ) {
+			$this->assertSame( rtrim( \WPCheckpoint\Support\Paths::normalize( (string) realpath( $this->dirs[ $group ] ) ), '/' ), rtrim( \WPCheckpoint\Support\Paths::normalize( (string) realpath( $sources[ $group ] ) ), '/' ), 'and where the site had ' . $group );
+		}
+		$this->after_export();
+		$job = $this->restore( $base );
+		$this->assertSame( array(), $job->questions, 'nothing to ask about: ' . $job->step . ' ' . $job->last_error );
+		list( $declared, $spelled ) = $this->both_counts( $job );
+		$this->assertNotNull( $declared );
+		$this->assertSame( $declared, $spelled, 'the restore reads from the paths what the export counted' );
+		$this->assertGreaterThan( 0, $declared['mu-plugins'], 'the control: the groups have files' );
+		$this->swapped( $job );
+		foreach ( self::NAMED as $group ) {
+			$this->assertSame( $trees[ $group ], self::tree( $this->dirs[ $group ] ), $group . ' is as it was when the backup was made' );
+			$this->assertFileDoesNotExist( $this->dirs[ $group ] . '/after-export-' . $group . '.txt' );
+		}
+	}
+
+	/**
+	 * @dataProvider data_layouts_the_restore_reads_differently
+	 */
+	public function test_an_archive_that_counts_its_files_with_paths_as_before_fails_the_restore_before_anything_changes( string $layout ): void {
+		$this->laid_out( $layout );
+		$base = $this->real_export( true, true );
 		$this->after_export();
 		$trees = array();
 		foreach ( $this->dirs as $group => $dir ) {
@@ -928,11 +1017,11 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		foreach ( $this->dirs as $group => $dir ) {
 			$this->assertSame( $trees[ $group ], self::tree( $dir ), $group . ' is as it was' );
 		}
-		// The export's counts against the restore's reading: they differ. This is the assertion that turns into
-		// equality when the export writes canonical paths.
+		// The archive's counts against the restore's reading of its paths: they differ (with canonical paths they
+		// agree: the round trip above).
 		list( $declared, $spelled ) = $this->both_counts( $job );
 		$this->assertNotNull( $declared );
-		$this->assertNotSame( $declared, $spelled, 'until the export writes canonical paths' );
+		$this->assertNotSame( $declared, $spelled );
 		Plugin::instance()->job_actions()->retry( $job->id );
 		$again = $this->drive( Plugin::instance()->jobs()->find( $job->id ) );
 		$this->assertSame( Job::FAILED, $again->status, 'a retry reads the same backup and fails the same way' );
