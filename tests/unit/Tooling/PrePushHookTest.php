@@ -351,6 +351,14 @@ final class PrePushHookTest extends TestCase {
 		$this->install();
 		$this->git( $this->repo, 'config core.hooksPath .git/hooks' );
 		$this->assertSame( 0, $this->installer( $this->repo, array( '--check' ) )['code'], 'named as from the working tree' );
+		// As from the working tree the script is of, wherever it is started from.
+		$started = SandboxGit::command( $this->sandbox, array( 'bash', $this->repo . '/bin/install-hooks.sh', '--check' ) );
+		$this->assertSame( 0, $started['code'], 'started from another directory: ' . $started['stdout'] . $started['stderr'] );
+		// From the linked worktree the same words name a directory that is not there: git runs no hook from it.
+		$push = $this->push( $this->tree, 'HEAD:refs/heads/pushed' );
+		$this->assertSame( 0, $push['code'], $push['stdout'] . $push['stderr'] );
+		$this->assertSame( 0, $this->runs(), 'the control: git did not run the hook for a push from the linked worktree' );
+		$this->assertSame( 3, $this->installer( $this->tree, array( '--check' ) )['code'], 'and the check, asked there, does not call it installed' );
 		$this->git( $this->repo, 'config core.hooksPath ' . escapeshellarg( $this->repo . '/.git/../.git/hooks' ) );
 		foreach ( array( $this->repo, $this->tree ) as $from ) {
 			$this->assertSame( 0, $this->installer( $from, array( '--check' ) )['code'], 'named in another spelling, as seen from ' . basename( $from ) );
