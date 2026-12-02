@@ -110,6 +110,24 @@ final class GroupPathsTest extends TestCase {
 		$this->assertSame( 0, $scan['state']['counts']['group_paths'] );
 		$this->assertSame( array(), $scan['state']['warnings'] );
 		$this->assertSame( array(), $scan['resolved']['warnings'] );
+		$this->assertSame( array(), $this->left_to_groups( $scan['resolved'] ), 'the resolver names no entry: each is its group\'s own directory' );
+	}
+
+	/**
+	 * The entries the resolver tells the content directory's root to leave to a group's path, relative to the sandbox.
+	 *
+	 * @param array<string, mixed> $resolved ScanRoots::resolve_dirs().
+	 * @return string[]
+	 */
+	private function left_to_groups( array $resolved ): array {
+		$out = array();
+		foreach ( $resolved['roots'] as $root ) {
+			foreach ( 'other-content' === $root['group'] ? $root['collide'] : array() as $dir ) {
+				$out[] = substr( (string) $dir, strlen( $this->root ) + 1 );
+			}
+		}
+		sort( $out );
+		return $out;
 	}
 
 	public function test_a_directory_with_the_name_of_a_group_kept_in_another_place_is_left_out_and_said(): void {
@@ -211,6 +229,8 @@ final class GroupPathsTest extends TestCase {
 		);
 		$this->assertSame( array(), $scan['state']['lists']['group_paths'] );
 		$this->assertSame( array(), $scan['state']['warnings'] );
+		// The resolver itself: the name "uploads" is the themes' directory (not named), the name "themes" is nobody's.
+		$this->assertSame( array( 'site/wp-content/themes' ), $this->left_to_groups( $scan['resolved'] ) );
 
 		// With the themes not backed up their directory stays out as theirs, and is still not called left out for its name.
 		$without = $this->scan( $dirs, array( 'plugins', 'uploads', 'mu-plugins', 'other-content' ) );
