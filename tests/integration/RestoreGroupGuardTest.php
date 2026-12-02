@@ -239,7 +239,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	 * @param array<string, int>|null $counts The manifest's count of each group's files (null: a manifest without).
 	 * @param array<string, string>   $states What the manifest says it knows of a group, where not "listed".
 	 */
-	private function made_backup( array $files, $site = null, $counts = null, array $states = array() ): string {
+	private function made_backup( array $files, $site = null, $counts = null, array $states = array(), bool $canonical = false ): string {
 		global $wpdb;
 		$keep = $wpdb->prefix . 'swt_keep';
 		$new  = $wpdb->prefix . 'swt_new';
@@ -260,7 +260,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			) + ( null === $counts ? array() : array(
 				'counts' => $counts,
 				'states' => $states,
-			) )
+			) ) + ( $canonical ? array( 'layout' => Manifest::LAYOUT_CANONICAL ) : array() )
 		);
 		$wpdb->query( "DELETE FROM `{$keep}` WHERE id = 3" );
 		$wpdb->query( "UPDATE `{$keep}` SET v = 'live'" );
@@ -967,6 +967,42 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	 *
 	 * @return array<string, array{0: string}>
 	 */
+	/**
+	 * @return array<string, array{0: string}>
+	 */
+	public function data_content_directories_an_unmarked_backup_is_read_by(): array {
+		return array(
+			'inside WordPress under a name of its own' => array( '/var/www/html/app' ),
+			'below wp-content'                         => array( '/var/www/html/wp-content/app' ),
+		);
+	}
+
+	/**
+	 * A backup whose manifest says its paths are canonical is read as written, whatever the manifest says the
+	 * content directory was called: nothing is read under another name, and no entry is kept apart for it.
+	 *
+	 * @dataProvider data_content_directories_an_unmarked_backup_is_read_by
+	 */
+	public function test_a_backup_with_canonical_paths_is_read_as_written_whatever_its_site_called_the_content_directory( string $content_dir ): void {
+		$files = self::backup_files() + array( 'wp-content/app/kept.txt' => 'other content in an entry named like the content directory' );
+		$site  = static function ( array $site ) use ( $content_dir ): array {
+			$site['abspath']     = '/var/www/html/';
+			$site['content_dir'] = $content_dir;
+			return $site;
+		};
+		$job   = $this->restore( $this->made_backup( $files, $site, self::counted( $files ), array(), true ) );
+		$this->assertSame( array(), $job->questions, 'nothing to ask about: ' . $job->step . ' ' . $job->last_error );
+		$staging = RestoreFilesPreflightStep::staging( $this->work( $job ) );
+		$this->assertSame( '', $staging['prefix'] );
+		$this->assertSame( '', $staging['apart'] );
+		$this->assertSame( array(), $this->unmapped( $job ), 'every path has its group, the entry "app" as other content' );
+
+		// The control: the same backup without the word is read by what its site called the content directory.
+		$plain   = $this->restore( $this->made_backup( $files, $site ) );
+		$reading = RestoreFilesPreflightStep::staging( $this->work( $plain ) );
+		$this->assertNotSame( '', $reading['prefix'] . $reading['apart'], 'the control: read under the site\'s name, or with the entry kept apart' );
+	}
+
 	public function data_layouts_the_restore_reads_differently(): array {
 		return array(
 			'must-use plugins under a name of their own'        => array( 'my-mu' ),

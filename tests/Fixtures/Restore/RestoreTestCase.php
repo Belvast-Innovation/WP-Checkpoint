@@ -157,7 +157,7 @@ abstract class RestoreTestCase extends JobTestCase {
 	 * @param string[]      $tables  Tables in order.
 	 * @param callable|null $edit    function( string $table, string[] $chunks ): string[].
 	 * @param callable|null $site    function( array $site ): array, the manifest's site.
-	 * @param array         $options ArchiveBuilder options; rows: table => row count where edited chunks change it; files: path => content; groups: the manifest's content groups; counts: group => the manifest's count of its files (none: a manifest without the counts, as archives were written before them); states: group => what the manifest says it knows of the group, where not "listed".
+	 * @param array         $options ArchiveBuilder options; rows: table => row count where edited chunks change it; files: path => content; groups: the manifest's content groups; counts: group => the manifest's count of its files (none: a manifest without the counts, as archives were written before them); states: group => what the manifest says it knows of the group, where not "listed"; layout: the manifest's files.layout (none: an archive written before the paths were canonical).
 	 * @return string The backup's base name.
 	 */
 	protected function backup( array $tables, $edit = null, $site = null, array $options = array() ): string {
@@ -172,10 +172,14 @@ abstract class RestoreTestCase extends JobTestCase {
 		$groups     = $options['groups'] ?? self::groups_of( array_keys( $files ) );
 		$group_nums = $options['counts'] ?? null;
 		$group_says = $options['states'] ?? array();
-		unset( $options['rows'], $options['files'], $options['groups'], $options['counts'], $options['states'] );
+		$layout     = $options['layout'] ?? null;
+		unset( $options['rows'], $options['files'], $options['groups'], $options['counts'], $options['states'], $options['layout'] );
 		$builder = new ArchiveBuilder(
 			$options + array(
-				'manifest' => static function ( array $manifest ) use ( &$rows, $site, $wpdb, $groups, $group_nums, $group_says ): array {
+				'manifest' => static function ( array $manifest ) use ( &$rows, $site, $wpdb, $groups, $group_nums, $group_says, $layout ): array {
+					if ( null !== $layout ) {
+						$manifest['files']['layout'] = $layout; // The manifest's word that the paths are canonical.
+					}
 					if ( null !== $groups ) {
 						$manifest['contents']['files'] = $groups;
 					}
