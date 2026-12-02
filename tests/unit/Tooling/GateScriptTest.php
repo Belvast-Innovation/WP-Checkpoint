@@ -20,6 +20,12 @@ final class GateScriptTest extends TestCase {
 			$this->markTestSkipped( 'A bash script.' );
 		}
 		$this->sandbox = Sandbox::make( 'gate' );
+		// A copy in the sandbox, which is no working copy of a repository: the gate's look at the pre-push hook
+		// (bin/install-hooks.sh --check) ends there before it asks git anything.
+		mkdir( $this->sandbox . '/bin' );
+		foreach ( array( 'gate.sh', 'install-hooks.sh' ) as $script ) {
+			copy( dirname( __DIR__, 3 ) . '/bin/' . $script, $this->sandbox . '/bin/' . $script );
+		}
 	}
 
 	protected function tearDown(): void {
@@ -39,7 +45,7 @@ final class GateScriptTest extends TestCase {
 	private function gate( array $steps, array $more = array() ): array {
 		$pipes   = array();
 		$process = proc_open(
-			array_merge( array( 'bash', dirname( __DIR__, 3 ) . '/bin/gate.sh' ), $steps ),
+			array_merge( array( 'bash', $this->sandbox . '/bin/gate.sh' ), $steps ),
 			array(
 				1 => array( 'pipe', 'w' ),
 				2 => array( 'pipe', 'w' ),
@@ -107,7 +113,7 @@ final class GateScriptTest extends TestCase {
 		// As it is used: nothing after "&&" runs.
 		$pipes   = array();
 		$process = proc_open(
-			array( 'bash', '-c', 'bash "$0" "$1" && echo committed >> "$MARK"', dirname( __DIR__, 3 ) . '/bin/gate.sh', $step ),
+			array( 'bash', '-c', 'bash "$0" "$1" && echo committed >> "$MARK"', $this->sandbox . '/bin/gate.sh', $step ),
 			array(
 				1 => array( 'pipe', 'w' ),
 				2 => array( 'pipe', 'w' ),
