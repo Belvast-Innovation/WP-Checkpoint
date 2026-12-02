@@ -20,6 +20,7 @@ final class ExportOptionsTest extends TestCase {
 				'unreadable' => 'ask',
 				'oversize'   => 'ask',
 				'large_dirs' => 'ask',
+				'group_paths' => 'ask',
 			),
 			$options['policy']
 		);
@@ -47,6 +48,7 @@ final class ExportOptionsTest extends TestCase {
 				'unreadable' => 'ask',
 				'oversize'   => 'exclude',
 				'large_dirs' => 'ask',
+				'group_paths' => 'ask',
 			),
 			$options['policy']
 		);
@@ -55,6 +57,7 @@ final class ExportOptionsTest extends TestCase {
 				'unreadable' => 'continue',
 				'oversize'   => 'fail',
 				'large_dirs' => 'include',
+				'group_paths' => 'fail',
 			),
 			ExportOptions::UNATTENDED
 		);

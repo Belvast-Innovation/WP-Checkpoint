@@ -17,12 +17,13 @@ use WPCheckpoint\Jobs\PackStep;
  * - I2: every file a chosen group holds (its directory, a link at the group's place followed once, never a link
  *   below it; the deepest group directory holding a file owns it) is listed, or its absence is explained by a
  *   finding the pre-flight asks about: a root reported as not scanned that holds it, or a directory left out for
- *   its archive path and listed as unreadable;
+ *   its archive path and listed as such (FileScanner::GROUP_PATHS);
  * - I3: nothing of a group not chosen and nothing of the plugin's storage is listed;
  * - I4: the pack step's choice of root (PackStep::judged() and line_root()) reads every listed line from the file
  *   the scan read;
- * - I5: the scan ends, and asks about nothing needlessly: every entry listed as unreadable is a directory left out
- *   for its archive path (the layouts have no unreadable files and no names an archive cannot hold), and a root
+ * - I5: the scan ends, and asks about nothing needlessly: every entry listed as left out for its archive path is
+ *   one, nothing is listed as unreadable (the layouts have no unreadable files and no names an archive cannot
+ *   hold), and a root
  *   refused for sharing an archive path shares it with a root that is scanned.
  *
  * Layouts come from a seed (mt_rand is the same generator on every PHP version since 7.1), so a failing layout
@@ -383,7 +384,7 @@ final class Layouts {
 		foreach ( $roots as $root ) {
 			foreach ( isset( $root['collide'] ) ? (array) $root['collide'] : array() as $dir ) {
 				$p = $root['prefix'] . '/' . substr( (string) $dir, strlen( (string) $root['path'] ) + 1 );
-				if ( in_array( $p, (array) $state['lists']['unreadable'], true ) && false !== realpath( (string) $dir ) ) {
+				if ( in_array( $p, (array) $state['lists']['group_paths'], true ) && false !== realpath( (string) $dir ) ) {
 					$collided[] = (string) realpath( (string) $dir );
 				}
 			}
@@ -406,7 +407,7 @@ final class Layouts {
 			}
 		}
 
-		// I5: the scan ended, and every unreadable entry is a directory left out for its archive path.
+		// I5: the scan ended, every entry listed as left out for its archive path is one, and none as unreadable.
 		if ( empty( $state['done'] ) ) {
 			$out[] = 'I5: the scan did not end';
 		}
@@ -416,10 +417,13 @@ final class Layouts {
 				$collide_paths[] = $root['prefix'] . '/' . substr( (string) $dir, strlen( (string) $root['path'] ) + 1 );
 			}
 		}
-		foreach ( (array) $state['lists']['unreadable'] as $p ) {
+		foreach ( (array) $state['lists']['group_paths'] as $p ) {
 			if ( ! in_array( $p, $collide_paths, true ) ) {
 				$out[] = 'I5: asked about needlessly: ' . $p;
 			}
+		}
+		foreach ( (array) $state['lists']['unreadable'] as $p ) {
+			$out[] = 'I5: called unreadable: ' . $p; // The layouts have nothing that cannot be read.
 		}
 		// Each directory at most once: never more directories entered than the chosen groups really hold.
 		$dirs = array();

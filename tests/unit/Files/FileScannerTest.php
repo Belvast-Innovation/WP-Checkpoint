@@ -739,4 +739,64 @@ final class FileScannerTest extends TestCase {
 			$this->assertStringContainsString( sprintf( '%d-bit PHP can count', PHP_INT_SIZE * 8 ), $e->getMessage() );
 		}
 	}
+
+	/**
+	 * An entry at a path its root is told to leave to another group ('collide') is a finding of its own, with a
+	 * sentence that says what it is: not one of the entries that could not be read.
+	 */
+	public function test_an_entry_at_another_groups_path_is_left_out_as_a_finding_of_its_own(): void {
+		$this->put( 'c/a.txt' );
+		$this->put( 'c/uploads/old/photo.jpg' );
+		$this->put( 'c/plugins' ); // A file with a group's name is at the group's path as much as a directory.
+		$this->put( 'c/z/uploads/kept.txt' ); // The name deeper down is no group's path.
+		$root = array(
+			'group'   => 'other-content',
+			'path'    => $this->root . '/c',
+			'prefix'  => 'wp-content',
+			'collide' => array( $this->root . '/c/uploads', $this->root . '/c/plugins', $this->root . '/c/themes' ),
+		);
+		list( $lines, $state ) = $this->run_all( new FileScanner( array( $root ), new Exclusions( array(), array() ) ), true );
+		$this->assertSame( array( 'wp-content/a.txt', 'wp-content/z/uploads/kept.txt' ), $this->paths( $lines ) );
+		$this->assertSame( array( 'wp-content/plugins', 'wp-content/uploads' ), $state['lists']['group_paths'] );
+		$this->assertSame( 2, $state['counts']['group_paths'], 'one for each entry met; the path nothing is at is not counted' );
+		$this->assertSame( 0, $state['counts']['unreadable'] );
+		$this->assertSame( array(), $state['lists']['unreadable'] );
+		$this->assertSame(
+			array(
+				'wp-content/plugins in the content directory is not in the backup: in a backup that path is the "plugins" group\'s, and this site has that group\'s directory in another place.',
+				'wp-content/uploads in the content directory is not in the backup: in a backup that path is the "uploads" group\'s, and this site has that group\'s directory in another place.',
+			),
+			$state['warnings']
+		);
+
+		// The control: the same directory without the instruction is listed whole, and nothing is said.
+		unset( $root['collide'] );
+		list( $all, $plain ) = $this->run_all( new FileScanner( array( $root ), new Exclusions( array(), array() ) ) );
+		$this->assertSame( array( 'wp-content/a.txt', 'wp-content/plugins', 'wp-content/uploads/old/photo.jpg', 'wp-content/z/uploads/kept.txt' ), $this->paths( $all ) );
+		$this->assertSame( array(), $plain['warnings'] );
+	}
+
+	public function test_each_entry_at_a_group_path_is_said_however_many_warnings_came_before_and_a_scan_begun_without_the_finding_takes_it(): void {
+		for ( $i = 0; $i < FileScanner::MAX_LISTED + 5; $i++ ) {
+			$this->put( 'c/a' . sprintf( '%03d', $i ) . "/bad\x80name" );
+		}
+		$this->put( 'c/uploads/photo.jpg' );
+		$root    = array(
+			'group'   => 'other-content',
+			'path'    => $this->root . '/c',
+			'prefix'  => 'wp-content',
+			'collide' => array( $this->root . '/c/uploads' ),
+		);
+		$scanner = new FileScanner( array( $root ), new Exclusions( array(), array() ) );
+		// The state as a version before the finding began it.
+		$state = FileScanner::initial_state();
+		unset( $state['counts']['group_paths'], $state['lists']['group_paths'] );
+		while ( empty( $state['done'] ) ) {
+			$state = $scanner->scan_unit( $state, static function (): void {} );
+		}
+		$this->assertGreaterThan( FileScanner::MAX_LISTED, $state['counts']['bad_names'], 'the control: more warnings than are kept came first' );
+		$this->assertSame( 1, $state['counts']['group_paths'] );
+		$this->assertSame( array( 'wp-content/uploads' ), $state['lists']['group_paths'] );
+		$this->assertStringStartsWith( 'wp-content/uploads in the content directory is not in the backup', (string) end( $state['warnings'] ) );
+	}
 }

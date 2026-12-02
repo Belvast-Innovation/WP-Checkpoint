@@ -7,6 +7,8 @@
 
 namespace WPCheckpoint\Jobs;
 
+use WPCheckpoint\Files\FileScanner;
+
 // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- messages carry table names, paths and numbers; the runner stores them through the redactor and the presenter cleans them before display.
 
 /**
@@ -18,7 +20,8 @@ namespace WPCheckpoint\Jobs;
  * and derives the same findings, so running it twice never adds a rule
  * twice: the decisions are a function of the inputs and the answers.
  *
- * Findings: files that cannot be read (skipped or stop), heavy
+ * Findings: files that cannot be read (skipped or stop), entries of the
+ * content directory at a content group's archive path (left out or stop), heavy
  * directories such as node_modules (kept or left out, each one its own
  * question), tables with rows over the single-row limit (their oversized
  * rows left out, or stop), files too large for this platform (always
@@ -33,6 +36,11 @@ final class ReviewStep implements Step {
 	const STOPS_LISTED = 3;
 
 	const ID = 'review';
+
+	/**
+	 * The question (id and kind) about the entries of the content directory at a content group's archive path.
+	 */
+	const GROUP_PATHS = 'group_paths';
 
 	const HEAVY_MIN_BYTES = 52428800;
 	const MAX_LISTED      = 10;
@@ -171,6 +179,21 @@ final class ReviewStep implements Step {
 	}
 
 	/**
+	 * What the entries at a content group's path are and why the backup would be without them, in a sentence: the
+	 * question's and the stop's.
+	 *
+	 * @param array{count: int, listed: string[]} $finding Finding.
+	 * @return string
+	 */
+	public static function group_paths_text( array $finding ): string {
+		$listed = array_slice( $finding['listed'], 0, 3 );
+		$names  = array() === $listed ? '' : ' (' . implode( ', ', $listed ) . ')';
+		return 1 === $finding['count']
+			? sprintf( 'One entry of the content directory has the name of a content group whose directory is in another place on this site%s. A backup keeps that path for the group\'s files, so the entry and everything in it would not be in the backup.', $names )
+			: sprintf( '%d entries of the content directory have the names of content groups whose directories are in another place on this site%s. A backup keeps those paths for the groups\' files, so the entries and everything in them would not be in the backup.', $finding['count'], $names );
+	}
+
+	/**
 	 * Nothing to do: review.json lives in the work directory, which the
 	 * engine removes; no tables or external resources.
 	 *
@@ -197,7 +220,7 @@ final class ReviewStep implements Step {
 	 *
 	 * @param array<string, mixed> $preflight preflight.json.
 	 * @param array<string, mixed> $scan      scan.summary.json (empty when no files were scanned).
-	 * @return array{unreadable: array{count: int, listed: string[]}, too_large: array{count: int, listed: string[]}, over_volume: array{count: int, listed: string[], volume_bytes: int}, heavy: array<int, array{p: string, bytes: int}>, oversize: array<int, array{table: string, exact: bool, count: int|null, limit: int}>, foreign: array<int, array{prefix: string, count: int, listed: string[], kept: int, kept_listed: string[]}>}
+	 * @return array{unreadable: array{count: int, listed: string[]}, group_paths: array{count: int, listed: string[]}, too_large: array{count: int, listed: string[]}, over_volume: array{count: int, listed: string[], volume_bytes: int}, heavy: array<int, array{p: string, bytes: int}>, oversize: array<int, array{table: string, exact: bool, count: int|null, limit: int}>, foreign: array<int, array{prefix: string, count: int, listed: string[], kept: int, kept_listed: string[]}>}
 	 */
 	public static function findings( array $preflight, array $scan ): array {
 		$lists  = isset( $scan['lists'] ) && is_array( $scan['lists'] ) ? $scan['lists'] : array();
@@ -252,6 +275,7 @@ final class ReviewStep implements Step {
 		}
 		return array(
 			'unreadable'  => $listed( 'unreadable' ),
+			'group_paths' => $listed( FileScanner::GROUP_PATHS ),
 			'too_large'   => $listed( 'too_large' ),
 			// The size the scanner judged with, from its summary: the note never uses a threshold of its own.
 			'over_volume' => $listed( 'over_volume' ) + array( 'volume_bytes' => (int) ( $scan['limits']['volume_bytes'] ?? 0 ) ),
@@ -322,6 +346,23 @@ final class ReviewStep implements Step {
 			} else {
 				$decisions['notes'][] = sprintf( '%d files could not be read and are not in the backup (see the scan summary).', $findings['unreadable']['count'] );
 			}
+		}
+
+		if ( isset( $findings['group_paths'] ) && $findings['group_paths']['count'] > 0 ) {
+			$choice = $answer( self::GROUP_PATHS, 'group_paths', array( 'continue', 'stop' ) );
+			if ( null === $choice ) {
+				$questions[] = array(
+					'id'      => self::GROUP_PATHS,
+					'kind'    => self::GROUP_PATHS,
+					'count'   => $findings['group_paths']['count'],
+					'file'    => ExportPlan::REVIEW,
+					'choices' => array( 'continue', 'stop' ),
+				);
+			} elseif ( 'stop' === $choice ) {
+				$stops[ self::GROUP_PATHS ] = self::group_paths_text( $findings['group_paths'] ) . ' Move or rename it on the site (under another name it is backed up with the rest of the content directory), or start the backup with --skip-at-group-paths to leave it out.';
+			}
+			// Continued: nothing to add. The scan said of each what it is (its summary's warnings, which the
+			// manifest takes over), and it was not a file that could not be read.
 		}
 
 		foreach ( $findings['heavy'] as $i => $dir ) {

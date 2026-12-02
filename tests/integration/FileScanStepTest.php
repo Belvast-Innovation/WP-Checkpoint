@@ -488,10 +488,11 @@ final class FileScanStepTest extends JobTestCase {
 		$this->assertFileExists( $content . '/uploads/top.txt', 'the control: the old directory has files at the same archive paths' );
 		$resolved = ScanRoots::resolve( array( 'uploads', 'other-content' ), '', $overrides );
 		$this->assertSame( array( 'wp-content/uploads', 'wp-content' ), array_column( $resolved['roots'], 'prefix' ) );
-		$this->assertContains( 'The directory wp-content/uploads in the "other-content" directory was not backed up: the path is the "uploads" group\'s in a backup, and that group\'s directory is in another place on this site.', $resolved['warnings'] );
 		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 		$this->assertSame( array( 'wp-content/uploads/2026/new.jpg', 'wp-content/index.php' ), $lines, 'each archive path once, from the directory the site uses' );
-		$this->assertSame( array( 'wp-content/uploads' ), $state['lists']['unreadable'], 'the old directory is a finding the pre-flight asks about' );
+		$this->assertSame( array( 'wp-content/uploads' ), $state['lists']['group_paths'], 'the old directory is a finding the pre-flight asks about' );
+		$this->assertSame( array(), $state['lists']['unreadable'], 'and not one of the entries that could not be read' );
+		$this->assertContains( 'wp-content/uploads in the content directory is not in the backup: in a backup that path is the "uploads" group\'s, and this site has that group\'s directory in another place.', $state['warnings'] );
 
 		// The control: with uploads where WordPress keeps it by default, nothing is left out and nothing is said.
 		$plain = ScanRoots::resolve( array( 'uploads', 'other-content' ), '', array_merge( $overrides, array( 'uploads' => $content . '/uploads' ) ) );

@@ -127,8 +127,8 @@ final class ScanRoots {
 		// the other roots (those roots back them up under their own paths), all by real path. A named group's
 		// files are archived under "wp-content/<group>" wherever its directory is and whatever it is called
 		// (prefix()), so a directory of the content directory that has a group's name without being that group's
-		// directory would give the same archive paths: it is left out and listed with the unreadable entries
-		// ('collide'), with a warning when it exists; whether or not that group is backed up (a restore reads the
+		// directory would give the same archive paths: it is left out ('collide'; the scan lists it as a finding of its
+		// own and says so when it meets one, FileScanner::GROUP_PATHS); whether or not that group is backed up (a restore reads the
 		// path as the group's all the same). No two roots have one archive path: each group has its own.
 		$roots = array();
 		foreach ( $chosen as $group => $path ) {
@@ -163,9 +163,6 @@ final class ScanRoots {
 					$own   = rtrim( Paths::normalize( (string) $dirs[ $named ] ), '/' );
 					if ( '' === $own || Links::key( $there ) !== Links::key( $own ) ) {
 						$root['collide'][] = $there;
-						if ( file_exists( $there ) ) {
-							$warnings[] = 'The directory ' . $prefix . '/' . $named . ' in the "' . $group . '" directory was not backed up: the path is the "' . $named . '" group\'s in a backup, and that group\'s directory is in another place on this site.';
-						}
 					}
 				}
 			}

@@ -74,7 +74,10 @@ final class QuestionText {
 			$id     = (string) $question['id'];
 			$kind   = (string) ( $question['kind'] ?? '' );
 			$listed = 'unreadable' === $id && isset( $findings['unreadable']['listed'] ) ? array_slice( array_filter( (array) $findings['unreadable']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();
-			$shown  = array();
+			if ( ReviewStep::GROUP_PATHS === $id && isset( $findings['group_paths']['listed'] ) ) {
+				$listed = array_slice( array_filter( (array) $findings['group_paths']['listed'], 'is_string' ), 0, self::MAX_LISTED );
+			}
+			$shown = array();
 			if ( isset( self::TABLE_QUESTIONS[ $kind ] ) && self::lists( $id, $kind, $tables ) ) {
 				$shown  = $tables;
 				$listed = array_slice( array_filter( (array) $tables[ self::TABLE_QUESTIONS[ $kind ] ], 'is_string' ), 0, self::MAX_LISTED );
@@ -414,6 +417,15 @@ final class QuestionText {
 		if ( 'unreadable' === $id ) {
 			$listed = isset( $findings['unreadable']['listed'] ) ? array_slice( array_filter( (array) $findings['unreadable']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();
 			return sprintf( '%d files cannot be read and would not be in the backup%s. Continue without them, or stop?', $count, array() === $listed ? '' : ' (for example ' . implode( ', ', $listed ) . ')' );
+		}
+		if ( ReviewStep::GROUP_PATHS === $id ) {
+			$listed = isset( $findings['group_paths']['listed'] ) ? array_slice( array_filter( (array) $findings['group_paths']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();
+			return ReviewStep::group_paths_text(
+				array(
+					'count'  => $count,
+					'listed' => array_values( $listed ),
+				)
+			) . ' Continue without, or stop?';
 		}
 		if ( 1 === preg_match( '/\Alarge_dir_(\d+)\z/', $id, $m ) && isset( $findings['heavy'][ (int) $m[1] ]['p'], $findings['heavy'][ (int) $m[1] ]['bytes'] ) && is_scalar( $findings['heavy'][ (int) $m[1] ]['p'] ) ) {
 			$dir = $findings['heavy'][ (int) $m[1] ];

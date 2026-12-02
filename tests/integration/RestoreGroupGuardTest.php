@@ -21,6 +21,7 @@ use WPCheckpoint\Jobs\SwapCheckStep;
 use WPCheckpoint\Jobs\SwapStep;
 use WPCheckpoint\Jobs\TickResult;
 use WPCheckpoint\Jobs\WorkLost;
+use WPCheckpoint\Jobs\ExportOptions;
 use WPCheckpoint\Plugin;
 use WPCheckpoint\Restore\LinkedTargets;
 use WPCheckpoint\Restore\OtherEntries;
@@ -51,6 +52,9 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	 */
 	private $export_abspath = '';
 
+	/** @var string[] The manifests in backups/ when the last export was started. */
+	private $backups_before = array();
+
 	/** @var array<string, mixed> More parts of the final check. */
 	private $check_more = array();
 
@@ -70,8 +74,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	 *                           without files.layout. Null: as the counts (an archive without them was written
 	 *                           before the paths were canonical too).
 	 */
-	private function real_export( bool $counted = true, $before = null ): string {
-		global $wpdb;
+	private function export_started( bool $counted = true, $before = null, array $policy = array() ): Job {
 		$before   = null === $before ? ! $counted : (bool) $before;
 		$given    = array_merge(
 			$this->dirs,
@@ -118,22 +121,32 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		}
 		$type = 'export_guard_' . bin2hex( random_bytes( 3 ) );
 		$this->register( $type, $steps );
-		$backups = Plugin::instance()->directories()->backups();
-		$before  = (array) glob( $backups . '/*.manifest.json' );
-		$jobs    = Plugin::instance()->jobs();
-		$job     = $jobs->create(
+		$this->backups_before = (array) glob( Plugin::instance()->directories()->backups() . '/*.manifest.json' );
+		$job                  = Plugin::instance()->jobs()->create(
 			$type,
 			self::$admin_id,
 			array(),
 			array(
-				'policy' => array(
-					'unreadable' => 'continue',
-					'oversize'   => 'fail',
-					'large_dirs' => 'include',
+				'policy' => array_merge(
+					array(
+						'unreadable' => 'continue',
+						'oversize'   => 'fail',
+						'large_dirs' => 'include',
+					),
+					$policy
 				),
 			)
 		);
-		$runner  = Plugin::instance()->runner();
+		return $this->export_ticked( $job );
+	}
+
+	/**
+	 * Tick an export until it stops (paused, failed, completed).
+	 */
+	private function export_ticked( Job $job ): Job {
+		global $wpdb;
+		$jobs   = Plugin::instance()->jobs();
+		$runner = Plugin::instance()->runner();
 		for ( $i = 0; $i < 2000; $i++ ) {
 			$this->autocommit(
 				static function () use ( $runner, $job ) {
@@ -146,11 +159,36 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			}
 		}
 		$wpdb->query( 'COMMIT' );
-		$now = $jobs->find( $job->id );
+		return $jobs->find( $job->id );
+	}
+
+	/**
+	 * The backups made since the last export was started.
+	 *
+	 * @return string[] Base names.
+	 */
+	private function backups_made(): array {
+		$made = array_values( array_diff( (array) glob( Plugin::instance()->directories()->backups() . '/*.manifest.json' ), $this->backups_before ) );
+		return array_map(
+			static function ( $path ): string {
+				return substr( basename( (string) $path ), 0, -strlen( '.manifest.json' ) );
+			},
+			$made
+		);
+	}
+
+	/**
+	 * An export of the sandbox's site that completes: the backup it made.
+	 *
+	 * @param bool      $counted Whether the manifest counts each group's files (false: as before it did).
+	 * @param bool|null $before  Whether the paths are as before they were canonical (null: when not counted).
+	 */
+	private function real_export( bool $counted = true, $before = null ): string {
+		$now = $this->export_started( $counted, $before );
 		$this->assertSame( Job::COMPLETED, $now->status, 'the export completed: ' . $now->last_error );
-		$made = array_values( array_diff( (array) glob( $backups . '/*.manifest.json' ), $before ) );
+		$made = $this->backups_made();
 		$this->assertCount( 1, $made, 'one backup was made' );
-		return substr( basename( (string) $made[0] ), 0, -strlen( '.manifest.json' ) );
+		return $made[0];
 	}
 
 	/**
@@ -2047,5 +2085,100 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			)
 		);
 		$this->assertSame( $before, self::tree( $this->dirs[ $group ] ), 'the directory is as it was' );
+	}
+
+	/**
+	 * Put the plugins under a name of their own and leave a directory with the group's name in the content directory:
+	 * its files would be archived at the paths of the plugins group's.
+	 */
+	private function with_a_directory_at_the_plugins_path(): void {
+		$this->laid_out( 'my-plugins' );
+		mkdir( $this->dirs['other-content'] . '/plugins/old', 0755, true );
+		file_put_contents( $this->dirs['other-content'] . '/plugins/old/old.php', '<?php // Not the site\'s plugins.' );
+	}
+
+	const AT_PLUGINS_PATH = 'wp-content/plugins in the content directory is not in the backup: in a backup that path is the "plugins" group\'s, and this site has that group\'s directory in another place.';
+
+	/**
+	 * What a backup made without the directory says, and holds.
+	 */
+	private function assert_made_without_it( Job $job ): void {
+		$this->assertSame( Job::COMPLETED, $job->status, 'the export completed: ' . $job->last_error );
+		$made = $this->backups_made();
+		$this->assertCount( 1, $made );
+		$manifest = Manifest::from_json( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $made[0] . '.manifest.json' ) );
+		$about    = array_values(
+			array_filter(
+				$manifest->warnings(),
+				static function ( string $warning ): bool {
+					return false !== strpos( $warning, 'wp-content/plugins' );
+				}
+			)
+		);
+		$this->assertSame( array( self::AT_PLUGINS_PATH ), $about, 'the manifest says it once, as what it is' );
+		foreach ( $manifest->warnings() as $warning ) {
+			$this->assertStringNotContainsString( 'could not be read', $warning, 'nothing could not be read' );
+		}
+		$this->assertSame( 1, substr_count( self::log_of( $job ), self::AT_PLUGINS_PATH ), 'and the scan\'s report in the job log' );
+		$counts = $manifest->group_counts_declared();
+		$this->assertNotNull( $counts );
+		$this->assertSame( self::files_in( $this->dirs['plugins'] ), $counts['plugins'], 'the plugins group holds the files of the directory the site uses, and no other' );
+		$this->assertGreaterThan( 0, $counts['plugins'], 'the control: it has files' );
+	}
+
+	public function test_an_export_nobody_attends_fails_at_a_directory_at_a_groups_path_and_makes_no_backup(): void {
+		$this->with_a_directory_at_the_plugins_path();
+		$job = $this->export_started( true, null, ExportOptions::UNATTENDED );
+		$this->assertSame( Job::FAILED, $job->status );
+		$this->assertStringContainsString( 'One entry of the content directory has the name of a content group whose directory is in another place on this site (wp-content/plugins).', (string) $job->last_error );
+		$this->assertStringContainsString( 'would not be in the backup', (string) $job->last_error );
+		$this->assertStringContainsString( '--skip-at-group-paths', (string) $job->last_error );
+		$this->assertSame( array(), $this->backups_made() );
+
+		// The control: without that directory the same export completes.
+		\WPCheckpoint\Tests\Fixtures\Sandbox::remove( $this->dirs['other-content'] . '/plugins' );
+		$this->assertSame( Job::COMPLETED, $this->export_started( true, null, ExportOptions::UNATTENDED )->status );
+	}
+
+	public function test_an_export_told_by_its_policy_to_go_on_leaves_the_directory_out_and_says_so(): void {
+		$this->with_a_directory_at_the_plugins_path();
+		$this->assert_made_without_it( $this->export_started( true, null, array_merge( ExportOptions::UNATTENDED, array( 'group_paths' => 'continue' ) ) ) );
+	}
+
+	public function test_an_attended_export_asks_about_the_directory_and_goes_on_when_told_to(): void {
+		$this->with_a_directory_at_the_plugins_path();
+		$job = $this->export_started(); // The helper's policy answers the other questions, not this one.
+		$this->assertSame( Job::PAUSED, $job->status, (string) $job->last_error );
+		$this->assertSame( array( 'group_paths' ), self::asked( $job ) );
+		$line = $this->words( $job, 'group_paths' );
+		$this->assertSame( 'One entry of the content directory has the name of a content group whose directory is in another place on this site (wp-content/plugins). A backup keeps that path for the group\'s files, so the entry and everything in it would not be in the backup. Continue without, or stop?', $line['text'] );
+		$this->assertSame( array(), $this->backups_made(), 'nothing is made before the answer' );
+		$this->assertNotNull( Plugin::instance()->job_actions()->answer( $job->id, array( 'group_paths' => 'continue' ) ) );
+		$this->assert_made_without_it( $this->export_ticked( Plugin::instance()->jobs()->find( $job->id ) ) );
+	}
+
+	public function test_an_attended_export_told_to_stop_at_the_directory_makes_no_backup(): void {
+		$this->with_a_directory_at_the_plugins_path();
+		$job = $this->export_started();
+		$this->assertSame( Job::PAUSED, $job->status, (string) $job->last_error );
+		$this->assertNotNull( Plugin::instance()->job_actions()->answer( $job->id, array( 'group_paths' => 'stop' ) ) );
+		$now = $this->export_ticked( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::FAILED, $now->status );
+		$this->assertStringStartsWith( 'The backup was stopped as chosen: One entry of the content directory has the name of a content group', (string) $now->last_error );
+		$this->assertSame( array(), $this->backups_made() );
+	}
+
+	/**
+	 * A group whose directory is the content directory itself is backed up as part of it; a directory in there with
+	 * the group's name is at the group's path all the same.
+	 */
+	public function test_an_export_nobody_attends_fails_at_the_name_of_a_group_set_to_the_content_directory_itself(): void {
+		$uploads               = $this->dirs['uploads'];
+		$this->dirs['uploads'] = $this->dirs['other-content'];
+		$this->assertSame( $this->dirs['other-content'] . '/uploads', $uploads, 'the control: the directory with the group\'s name is in the content directory' );
+		$job = $this->export_started( true, null, ExportOptions::UNATTENDED );
+		$this->assertSame( Job::FAILED, $job->status );
+		$this->assertStringContainsString( '(wp-content/uploads)', (string) $job->last_error );
+		$this->assertSame( array(), $this->backups_made() );
 	}
 }

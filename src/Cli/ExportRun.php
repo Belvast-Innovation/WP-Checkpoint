@@ -249,7 +249,7 @@ final class ExportRun {
 		$this->say( $this->err, 'The backup is waiting for your decision. Choose one value for each question and run:' );
 		$this->say( $this->err, sprintf( "  wp wpcheckpoint job answer %d '%s'", $job->id, (string) wp_json_encode( $template, JSON_UNESCAPED_SLASHES ) ) );
 		$this->say( $this->err, sprintf( '  wp wpcheckpoint job run %d', $job->id ) );
-		$this->say( $this->err, 'Or start the backup again with --yes: unreadable files are left out, large directories are included, and rows over the single-row limit stop the backup.' );
+		$this->say( $this->err, 'Or start the backup again with --yes: unreadable files are left out, large directories are included, and rows over the single-row limit or an entry at a content group\'s path stop the backup.' );
 	}
 
 	/**

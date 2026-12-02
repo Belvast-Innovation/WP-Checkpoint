@@ -32,4 +32,22 @@ final class QuestionTextTest extends TestCase {
 		$this->assertStringStartsWith( 'Directory wp-content/node_modules holds 300 MB', QuestionText::describe( 'large_dir_0', array(), $findings ) );
 		$this->assertStringStartsWith( 'Table wp_posts may have rows larger than the single-row limit of 1024 bytes.', QuestionText::describe( 'oversize_0', array(), $findings ) );
 	}
+
+	public function test_an_entry_at_a_group_path_is_described_as_what_it_is(): void {
+		$findings = array(
+			'group_paths' => array(
+				'count'  => 1,
+				'listed' => array( 'wp-content/uploads' ),
+			),
+		);
+		$this->assertSame(
+			'One entry of the content directory has the name of a content group whose directory is in another place on this site (wp-content/uploads). A backup keeps that path for the group\'s files, so the entry and everything in it would not be in the backup. Continue without, or stop?',
+			QuestionText::describe( 'group_paths', array( 'count' => 1 ), $findings )
+		);
+		$two = QuestionText::describe( 'group_paths', array( 'count' => 2 ), array( 'group_paths' => array( 'listed' => array( 'wp-content/uploads', 'wp-content/themes' ) ) ) );
+		$this->assertStringStartsWith( '2 entries of the content directory have the names of content groups whose directories are in another place on this site (wp-content/uploads, wp-content/themes).', $two );
+		$this->assertStringNotContainsString( 'cannot be read', $two );
+		// Findings gone or of another shape: the sentence without the names.
+		$this->assertStringStartsWith( 'One entry of the content directory has the name of a content group whose directory is in another place on this site. A backup', QuestionText::describe( 'group_paths', array( 'count' => 1 ), array( 'group_paths' => 'x' ) ) );
+	}
 }
