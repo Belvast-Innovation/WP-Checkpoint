@@ -100,6 +100,18 @@ final class ScanLayoutsTest extends TestCase {
 				},
 				null,
 			),
+			'a group archived under the name its directory has' => array(
+				'I6: read back as another file',
+				static function ( array $roots ): array {
+					foreach ( $roots as $i => $root ) {
+						if ( 'other-content' !== $root['group'] ) {
+							$roots[ $i ]['prefix'] = 'wp-content/' . basename( (string) $root['path'] );
+						}
+					}
+					return $roots;
+				},
+				null,
+			),
 			'the storage not skipped'                           => array(
 				'I3: storage listed',
 				static function ( array $roots ): array {

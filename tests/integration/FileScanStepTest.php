@@ -149,6 +149,58 @@ final class FileScanStepTest extends JobTestCase {
 		$this->assertStringNotContainsString( $this->site, $log );
 	}
 
+	/**
+	 * The scan's summary of a job.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function summary_of( Job $job ): array {
+		return (array) json_decode( (string) file_get_contents( Residue::work_dir( $job->storage_path, $job->id ) . '/' . FileScanStep::SUMMARY ), true );
+	}
+
+	/**
+	 * A scan gives its paths the layout of ScanRoots::prefix() from its first unit on and says so in its summary,
+	 * with where the site has each group. One a version before that began goes on without the word, whatever
+	 * version ends it: its first lines were written under that version's paths.
+	 */
+	public function test_a_scan_begun_here_says_its_layout_and_one_begun_before_the_layout_does_not(): void {
+		$uploads = $this->site . '/wp-content/uploads';
+		$roots   = array( array( 'group' => 'uploads', 'path' => $uploads, 'prefix' => 'wp-content/uploads' ) );
+		$step    = static function () use ( $roots, $uploads ): FileScanStep {
+			return new FileScanStep( $roots, new Exclusions(), array(), \WPCheckpoint\Archive\Manifest::DEFAULT_CHUNK, null, array( 'themes' => ScanRoots::ABSENT ), array( 'uploads' => $uploads, 'themes' => '/srv/themes' ) );
+		};
+		$this->types->add( new FixtureJobType( 'scan-layout', array( $step() ) ) );
+		$run = function ( bool $as_before ): array {
+			global $wpdb;
+			$job    = $this->repo->create( 'scan-layout' );
+			$result = $this->runner( 1 )->tick( $job->id, $this->now );
+			$this->assertSame( TickResult::MORE, $result->status, 'the scan spans ticks' );
+			$stored = $this->repo->find( $job->id );
+			$this->assertSame( ScanRoots::LAYOUT, $stored->cursor['scan']['layout'] ?? null, 'said from the first checkpoint on' );
+			if ( $as_before ) {
+				// The checkpoint as a version before the layout wrote it.
+				$table  = $wpdb->prefix . 'wpcheckpoint_jobs';
+				$cursor = json_decode( (string) $wpdb->get_var( $wpdb->prepare( "SELECT cursor_json FROM `{$table}` WHERE id = %d", $job->id ) ), true ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$this->assertSame( ScanRoots::LAYOUT, $cursor['scan']['layout'] );
+				unset( $cursor['scan']['layout'] );
+				$this->assertSame( 1, $wpdb->update( $table, array( 'cursor_json' => wp_json_encode( $cursor ) ), array( 'id' => $job->id ) ) );
+			}
+			for ( $ticks = 1; TickResult::MORE === $result->status && $ticks < 200; $ticks++ ) {
+				$result = $this->runner( 3 )->tick( $job->id, $this->now );
+			}
+			$this->assertSame( TickResult::COMPLETED, $result->status );
+			return $this->summary_of( $this->repo->find( $job->id ) );
+		};
+		$now = $run( false );
+		$this->assertSame( 'canonical', $now['layout'] );
+		$this->assertSame( array( 'uploads' => $uploads, 'themes' => '/srv/themes' ), $now['group_sources'], 'where the site has each group, read or not' );
+		$this->assertSame( 1501, $now['counts']['files'] );
+
+		$before = $run( true );
+		$this->assertSame( '', $before['layout'], 'no layout is said of a scan that did not begin with it' );
+		$this->assertSame( 1501, $before['counts']['files'], 'the control: the same scan, to its end' );
+	}
+
 	public function test_a_content_root_that_is_a_link_is_followed_and_its_target_reaches_the_summary_only_masked(): void {
 		// A deployment layout: uploads is a link to a shared directory beside the site.
 		$shared = $this->root . '/shared/uploads';

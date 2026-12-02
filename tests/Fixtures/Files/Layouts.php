@@ -8,6 +8,7 @@ use WPCheckpoint\Files\FileScanner;
 use WPCheckpoint\Files\Links;
 use WPCheckpoint\Files\ScanRoots;
 use WPCheckpoint\Jobs\PackStep;
+use WPCheckpoint\Restore\StagingLayout;
 
 /**
  * Generated site layouts for the content-root rules (ScanRoots, FileScanner, PackStep), and the invariants every
@@ -25,6 +26,10 @@ use WPCheckpoint\Jobs\PackStep;
  *   one, nothing is listed as unreadable (the layouts have no unreadable files and no names an archive cannot
  *   hold), and a root
  *   refused for sharing an archive path shares it with a root that is scanned.
+ * - I6: the archive paths are canonical: a restore reads every listed line, by its path alone (StagingLayout::map()
+ *   of a site with every group at its default place), into the group whose root the scan read it from, at the
+ *   file's path inside that root. Whatever the site calls a group's directory and wherever it has it, the group's
+ *   files come back as the group's.
  *
  * Layouts come from a seed (mt_rand is the same generator on every PHP version since 7.1), so a failing layout
  * is reproduced by its seed. POSIX only: they are made of symbolic links.
@@ -466,6 +471,26 @@ final class Layouts {
 			$source = $pick( $roots, $ids, $line['p'], (string) $layout['abspath'] );
 			if ( null === $source || realpath( $source ) !== realpath( $line['abs'] ) ) {
 				$out[] = 'I4: packed from another file: ' . $line['p'];
+			}
+		}
+
+		// I6: a restore reads every listed line back into the group it was read from, at the file's path in that
+		// group's directory; by the path alone, as a site with every group at its default place reads it.
+		$target = array( 'other-content' => '/restored/wp-content' );
+		foreach ( self::GROUPS as $group ) {
+			$target[ $group ] = '/restored/wp-content/' . $group;
+		}
+		$reader = new StagingLayout( $target, 'aaaaaaaaaaaa', 1, str_repeat( 'a', 32 ) );
+		$from   = array();
+		foreach ( $roots as $root ) {
+			$from[ (string) $root['group'] ] = (string) $root['path'];
+		}
+		foreach ( $lines as $line ) {
+			$to = $reader->map( $line['p'] );
+			if ( null === $to ) {
+				$out[] = 'I6: a restore finds no group for: ' . $line['p'];
+			} elseif ( ! isset( $from[ $to['group'] ] ) || false === realpath( $from[ $to['group'] ] . '/' . $to['relative'] ) || realpath( $from[ $to['group'] ] . '/' . $to['relative'] ) !== realpath( $line['abs'] ) ) {
+				$out[] = 'I6: read back as another file: ' . $line['p'] . ' (group ' . $to['group'] . ')';
 			}
 		}
 		return array_values( array_unique( $out ) );
