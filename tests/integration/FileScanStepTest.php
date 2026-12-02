@@ -160,8 +160,9 @@ final class FileScanStepTest extends JobTestCase {
 
 	/**
 	 * A scan gives its paths the layout of ScanRoots::prefix() from its first unit on and says so in its summary,
-	 * with where the site has each group. One a version before that began goes on without the word, whatever
-	 * version ends it: its first lines were written under that version's paths.
+	 * with where the site has each group: the word comes from the scan's first checkpoint, not from the version
+	 * that writes the summary. (The roots here are given, the same throughout. An export resolves its roots on
+	 * every tick and does not go on with a scan begun without the word: the test after this one.)
 	 */
 	public function test_a_scan_begun_here_says_its_layout_and_one_begun_before_the_layout_does_not(): void {
 		$uploads = $this->site . '/wp-content/uploads';
@@ -199,6 +200,60 @@ final class FileScanStepTest extends JobTestCase {
 		$before = $run( true );
 		$this->assertSame( '', $before['layout'], 'no layout is said of a scan that did not begin with it' );
 		$this->assertSame( 1501, $before['counts']['files'], 'the control: the same scan, to its end' );
+	}
+
+	/**
+	 * An export's scan resolves the roots on every tick. A checkpoint a version before the canonical paths wrote
+	 * has lines under that version's prefixes: the scan stops with the reason instead of adding lines under others.
+	 */
+	public function test_an_exports_scan_begun_before_the_layout_stops_and_says_to_start_again(): void {
+		global $wpdb;
+		$this->types->add( new FixtureJobType( 'scan-from-plan', array( FileScanStep::from_plan() ) ) );
+		$table = $wpdb->prefix . 'wpcheckpoint_jobs';
+		$run   = function ( array $scan ) use ( $wpdb, $table ): Job {
+			$job  = $this->repo->create( 'scan-from-plan' );
+			$work = Residue::work_dir( $job->storage_path, $job->id );
+			$this->assertTrue( wp_mkdir_p( $work ) );
+			\WPCheckpoint\Jobs\ExportPlan::write(
+				$work,
+				\WPCheckpoint\Jobs\ExportPlan::PLAN,
+				array(
+					'groups'     => array( 'mu-plugins' ),
+					'exclusions' => array(),
+				)
+			);
+			// The checkpoint of a scan under way: its state and the length of its (empty) index.
+			$this->assertSame(
+				1,
+				$wpdb->update(
+					$table,
+					array(
+						'step'        => FileScanStep::ID,
+						'cursor_json' => wp_json_encode(
+							array(
+								'scan'  => $scan,
+								'bytes' => 0,
+							)
+						),
+					),
+					array( 'id' => $job->id )
+				)
+			);
+			$result = $this->runner( 3 )->tick( $job->id, $this->now );
+			for ( $ticks = 1; TickResult::MORE === $result->status && $ticks < 50; $ticks++ ) {
+				$result = $this->runner( 3 )->tick( $job->id, $this->now );
+			}
+			return $this->repo->find( $job->id );
+		};
+		$before = $run( \WPCheckpoint\Files\FileScanner::initial_state() );
+		$this->assertSame( Job::FAILED, $before->status );
+		$this->assertStringContainsString( 'This backup was started by an earlier version of WP Checkpoint, which listed the files under other paths than this version reads them by. It cannot be continued: start the backup again.', (string) $before->last_error );
+		$this->assertFileDoesNotExist( Residue::work_dir( $before->storage_path, $before->id ) . '/' . FileScanStep::SUMMARY );
+
+		// The control: the same checkpoint with the word is gone on with to the end.
+		$now = $run( \WPCheckpoint\Files\FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT ) );
+		$this->assertSame( Job::COMPLETED, $now->status, (string) $now->last_error );
+		$this->assertSame( 'canonical', $this->summary_of( $now )['layout'] );
 	}
 
 	public function test_a_content_root_that_is_a_link_is_followed_and_its_target_reaches_the_summary_only_masked(): void {

@@ -192,7 +192,12 @@ final class FileScanner {
 				$this->skip_keys[ $i ][ Links::key( $dir ) ] = self::SKIP;
 			}
 			foreach ( $root['collide'] as $dir ) {
-				$this->skip_keys[ $i ][ Links::key( $dir ) ] = self::COLLIDE;
+				// The entry of that name itself, not where a link of that name leads (a link is never entered, and
+				// the directory it leads to is not at the group's path): its directory's real path and its name.
+				$key = Links::key( Links::key( dirname( $dir ) ) . '/' . basename( $dir ), false );
+				if ( ! isset( $this->skip_keys[ $i ][ $key ] ) ) {
+					$this->skip_keys[ $i ][ $key ] = self::COLLIDE;
+				}
 			}
 		}
 		$this->exclusions = $exclusions;
@@ -506,7 +511,7 @@ final class FileScanner {
 		if ( self::COLLIDE === $skipped ) {
 			// A finding of its own, with what it is: nothing here could not be read.
 			$this->record( $state, self::GROUP_PATHS, $p );
-			$this->warn( $state, self::GROUP_PATHS, sprintf( '%1$s in the content directory is not in the backup: in a backup that path is the "%2$s" group\'s, and this site has that group\'s directory in another place.', $p, basename( $p ) ), true );
+			$this->warn( $state, self::GROUP_PATHS, sprintf( '%1$s in the content directory is not in the backup: in a backup that path is the "%2$s" group\'s, and this site has that group\'s directory in another place.', $p, strtolower( basename( $p ) ) ), true );
 			return null;
 		}
 		if ( '' !== $skipped || $this->exclusions->excludes( $p ) ) {

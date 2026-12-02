@@ -486,8 +486,8 @@ final class QuestionText {
 				$text .= ' ' . sprintf(
 					/* translators: %d: number of content directories */
 					_n(
-						'Of %d of them the backup holds no file and does not say what the directory held when it was made (it could not be read, or it was backed up as part of another directory): replacing it does not bring that back.',
-						'Of %d of them the backup holds no file and does not say what the directories held when it was made (they could not be read, or they were backed up as part of another directory): replacing them does not bring that back.',
+						'Of %d of them the backup holds no file and does not say what the directory held when it was made (it could not be read, its files were left out, or it was backed up as part of another directory): replacing it does not bring that back.',
+						'Of %d of them the backup holds no file and does not say what the directories held when it was made (they could not be read, their files were left out, or they were backed up as part of another directory): replacing them does not bring that back.',
 						(int) $states['unread'],
 						'wp-checkpoint'
 					),

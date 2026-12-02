@@ -594,7 +594,8 @@ final class Manifest {
 
 	/**
 	 * Where each content group's directory was on the site the backup was made on, for the groups the manifest
-	 * says it of. For people to read (masked where shown): nothing is placed by it.
+	 * says it of. For people to read: nothing is placed by it, and nothing in the plugin shows it yet (a site path:
+	 * whatever comes to show it masks it).
 	 *
 	 * @return array<string, string>
 	 */

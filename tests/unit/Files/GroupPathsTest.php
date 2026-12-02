@@ -168,4 +168,53 @@ final class GroupPathsTest extends TestCase {
 		Sandbox::remove( $this->root . '/site/wp-content/uploads' );
 		$this->assertSame( 0, $this->scan( $this->dirs( array( 'uploads' => 'site/wp-content' ) ) )['state']['counts']['group_paths'] );
 	}
+
+	/**
+	 * A link with a group's name is left out like every link. The directory it leads to has a name of its own
+	 * and is not at the group's path: it is backed up.
+	 */
+	public function test_a_link_with_a_groups_name_does_not_leave_out_the_directory_it_leads_to(): void {
+		$this->default_site();
+		$this->put( 'srv/addons/b/b.php' );
+		$this->put( 'site/wp-content/legacy/keep.txt' );
+		Sandbox::remove( $this->root . '/site/wp-content/plugins' );
+		if ( ! @symlink( $this->root . '/site/wp-content/legacy', $this->root . '/site/wp-content/plugins' ) ) {
+			$this->markTestSkipped( 'No symbolic links here.' );
+		}
+		$scan = $this->scan( $this->dirs( array( 'plugins' => 'srv/addons' ) ) );
+		$this->assertContains( 'wp-content/legacy/keep.txt', $scan['paths'], 'the directory the link leads to is other content' );
+		$this->assertContains( 'wp-content/plugins/b/b.php', $scan['paths'], 'the control: the group\'s files, from where the site has them' );
+		$this->assertNotContains( 'wp-content/plugins/keep.txt', $scan['paths'] );
+		$this->assertSame( array(), $scan['state']['lists']['group_paths'] );
+		$this->assertSame( 1, $scan['state']['counts']['links'], 'the link is counted with the links' );
+
+		// The control: a directory in the link's place is the finding.
+		Sandbox::remove( $this->root . '/site/wp-content/plugins' );
+		$this->put( 'site/wp-content/plugins/old.php' );
+		$this->assertSame( array( 'wp-content/plugins' ), $this->scan( $this->dirs( array( 'plugins' => 'srv/addons' ) ) )['state']['lists']['group_paths'] );
+	}
+
+	/**
+	 * A group whose directory has another group's name (themes in "wp-content/uploads") is backed up under its own
+	 * path by its own root: the entry is that group's directory, not something left out.
+	 */
+	public function test_a_groups_directory_named_after_another_group_is_backed_up_and_not_called_left_out(): void {
+		$this->put( 'site/wp-content/index.php' );
+		$this->put( 'site/wp-content/uploads/mytheme/style.css' ); // The themes, under the name "uploads".
+		$this->put( 'site/wp-content/media/2026/photo.jpg' );      // The uploads, under a name of their own.
+		$this->put( 'site/wp-content/plugins/a/a.php' );
+		$dirs = $this->dirs( array( 'themes' => 'site/wp-content/uploads', 'uploads' => 'site/wp-content/media' ) );
+		$scan = $this->scan( $dirs );
+		$this->assertSame(
+			array( 'wp-content/index.php', 'wp-content/plugins/a/a.php', 'wp-content/themes/mytheme/style.css', 'wp-content/uploads/2026/photo.jpg' ),
+			$scan['paths']
+		);
+		$this->assertSame( array(), $scan['state']['lists']['group_paths'] );
+		$this->assertSame( array(), $scan['state']['warnings'] );
+
+		// With the themes not backed up their directory stays out as theirs, and is still not called left out for its name.
+		$without = $this->scan( $dirs, array( 'plugins', 'uploads', 'mu-plugins', 'other-content' ) );
+		$this->assertSame( array( 'wp-content/index.php', 'wp-content/plugins/a/a.php', 'wp-content/uploads/2026/photo.jpg' ), $without['paths'] );
+		$this->assertSame( array(), $without['state']['lists']['group_paths'] );
+	}
 }

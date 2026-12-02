@@ -14,12 +14,11 @@ defined( 'ABSPATH' ) || exit;
 /**
  * The WordPress side of the scanner: turns the manifest's content groups
  * (plugins, themes, uploads, mu-plugins, other-content) into roots for
- * FileScanner. The archive path "p" is relative to ABSPATH when the
- * directory lies inside it; a content directory outside ABSPATH (Bedrock
- * and similar layouts) is presented as "wp-content/..." relative to the
- * content directory, so every archive shows the canonical layout and the
- * restore maps "wp-content/" onto the target's content directory. A group
- * whose directory lies outside both gets "wp-content/<group>".
+ * FileScanner. The archive path "p" is canonical (prefix()): a named
+ * group's files under "wp-content/<group>" and the rest of the content
+ * directory under "wp-content", wherever the site has the directories and
+ * whatever it calls them, so a restore puts each path into its group by
+ * the path alone.
  */
 final class ScanRoots {
 
@@ -155,15 +154,20 @@ final class ScanRoots {
 				}
 			}
 			if ( 'other-content' === $group ) {
+				$apart = array_map( array( Links::class, 'key' ), array_merge( $root['skip'], $root['also_skip'] ) );
 				foreach ( self::GROUPS as $named ) {
 					if ( 'other-content' === $named ) {
 						continue;
 					}
 					$there = $path . '/' . $named;
 					$own   = rtrim( Paths::normalize( (string) $dirs[ $named ] ), '/' );
-					if ( '' === $own || Links::key( $there ) !== Links::key( $own ) ) {
-						$root['collide'][] = $there;
+					if ( '' !== $own && Links::key( $there ) === Links::key( $own ) ) {
+						continue; // The group's own directory.
 					}
+					if ( in_array( Links::key( $there ), $apart, true ) ) {
+						continue; // Another group's directory under this name: skipped as that, and nothing of it is at this path.
+					}
+					$root['collide'][] = $there;
 				}
 			}
 			$roots[] = $root;

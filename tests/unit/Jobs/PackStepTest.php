@@ -977,4 +977,28 @@ final class PackStepTest extends TestCase {
 		fclose( $out );
 		$this->assertSame( ChunkHasher::hash_chunks( $copy, self::CHUNK ), $packed[1]['hc'] );
 	}
+
+	/**
+	 * An export whose scan a version before the canonical paths began has an index under that version's prefixes.
+	 * The pack step that resolves the roots itself (the export's) does not go on with it: under the roots of now a
+	 * line would have no root, or another root's directory.
+	 */
+	public function test_the_exports_pack_step_stops_at_a_scan_that_does_not_say_the_layout_of_its_paths(): void {
+		$photo = $this->file( '2026/photo.txt', 500, 24 );
+		$this->index( array( $photo ) );
+		foreach ( array( array( 'warnings' => array() ), array( 'layout' => '' ), array( 'layout' => 'flat' ) ) as $summary ) {
+			ExportPlan::write( $this->ctx->work(), FileScanStep::SUMMARY, $summary );
+			try {
+				$this->drive( new PackStep( null, $this->options(), self::CHUNK ) );
+				$this->fail( 'packed from the roots of now' );
+			} catch ( \RuntimeException $e ) {
+				$this->assertSame( 'This backup was started by an earlier version of WP Checkpoint, which listed the files under other paths than this version reads them by. It cannot be continued: start the backup again.', $e->getMessage() );
+			}
+			$this->assertSame( array(), $this->packed(), 'nothing was packed' );
+		}
+		// The control: the same summary with roots given (a test's, not resolved now) is packed, as before.
+		list( $result ) = $this->drive( $this->step() );
+		$this->assertSame( StepResult::DONE, $result->kind );
+		$this->assertSame( array( $photo ), array_column( $this->packed(), 'p' ) );
+	}
 }

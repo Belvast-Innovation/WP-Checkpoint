@@ -210,7 +210,11 @@ final class PackStep implements Step {
 		$packer = Packer::open( $volumes, $base, $cursor['packer'], $this->packer_options_with( $context ) );
 		self::cut( $work . DIRECTORY_SEPARATOR . self::PACKED_INDEX, $cursor['packed_bytes'] );
 		self::cut( $work . DIRECTORY_SEPARATOR . self::CHUNKS, $cursor['chunks_bytes'] );
-		$scanned                = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
+		$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
+		if ( null === $this->roots && array() !== $scanned ) {
+			// The roots are resolved now: the scan must have listed the files under the paths these roots have.
+			FileScanStep::require_layout( $scanned['layout'] ?? null );
+		}
 		$root_ids               = isset( $scanned['root_ids'] ) && is_array( $scanned['root_ids'] ) ? array_map( 'strval', $scanned['root_ids'] ) : null;
 		$roots                  = self::judged( null === $this->roots ? ScanRoots::resolve( $active['groups'], $context->storage_path() )['roots'] : $this->roots, $root_ids, defined( 'ABSPATH' ) ? (string) ABSPATH : '' );
 		$this->scanned_prefixes = null === $root_ids ? null : array_map( 'strval', array_keys( $root_ids ) );
@@ -892,8 +896,8 @@ final class PackStep implements Step {
 
 	/**
 	 * The root that packs an archive path, the same in every phase of a file: only the root the scan listed it
-	 * under (the longest of the scan's prefixes that holds it, when the scan recorded them), and where two roots
-	 * share that prefix, the one not refused (the scan never scans a refused root, ScanRoots::resolve()). A root
+	 * under (the longest of the scan's prefixes that holds it, when the scan recorded them), and should two roots
+	 * be given with that prefix, the one not refused (ScanRoots::resolve() gives each group a prefix of its own). A root
 	 * with a shorter prefix never stands in: it is another directory. 'gone': the scan's root is not among the
 	 * roots any more.
 	 *
@@ -940,8 +944,8 @@ final class PackStep implements Step {
 	/**
 	 * The prefix of the root the scan listed an archive path under: the longest of the scan's prefixes that holds
 	 * it ('' when none does). ScanRoots::resolve() makes that root the only one that lists it: every root skips the
-	 * directories of the others and, where another root's path lies below its own but that root is elsewhere, the
-	 * directory of that name; two roots with one prefix are not both scanned; and no root enters a link below it.
+	 * directories of the others and, in the content directory, the entry that has a named group's name without being
+	 * that group's directory; each group has a prefix of its own; and no root enters a link below it.
 	 *
 	 * @param string[] $scanned The scan's root prefixes.
 	 * @param string   $p       Archive path.

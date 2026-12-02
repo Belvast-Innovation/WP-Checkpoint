@@ -154,7 +154,11 @@ final class FileScanStep implements Step {
 		}
 		$cursor = $context->cursor();
 		// A scan started here gives its paths the layout of ScanRoots::prefix(), and says so from its first
-		// checkpoint on: one started by a version before that goes on without the word, whatever version ends it.
+		// checkpoint on. One a version before that began has lines under that version's paths, and the roots
+		// resolved now have other prefixes: it is not gone on with.
+		if ( $this->from_plan && isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ) {
+			self::require_layout( $cursor['scan']['layout'] ?? null );
+		}
 		$state   = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ? $cursor['scan'] : FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT );
 		$length  = isset( $cursor['bytes'] ) ? (int) $cursor['bytes'] : 0;
 		$options = array( 'abspath' => defined( 'ABSPATH' ) ? (string) ABSPATH : '' );
@@ -208,6 +212,21 @@ final class FileScanStep implements Step {
 		$this->write_summary( $context->work_path() . DIRECTORY_SEPARATOR . self::SUMMARY, $state );
 		$this->log_summary( $context, $state );
 		return StepResult::done( $this->message( $state ) );
+	}
+
+	/**
+	 * Stop an export whose scan a version before the canonical paths began: its files index has paths under the
+	 * prefixes of that version, which the roots of this one do not have, so a file would be left out or read from
+	 * another directory. Called where the roots are resolved now (the scan and the pack step of an export).
+	 *
+	 * @param mixed $layout What the scan's state or summary says of its layout.
+	 * @return void
+	 * @throws \RuntimeException When it is not the layout of ScanRoots::prefix().
+	 */
+	public static function require_layout( $layout ): void {
+		if ( ScanRoots::LAYOUT !== $layout ) {
+			throw new \RuntimeException( 'This backup was started by an earlier version of WP Checkpoint, which listed the files under other paths than this version reads them by. It cannot be continued: start the backup again.' );
+		}
 	}
 
 	/**
