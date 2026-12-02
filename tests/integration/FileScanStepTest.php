@@ -249,6 +249,8 @@ final class FileScanStepTest extends JobTestCase {
 		$this->assertSame( Job::FAILED, $before->status );
 		$this->assertStringContainsString( 'This backup was started by an earlier version of WP Checkpoint, which listed the files under other paths than this version reads them by. It cannot be continued: start the backup again.', (string) $before->last_error );
 		$this->assertFileDoesNotExist( Residue::work_dir( $before->storage_path, $before->id ) . '/' . FileScanStep::SUMMARY );
+		$this->assertSame( Job::FAILURE_FINAL, $before->failure_kind, 'final: a retry would go on from the same checkpoint' );
+		$this->assertFalse( $before->retry_useful() );
 
 		// The control: the same checkpoint with the word is gone on with to the end.
 		$now = $run( \WPCheckpoint\Files\FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT ) );

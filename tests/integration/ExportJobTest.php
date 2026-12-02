@@ -136,6 +136,11 @@ final class ExportJobTest extends JobTestCase {
 		$this->assertSame( home_url(), $manifest->site()['home_url'] );
 		$this->assertSame( is_multisite(), $manifest->site()['multisite'] );
 		$this->assertGreaterThanOrEqual( 2, $manifest->files_summary()['count'] );
+		// The registered job resolves the site's own directories: its manifest says the layout and where each group was.
+		$this->assertTrue( $manifest->canonical_layout() );
+		$sources = $manifest->group_sources_declared();
+		$this->assertArrayHasKey( 'plugins', $sources );
+		$this->assertSame( realpath( WP_PLUGIN_DIR ), realpath( $sources['plugins'] ), 'where the site has its plugins' );
 
 		// Porcelain: the base name and nothing else on standard output.
 		list( $code, $id ) = $this->run_export(
