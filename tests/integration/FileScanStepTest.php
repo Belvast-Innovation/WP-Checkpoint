@@ -330,7 +330,7 @@ final class FileScanStepTest extends JobTestCase {
 			}
 			$this->assertNotContains( $twice, $lines, $case . ': not a second time under the link\'s path' );
 			$this->assertSame( array_values( array_unique( $lines ) ), $lines, $case . ': no archive path twice' );
-			$this->assertSame( $findings, $state['counts']['unreadable'], $case );
+			$this->assertSame( $findings, $state['counts']['unreadable'] + $state['counts']['group_paths'], $case . ': a root not scanned, and the old directory at the group\'s path, each a finding of its kind' );
 			$this->assertStringContainsString( $warning, implode( "\n", array_merge( $resolved['warnings'], $state['warnings'] ) ), $case );
 		}
 	}
@@ -377,7 +377,7 @@ final class FileScanStepTest extends JobTestCase {
 		$this->assertSame( array( 'plugins', 'other-content' ), array_column( $resolved['roots'], 'group' ), 'uploads is the content directory, mu-plugins the plugins directory: each is backed up once' );
 		$this->assertContains( 'The "uploads" directory is the same directory as the "other-content" directory and is backed up as part of it.', $resolved['warnings'] );
 		$this->assertContains( 'The "mu-plugins" directory is the same directory as the "plugins" directory and is backed up as part of it.', $resolved['warnings'] );
-		list( $lines ) = $this->scan_roots( $resolved['roots'] );
+		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 		$this->assertSame( array_values( array_unique( $lines ) ), $lines, 'no archive path twice' );
 		$this->assertContains( 'wp-content/plugins/p/p.php', $lines, 'the control: the plugins are backed up' );
 		$this->assertContains( 'wp-content/index.php', $lines );
@@ -385,7 +385,8 @@ final class FileScanStepTest extends JobTestCase {
 		// directory itself), and its archive path would be read as the group's: left out, and said.
 		$this->assertFileExists( $content . '/uploads/top.txt', 'the control: the directory has a file' );
 		$this->assertNotContains( 'wp-content/uploads/top.txt', $lines );
-		$this->assertContains( 'The directory wp-content/uploads in the "other-content" directory was not backed up: the path is the "uploads" group\'s in a backup, and that group\'s directory is in another place on this site.', $resolved['warnings'] );
+		$this->assertSame( array( 'wp-content/uploads' ), $state['lists']['group_paths'] );
+		$this->assertContains( 'wp-content/uploads in the content directory is not in the backup: in a backup that path is the "uploads" group\'s, and this site has that group\'s directory in another place.', $state['warnings'] );
 	}
 
 	public function test_a_group_that_leads_to_another_groups_directory_is_backed_up_once(): void {

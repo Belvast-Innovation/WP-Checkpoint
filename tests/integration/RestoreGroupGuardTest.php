@@ -2200,7 +2200,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertNotNull( Plugin::instance()->job_actions()->answer( $job->id, array( 'group_paths' => 'stop' ) ) );
 		$now = $this->export_ticked( Plugin::instance()->jobs()->find( $job->id ) );
 		$this->assertSame( Job::FAILED, $now->status );
-		$this->assertStringStartsWith( 'The backup was stopped as chosen: One entry of the content directory has the name of a content group', (string) $now->last_error );
+		$this->assertStringContainsString( 'The backup was stopped as chosen: One entry of the content directory has the name of a content group', (string) $now->last_error );
 		$this->assertSame( array(), $this->backups_made() );
 	}
 

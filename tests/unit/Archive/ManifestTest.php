@@ -228,4 +228,51 @@ final class ManifestTest extends TestCase {
 			$this->assertSame( 'generator.name', $e->field() );
 		}
 	}
+
+	public function test_the_word_for_canonical_paths_and_where_each_group_was_are_read_from_the_manifest(): void {
+		$marked = Manifest::from_json( (string) file_get_contents( self::FIXTURES . '/valid/layout_canonical.json' ) );
+		$this->assertTrue( $marked->canonical_layout() );
+		$plain = Manifest::from_json( (string) file_get_contents( self::FIXTURES . '/valid/group_sources.json' ) );
+		$this->assertFalse( $plain->canonical_layout(), 'the control: a manifest without the word' );
+		$sources = $plain->group_sources_declared();
+		$this->assertNotSame( array(), $sources );
+		foreach ( $sources as $source ) {
+			$this->assertTrue( Manifest::is_canonical_dir( $source ) );
+		}
+		$this->assertSame( array(), $marked->group_sources_declared(), 'the control: none said, none read' );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: bool}>
+	 */
+	public function data_directory_paths(): array {
+		return array(
+			'from the root'                 => array( '/srv/www/wp-content/uploads', true ),
+			'the root'                      => array( '/', true ),
+			'on a drive'                    => array( 'C:/inetpub/wwwroot/wp-content', true ),
+			'a drive\'s root'               => array( 'C:/', true ),
+			'not ASCII'                     => array( '/srv/café/上传', true ),
+			'relative'                      => array( 'wp-content/uploads', false ),
+			'empty'                         => array( '', false ),
+			'a drive without a root'        => array( 'C:uploads', false ),
+			'a trailing slash'              => array( '/srv/www/', false ),
+			'an empty segment'              => array( '/srv//www', false ),
+			'a segment "."'                 => array( '/srv/./www', false ),
+			'a segment ".."'                => array( '/srv/../www', false ),
+			'".." at the end'               => array( '/srv/www/..', false ),
+			'a backslash after the root'    => array( '/srv\\www', false ),
+			'a drive with backslashes'      => array( 'C:\\inetpub\\wwwroot', false ),
+			'a backslash in a later segment' => array( 'C:/inetpub\\wwwroot', false ),
+			'a control character'           => array( "/srv/www\n/x", false ),
+			'a NUL'                         => array( "/srv/www\0", false ),
+			'DEL'                           => array( "/srv/www\x7f", false ),
+		);
+	}
+
+	/**
+	 * @dataProvider data_directory_paths
+	 */
+	public function test_a_directory_path_is_canonical_only_from_the_root_with_plain_segments( string $path, bool $canonical ): void {
+		$this->assertSame( $canonical, Manifest::is_canonical_dir( $path ) );
+	}
 }

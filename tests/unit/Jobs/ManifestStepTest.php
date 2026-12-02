@@ -420,6 +420,8 @@ final class ManifestStepTest extends TestCase {
 			'its directory was not read'                      => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'unread' ), 'root_entries' => array( 'uploads' => 2 ) ), 'unread', array( 'wp-content/uploads' => 'uploads' ) ),
 			'the scan says nothing of it'                     => array( array( 'group_states' => array( 'uploads' => 'listed' ), 'root_entries' => array( 'uploads' => 2 ) ), 'unread', array( 'wp-content/uploads' => 'uploads' ) ),
 			'the scan says nothing of it, and that it had no entry' => array( array( 'group_states' => array( 'uploads' => 'listed' ), 'root_entries' => array( 'uploads' => 2, 'plugins' => 0 ) ), 'unread', array( 'wp-content/uploads' => 'uploads' ) ),
+			// "Not archived" is the manifest step's word (it knows what was archived): read from a scan, nothing is known.
+			'the scan says what only this step says'          => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'not-archived' ), 'root_entries' => array( 'uploads' => 2, 'plugins' => 3 ) ), 'unread', array( 'wp-content/uploads' => 'uploads' ) ),
 			'the scan says something this version does not know' => array( array( 'group_states' => array( 'uploads' => 'listed', 'plugins' => 'empty' ), 'root_entries' => array( 'uploads' => 2 ) ), 'unread', array( 'wp-content/uploads' => 'uploads' ) ),
 		);
 	}
@@ -497,5 +499,58 @@ final class ManifestStepTest extends TestCase {
 		$this->scanned( array( 'wp-content/uploads' => 'uploads' ) );
 		$this->replay_every_phase( $this->packer_options() );
 		$this->assertSame( array( 'uploads' => 2 ), $this->manifest()->group_counts_declared() );
+	}
+
+	/**
+	 * @return array<string, array{0: array<string, mixed>, 1: bool}>
+	 */
+	public function data_what_the_scan_says_of_its_layout(): array {
+		return array(
+			'the scan says its paths are canonical' => array( array( 'layout' => 'canonical' ), true ),
+			'a scan an earlier version began'       => array( array( 'layout' => '' ), false ),
+			'a summary without the word'            => array( array(), false ),
+			'a word this version does not know'     => array( array( 'layout' => 'flat' ), false ),
+		);
+	}
+
+	/**
+	 * The manifest says the paths are canonical when the scan that listed them says so, and not because of the
+	 * version that writes the manifest.
+	 *
+	 * @dataProvider data_what_the_scan_says_of_its_layout
+	 */
+	public function test_the_manifest_says_the_paths_are_canonical_only_when_the_scan_does( array $summary, bool $canonical ): void {
+		$this->scanned( array( 'wp-content/uploads' => 'uploads' ), array(), $summary );
+		$this->drive( $this->step() );
+		$this->assertSame( $canonical, $this->manifest()->canonical_layout() );
+		$this->assertSame( $canonical ? 'canonical' : null, $this->manifest()->to_array()['files']['layout'] ?? null );
+		$this->assertSame( array( 'uploads' => 2 ), $this->manifest()->group_counts_declared(), 'the control: the same archive either way' );
+	}
+
+	public function test_the_manifest_says_where_the_site_had_each_group_when_that_is_a_path_it_can_say(): void {
+		ExportPlan::write( $this->ctx->work(), ExportPlan::PLAN, array( 'base' => self::BASE, 'tables' => array( 'wp_posts' ), 'notes' => array(), 'groups' => array( 'plugins', 'themes', 'uploads' ), 'exclusions' => array( 'wp-content/cache' ) ) );
+		$there = rtrim( str_replace( '\\', '/', (string) realpath( sys_get_temp_dir() ) ), '/' );
+		$this->scanned(
+			array( 'wp-content/uploads' => 'uploads' ),
+			array(),
+			array(
+				'group_states'  => array( 'uploads' => 'listed', 'plugins' => 'absent', 'themes' => 'absent' ),
+				'root_entries'  => array( 'uploads' => 2 ),
+				'group_sources' => array(
+					'uploads' => '/srv/www/shared/media',          // As the site names it.
+					'plugins' => sys_get_temp_dir() . '/./',        // Not a path the manifest takes: said by where it is.
+					'themes'  => 'not/absolute/and/nowhere',        // Neither: not said.
+				),
+			)
+		);
+		$this->drive( $this->step() );
+		$this->assertSame(
+			array(
+				'plugins' => $there,
+				'uploads' => '/srv/www/shared/media',
+			),
+			$this->manifest()->group_sources_declared()
+		);
+		$this->assertArrayNotHasKey( 'source', $this->manifest()->to_array()['files']['groups']['themes'] );
 	}
 }
