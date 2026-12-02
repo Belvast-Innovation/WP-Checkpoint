@@ -210,7 +210,7 @@ final class FileScanStepTest extends JobTestCase {
 		global $wpdb;
 		$this->types->add( new FixtureJobType( 'scan-from-plan', array( FileScanStep::from_plan() ) ) );
 		$table = $wpdb->prefix . 'wpcheckpoint_jobs';
-		$run   = function ( array $scan ) use ( $wpdb, $table ): Job {
+		$run   = function ( array $scan, array $groups = array( 'mu-plugins' ) ) use ( $wpdb, $table ): Job {
 			$job  = $this->repo->create( 'scan-from-plan' );
 			$work = Residue::work_dir( $job->storage_path, $job->id );
 			$this->assertTrue( wp_mkdir_p( $work ) );
@@ -218,7 +218,7 @@ final class FileScanStepTest extends JobTestCase {
 				$work,
 				\WPCheckpoint\Jobs\ExportPlan::PLAN,
 				array(
-					'groups'     => array( 'mu-plugins' ),
+					'groups'     => $groups,
 					'exclusions' => array(),
 				)
 			);
@@ -254,6 +254,10 @@ final class FileScanStepTest extends JobTestCase {
 		$now = $run( \WPCheckpoint\Files\FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT ) );
 		$this->assertSame( Job::COMPLETED, $now->status, (string) $now->last_error );
 		$this->assertSame( 'canonical', $this->summary_of( $now )['layout'] );
+
+		// A backup of the database alone lists no file: nothing of an earlier version's paths can be mixed in.
+		$none = $run( \WPCheckpoint\Files\FileScanner::initial_state(), array() );
+		$this->assertSame( Job::COMPLETED, $none->status, (string) $none->last_error );
 	}
 
 	public function test_a_content_root_that_is_a_link_is_followed_and_its_target_reaches_the_summary_only_masked(): void {

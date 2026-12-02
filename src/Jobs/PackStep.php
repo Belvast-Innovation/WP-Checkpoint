@@ -210,10 +210,13 @@ final class PackStep implements Step {
 		$packer = Packer::open( $volumes, $base, $cursor['packer'], $this->packer_options_with( $context ) );
 		self::cut( $work . DIRECTORY_SEPARATOR . self::PACKED_INDEX, $cursor['packed_bytes'] );
 		self::cut( $work . DIRECTORY_SEPARATOR . self::CHUNKS, $cursor['chunks_bytes'] );
-		$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
-		if ( null === $this->roots && array() !== $scanned ) {
-			// The roots are resolved now: the scan must have listed the files under the paths these roots have.
+		if ( null === $this->roots && array() !== $active['groups'] ) {
+			// The roots are resolved now: the scan must have listed the files under the paths these roots have. An
+			// export with files has a scan summary: one that cannot be read stops the step, as any work file.
+			$scanned = ExportPlan::read( $work, FileScanStep::SUMMARY );
 			FileScanStep::require_layout( $scanned['layout'] ?? null );
+		} else {
+			$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
 		}
 		$root_ids               = isset( $scanned['root_ids'] ) && is_array( $scanned['root_ids'] ) ? array_map( 'strval', $scanned['root_ids'] ) : null;
 		$roots                  = self::judged( null === $this->roots ? ScanRoots::resolve( $active['groups'], $context->storage_path() )['roots'] : $this->roots, $root_ids, defined( 'ABSPATH' ) ? (string) ABSPATH : '' );

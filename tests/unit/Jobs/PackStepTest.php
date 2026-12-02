@@ -991,11 +991,32 @@ final class PackStepTest extends TestCase {
 			try {
 				$this->drive( new PackStep( null, $this->options(), self::CHUNK ) );
 				$this->fail( 'packed from the roots of now' );
-			} catch ( \RuntimeException $e ) {
+			} catch ( \WPCheckpoint\Jobs\WorkLost $e ) {
+				// Final: a retry would go on from the same files.
 				$this->assertSame( 'This backup was started by an earlier version of WP Checkpoint, which listed the files under other paths than this version reads them by. It cannot be continued: start the backup again.', $e->getMessage() );
 			}
 			$this->assertSame( array(), $this->packed(), 'nothing was packed' );
 		}
+		// A backup with files whose scan summary is not there is not packed from the roots of now either.
+		$summary = $this->ctx->work() . '/' . FileScanStep::SUMMARY;
+		$this->assertTrue( rename( $summary, $summary . '.aside' ) );
+		try {
+			$this->drive( new PackStep( null, $this->options(), self::CHUNK ) );
+			$this->fail( 'packed without the scan\'s summary' );
+		} catch ( \WPCheckpoint\Jobs\WorkLost $e ) {
+			$this->assertStringContainsString( FileScanStep::SUMMARY, $e->getMessage() );
+		}
+		$this->assertTrue( rename( $summary . '.aside', $summary ) );
+		// A backup of the database alone has no path that could be mixed: the layout is not asked for. (What
+		// stops this run instead is that the unit suite has no WordPress to resolve directories from.)
+		ExportPlan::write( $this->ctx->work(), ExportPlan::PLAN, array( 'base' => self::BASE, 'tables' => array(), 'groups' => array(), 'exclusions' => array() ) );
+		try {
+			$this->drive( new PackStep( null, $this->options(), self::CHUNK ) );
+		} catch ( \Throwable $e ) {
+			$this->assertNotInstanceOf( \WPCheckpoint\Jobs\WorkLost::class, $e, $e->getMessage() );
+			$this->assertStringNotContainsString( 'earlier version', $e->getMessage() );
+		}
+		ExportPlan::write( $this->ctx->work(), ExportPlan::PLAN, array( 'base' => self::BASE, 'tables' => array(), 'groups' => array( 'uploads' ), 'exclusions' => array( 'wp-content/uploads/cache' ) ) );
 		// The control: the same summary with roots given (a test's, not resolved now) is packed, as before.
 		list( $result ) = $this->drive( $this->step() );
 		$this->assertSame( StepResult::DONE, $result->kind );

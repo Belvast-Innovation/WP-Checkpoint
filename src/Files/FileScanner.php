@@ -135,9 +135,9 @@ final class FileScanner {
 	private $root_base;
 
 	/**
-	 * Per root: the skipped directories ('skip' and 'also' as SKIP, 'collide' as COLLIDE) by comparison key
-	 * (Links::key(): the real path, or
-	 * the spelling when it does not resolve).
+	 * Per root: the skipped directories by comparison key. 'skip' and 'also' as SKIP, by Links::key() (the real
+	 * path, or the spelling when it does not resolve); 'collide' as COLLIDE, by the real path of the directory the
+	 * entry is in and the entry's own name (never where a link of that name leads).
 	 *
 	 * @var array<int, array<string, string>>
 	 */
@@ -385,9 +385,9 @@ final class FileScanner {
 	}
 
 	/**
-	 * Whether an entry is one of the directories its root skips, and why (SKIP, COLLIDE; '' when not): by real
-	 * path. Links below a root are never followed, so the root's real path and the entry's relative path are the
-	 * entry's real path.
+	 * Whether an entry is one of the directories its root skips, and why (SKIP, COLLIDE; '' when not): by the keys
+	 * of the constructor. Links below a root are never followed, so the root's real path and the entry's relative
+	 * path are the entry's real path.
 	 *
 	 * @param array<string, mixed>                                                                                                                  $state State.
 	 * @param array{group: string, path: string, prefix: string, skip: string[], also: string[], hold: string[], collide: string[], refuse: string} $root  Root.

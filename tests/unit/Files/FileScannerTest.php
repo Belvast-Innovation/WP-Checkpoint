@@ -799,4 +799,24 @@ final class FileScannerTest extends TestCase {
 		$this->assertSame( array( 'wp-content/uploads' ), $state['lists']['group_paths'] );
 		$this->assertStringStartsWith( 'wp-content/uploads in the content directory is not in the backup', (string) end( $state['warnings'] ) );
 	}
+
+	public function test_a_directory_the_root_skips_as_another_roots_is_not_also_a_finding_for_its_name(): void {
+		$this->put( 'c/a.txt' );
+		$this->put( 'c/uploads/mytheme/style.css' ); // Another root's directory (skipped), under a group's name.
+		$root = array(
+			'group'     => 'other-content',
+			'path'      => $this->root . '/c',
+			'prefix'    => 'wp-content',
+			'also_skip' => array( $this->root . '/c/uploads' ),
+			'collide'   => array( $this->root . '/c/uploads' ),
+		);
+		list( $lines, $state ) = $this->run_all( new FileScanner( array( $root ), new Exclusions( array(), array() ) ) );
+		$this->assertSame( array( 'wp-content/a.txt' ), $this->paths( $lines ) );
+		$this->assertSame( 1, $state['counts']['excluded'], 'skipped as the other root\'s' );
+		$this->assertSame( 0, $state['counts']['group_paths'] );
+		$this->assertSame( array(), $state['warnings'] );
+		// The control: without the skip it is the finding.
+		unset( $root['also_skip'] );
+		$this->assertSame( 1, $this->run_all( new FileScanner( array( $root ), new Exclusions( array(), array() ) ) )[1]['counts']['group_paths'] );
+	}
 }
