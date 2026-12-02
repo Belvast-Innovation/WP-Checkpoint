@@ -139,8 +139,8 @@ final class ExportJobTest extends JobTestCase {
 		// The registered job resolves the site's own directories: its manifest says the layout and where each group was.
 		$this->assertTrue( $manifest->canonical_layout() );
 		$sources = $manifest->group_sources_declared();
-		$this->assertArrayHasKey( 'plugins', $sources );
-		$this->assertSame( realpath( WP_PLUGIN_DIR ), realpath( $sources['plugins'] ), 'where the site has its plugins' );
+		$this->assertSame( array( 'uploads' ), array_keys( $sources ), 'the group this export backs up' );
+		$this->assertSame( realpath( wp_get_upload_dir()['basedir'] ), realpath( $sources['uploads'] ), 'where the site has its uploads' );
 
 		// Porcelain: the base name and nothing else on standard output.
 		list( $code, $id ) = $this->run_export(
