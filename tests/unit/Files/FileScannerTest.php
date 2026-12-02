@@ -781,6 +781,9 @@ final class FileScannerTest extends TestCase {
 			$this->put( 'c/a' . sprintf( '%03d', $i ) . "/bad\x80name" );
 		}
 		$this->put( 'c/uploads/photo.jpg' );
+		if ( ! in_array( "bad\x80name", (array) scandir( $this->root . '/c/a000' ), true ) ) {
+			$this->markTestSkipped( 'The file system keeps no name that is not UTF-8 (Windows): nothing here fills the list of warnings.' );
+		}
 		$root    = array(
 			'group'   => 'other-content',
 			'path'    => $this->root . '/c',
