@@ -13,6 +13,11 @@ use WPCheckpoint\Tests\Fixtures\Sandbox;
  */
 final class WaitForScriptTest extends TestCase {
 
+	/**
+	 * The longest a run of the script is given here, in seconds: none of these tests waits for half as long.
+	 */
+	const LONGEST = 30;
+
 	/** @var string */
 	private $sandbox = '';
 
@@ -50,11 +55,24 @@ final class WaitForScriptTest extends TestCase {
 			$this->sandbox
 		);
 		$this->assertIsResource( $process );
+		// The script's own end is not waited for without an end: one that waits on although it should not is stopped
+		// here and fails the test, instead of keeping the suite.
+		$status = proc_get_status( $process );
+		while ( $status['running'] && microtime( true ) - $start < self::LONGEST ) {
+			usleep( 50000 );
+			$status = proc_get_status( $process );
+		}
+		$over = $status['running'];
+		if ( $over ) {
+			proc_terminate( $process, 9 );
+		}
 		stream_get_contents( $pipes[1] );
 		$err = (string) stream_get_contents( $pipes[2] );
 		fclose( $pipes[1] );
 		fclose( $pipes[2] );
-		return array( proc_close( $process ), $err, microtime( true ) - $start );
+		$closed = proc_close( $process );
+		$this->assertFalse( $over, 'the script ended within ' . self::LONGEST . ' seconds (it was stopped): ' . implode( ' ', $args ) );
+		return array( $status['running'] ? $closed : (int) $status['exitcode'], $err, microtime( true ) - $start );
 	}
 
 	/**
@@ -115,8 +133,8 @@ final class WaitForScriptTest extends TestCase {
 		$this->assertSame( 124, $status, $err );
 		$this->assertStringContainsString( 'has the text after 1 seconds', $err );
 		// And a text that begins like an option is a text.
-		file_put_contents( $file, "-e ended\n", FILE_APPEND );
-		list( $status, $err ) = $this->wait( array( '--marker', $file, '-e ended', '--every', '1', '--timeout', '1' ) );
+		file_put_contents( $file, "--run-ended--\n", FILE_APPEND );
+		list( $status, $err ) = $this->wait( array( '--marker', $file, '--run-ended--', '--every', '1', '--timeout', '1' ) );
 		$this->assertSame( 0, $status, $err );
 	}
 
