@@ -11,6 +11,7 @@ use WPCheckpoint\Tests\Fixtures\Leftovers;
 use WPCheckpoint\Tests\Fixtures\RealAbspath;
 use WPCheckpoint\Tests\Fixtures\Restore\SwapTestCase;
 use WPCheckpoint\Tests\Fixtures\StorageDirs;
+use WPCheckpoint\Tests\Fixtures\WpCli;
 
 /**
  * The site in maintenance mode while the swap has it half changed, as WordPress itself says it
@@ -24,6 +25,8 @@ use WPCheckpoint\Tests\Fixtures\StorageDirs;
  * site's WordPress directory (not the repository, not the working directory), a maintenance file found there at the
  * start fails the test and is not written over, and the leftover check (Leftovers) fails a test that leaves one. Time
  * is not moved: the swap's clock (injected) is set back eleven minutes instead, which is the same to WordPress.
+ *
+ * @group wp-cli
  */
 final class SwapMaintenanceModeTest extends SwapTestCase {
 
@@ -410,6 +413,7 @@ final class SwapMaintenanceModeTest extends SwapTestCase {
 	 */
 	public function test_wp_cli_started_with_a_dotted_path_abandons_a_job_and_releases_its_file_as_with_any_path( string $path, string $command ): void {
 		global $wpdb;
+		WpCli::needs_spelling( $this, $path );
 		// The processes have a storage directory already, chosen by one with a plain path, as on a site whose plugin
 		// page was ever opened: a process whose path has ".." makes none (WordPress refuses the path), and without a
 		// token of its own an installation abandons nothing (what it says then: the test after this one).
