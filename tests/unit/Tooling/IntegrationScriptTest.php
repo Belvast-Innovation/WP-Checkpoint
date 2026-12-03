@@ -408,7 +408,9 @@ final class IntegrationScriptTest extends TestCase {
 		$lock  = $this->sandbox . '/run.lock';
 		$go    = $this->sandbox . '/go';
 		$first = $this->start_script( array( 'FAKE_WAIT' => $go, 'FAKE_RECORD' => $this->sandbox . '/first.json' ) );
-		for ( $i = 0; $i < 500 && ! is_file( $lock ); $i++ ) {
+		// Until the run has written its name: the script makes the file as it takes the lock and writes the name into
+		// it after, so a file that is there may still be empty.
+		for ( $i = 0; $i < 500 && ( ! is_file( $lock ) || 1 !== preg_match( '/\A[0-9]+\n[^\n]+\n[0-9a-f]{16}\n/', (string) file_get_contents( $lock ) ) ); $i++ ) {
 			usleep( 20000 );
 		}
 		try {
