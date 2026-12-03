@@ -6,6 +6,7 @@ use WPCheckpoint\Plugin;
 use WPCheckpoint\Restore\Maintenance;
 use WPCheckpoint\Tests\Fixtures\ActivePlugin;
 use WPCheckpoint\Tests\Fixtures\RealAbspath;
+use WPCheckpoint\Tests\Fixtures\WpCli;
 use WP_UnitTestCase;
 
 /**
@@ -16,6 +17,8 @@ use WP_UnitTestCase;
  *
  * Real WP-CLI processes on the test site: the plugin is made active in its tables for the test (and put back after),
  * and the maintenance file is put in the real ABSPATH through RealAbspath (the registered exception).
+ *
+ * @group wp-cli
  */
 final class CliHeldGuardTest extends WP_UnitTestCase {
 
@@ -80,31 +83,44 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 		return array( proc_close( $process ), $out, $err );
 	}
 
-	public function test_a_wordpress_directory_spelled_with_dots_is_not_taken_for_one_that_cannot_be_told(): void {
-		$site    = rtrim( ABSPATH, '/' );
-		$spelled = array(
-			'a "." segment'  => dirname( $site ) . '/./' . basename( $site ) . '/',
-			'a ".." segment' => $site . '/wp-includes/../',
+	/**
+	 * The test site's WordPress directory, spelled with a dot segment.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public function dotted_paths(): array {
+		$site = rtrim( ABSPATH, '/' );
+		return array(
+			'a "." segment'  => array( 'a "." segment', dirname( $site ) . '/./' . basename( $site ) . '/' ),
+			'a ".." segment' => array( 'a ".." segment', $site . '/wp-includes/../' ),
 		);
+	}
+
+	/**
+	 * @dataProvider dotted_paths
+	 *
+	 * @param string $what   The spelling.
+	 * @param string $dotted The directory, spelled so.
+	 */
+	public function test_a_wordpress_directory_spelled_with_dots_is_not_taken_for_one_that_cannot_be_told( string $what, string $dotted ): void {
+		WpCli::needs_spelling( $this, $dotted );
 		ActivePlugin::on();
 		try {
-			foreach ( $spelled as $what => $dotted ) {
-				$this->assertSame( realpath( ABSPATH ), realpath( $dotted ), $what . ': the control: the same directory' );
+			$this->assertSame( realpath( ABSPATH ), realpath( $dotted ), $what . ': the control: the same directory' );
+			list( $status, $out, $err ) = $this->wp_at( $dotted, 'eval', 'echo ABSPATH;' );
+			$this->assertSame( 0, $status, "{$what}: no restore holds the site: the command runs.\nstdout: {$out}\nstderr: {$err}" );
+			$this->assertSame( $dotted, $out, $what . ': the control: WP-CLI kept the spelling in ABSPATH, the case looked for' );
+			$this->assertSame( array( Maintenance::NONE, '' ), Maintenance::held_evidence( $dotted ), $what );
+			// The control: the guard is loaded in a process with this path, and judges there. With the held data
+			// file it refuses the same command, for the data file.
+			RealAbspath::write( Maintenance::DATA, ( new Maintenance( ABSPATH, Maintenance::new_mark() ) )->data( Maintenance::held() ) );
+			try {
 				list( $status, $out, $err ) = $this->wp_at( $dotted, 'eval', 'echo ABSPATH;' );
-				$this->assertSame( 0, $status, "{$what}: no restore holds the site: the command runs.\nstdout: {$out}\nstderr: {$err}" );
-				$this->assertSame( $dotted, $out, $what . ': the control: WP-CLI kept the spelling in ABSPATH, the case looked for' );
-				$this->assertSame( array( Maintenance::NONE, '' ), Maintenance::held_evidence( $dotted ), $what );
-				// The control: the guard is loaded in a process with this path, and judges there. With the held data
-				// file it refuses the same command, for the data file.
-				RealAbspath::write( Maintenance::DATA, ( new Maintenance( ABSPATH, Maintenance::new_mark() ) )->data( Maintenance::held() ) );
-				try {
-					list( $status, $out, $err ) = $this->wp_at( $dotted, 'eval', 'echo ABSPATH;' );
-					$this->assertSame( 1, $status, "{$what}: held: refused.\nstdout: {$out}\nstderr: {$err}" );
-					$this->assertSame( '', $out, $what . ': nothing ran' );
-					$this->assertStringContainsString( 'A restore holds this site: its data file says so', $err, $what );
-				} finally {
-					RealAbspath::remove( Maintenance::DATA );
-				}
+				$this->assertSame( 1, $status, "{$what}: held: refused.\nstdout: {$out}\nstderr: {$err}" );
+				$this->assertSame( '', $out, $what . ': nothing ran' );
+				$this->assertStringContainsString( 'A restore holds this site: its data file says so', $err, $what );
+			} finally {
+				RealAbspath::remove( Maintenance::DATA );
 			}
 		} finally {
 			ActivePlugin::off();
@@ -205,7 +221,13 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 			};
 			$this->assertStringContainsString( 'The jobs could not be read: do not remove .wpcheckpoint-maintenance.php until', implode( "\n", Plugin::instance()->half_swapped_warnings( $fail ) ) );
 
-			// The control: the same command once the site is not held runs the event.
+			// The control: the same command once the site is not held runs the event. WP-CLI 3's "cron event run
+			// --due-now" honours WordPress's cron lock (the doing_cron transient, for WP_CRON_LOCK_TIMEOUT seconds) and
+			// runs nothing while it is there, and the wp processes above left it: WordPress, loaded with an event due,
+			// takes the lock as it spawns cron at shutdown. WP-CLI 2 does not look at the lock. Taken away here, the
+			// control says the same with both: what runs the event or not is whether the site is held.
+			delete_transient( 'doing_cron' );
+			$wpdb->query( 'COMMIT' );
 			RealAbspath::remove( Maintenance::DATA );
 			$this->assertSame( array(), Plugin::instance()->half_swapped_warnings( $none ), 'the control: nothing to say with neither file' );
 			list( $status, $out, $err ) = $this->wp( $hook, 'cron', 'event', 'run', '--due-now' );

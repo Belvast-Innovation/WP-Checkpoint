@@ -18,6 +18,7 @@ use WPCheckpoint\Tests\Fixtures\RealAdvancedCache;
 use WPCheckpoint\Tests\Fixtures\RealMuPlugins;
 use WPCheckpoint\Tests\Fixtures\Sandbox;
 use WPCheckpoint\Tests\Fixtures\StorageDirs;
+use WPCheckpoint\Tests\Fixtures\WpCli;
 
 /**
  * The restore's must-use plugin (Restore\Loader) on the test site itself: loaded by its web server and by real WP-CLI
@@ -32,6 +33,8 @@ use WPCheckpoint\Tests\Fixtures\StorageDirs;
  *   true for the request (php-cgi on the test site's own index.php, the constant from an auto_prepend_file: the test
  *   site's wp-config.php is not changed), the request let through does not load the drop-in and reaches the loader;
  *   with the same code less its filter, the cache answers it and the loader is never reached (the control).
+ *
+ * @group wp-cli
  */
 final class LoaderRealSiteTest extends WP_UnitTestCase {
 
@@ -394,6 +397,7 @@ final class LoaderRealSiteTest extends WP_UnitTestCase {
 	 */
 	public function test_a_wp_cli_process_whose_path_has_dot_segments_puts_up_lets_go_and_takes_down_as_any_other( string $case, string $what ): void {
 		$path = self::dotted_paths()[ $what ];
+		WpCli::needs_spelling( $this, $path );
 		$mark = Maintenance::new_mark();
 		// The processes take --skip-plugins and load the plugin's classes themselves, to call the methods as they are:
 		// with the plugin loaded and the site held, WP-CLI runs no eval (Cli\HeldGuard).
@@ -497,6 +501,7 @@ final class LoaderRealSiteTest extends WP_UnitTestCase {
 		$state   = self::stored_state();
 		$ids     = array();
 		$dotted  = self::dotted_paths()['a "." segment'];
+		WpCli::needs_spelling( $this, $dotted );
 		ActivePlugin::on();
 		try {
 			// Chosen by the process with the dotted path: the state and the job's row carry the path as it spelled it.

@@ -56,6 +56,10 @@
 # (WPCHECKPOINT_TEST_PHPUNIT and WPCHECKPOINT_TEST_LOCK name another PHPUnit and another lock, for this script's own
 # test.)
 #
+# The run says the WP-CLI its tests start (wp --version and where it is), before anything else it says of the test
+# site. WPCHECKPOINT_TEST_WP_CLI=<version> runs them with the pinned phar of that version in place of the container's
+# own wp (bin/wp-cli-pinned.sh <version>, on the host, fetches it once).
+#
 # Its outputs (--log-junit and the other report options) named by a relative path go to the test output directory, not
 # to the plugin's (whose entries a restore copies, and counts): WPCHECKPOINT_TEST_OUTPUT_DIR, by default the WordPress
 # directory's wpcheckpoint-test-output, which .wp-env.json maps to ../wp-checkpoint-test-output beside the plugin's
@@ -259,6 +263,27 @@ for arg in "$@"; do
 	fi
 	ARGS="$ARGS '$(printf '%s' "$arg" | sed "s/'/'\\\\''/g")'"
 done
+
+# The WP-CLI the tests start ("wp" on the PATH), said first: its version decides what some of them can look at.
+# WPCHECKPOINT_TEST_WP_CLI names a pinned version instead of the container's own: the phar bin/wp-cli-pinned.sh
+# fetched into the test output directory, checked again here (its SHA-512) and put first on the PATH. Not there, not
+# the pinned content, or not saying that version: the run does not start.
+if [ -n "${WPCHECKPOINT_TEST_WP_CLI:-}" ]; then
+	PINNED=$(sh "$PLUGIN/bin/wp-cli-pinned.sh" --verify "$WPCHECKPOINT_TEST_WP_CLI" "$OUTPUT") || exit 1
+	PATH="$PINNED:$PATH"
+	export PATH
+fi
+if WP=$(command -v wp 2>/dev/null) && [ -n "$WP" ]; then
+	SAID=$(wp --version 2>&1)
+	SAID=$(printf '%s\n' "$SAID" | sed -n 1p)
+	echo "WP-CLI of this run: ${SAID:-no answer to --version} ($WP)" >&2
+	if [ -n "${WPCHECKPOINT_TEST_WP_CLI:-}" ] && [ "$SAID" != "WP-CLI $WPCHECKPOINT_TEST_WP_CLI" ]; then
+		echo "The pinned WP-CLI $WPCHECKPOINT_TEST_WP_CLI was asked for, and wp says otherwise; the run does not start." >&2
+		exit 1
+	fi
+else
+	echo "WP-CLI of this run: none (no wp on the PATH)." >&2
+fi
 
 php "$PLUGIN/tests/Fixtures/maintenance-precheck.php"
 PRECHECK=$?

@@ -32,7 +32,7 @@ final class IntegrationScriptTest extends TestCase {
 			. 'if ( getenv( "FAKE_PID" ) ) { file_put_contents( getenv( "FAKE_PID" ), (string) getmypid() ); }' . "\n"
 			. 'if ( getenv( "FAKE_WAIT" ) ) { $t = time(); while ( ! file_exists( getenv( "FAKE_WAIT" ) ) && time() - $t < 30 ) { usleep( 20000 ); } }' . "\n"
 			. 'if ( getenv( "FAKE_TEMP" ) ) { mkdir( getenv( "TMPDIR" ) . "/wpc-left-in-temp" ); file_put_contents( getenv( "TMPDIR" ) . "/wpc-left-in-temp/x", "x" ); }' . "\n"
-			. 'file_put_contents( getenv( "FAKE_RECORD" ), json_encode( array( "cwd" => getcwd(), "argv" => array_slice( $argv, 1 ), "suite" => getenv( "WPCHECKPOINT_TEST_SUITE" ), "tmpdir" => getenv( "TMPDIR" ), "run_tmp" => getenv( "WPCHECKPOINT_TEST_RUN_TMP" ), "left_in_temp" => is_file( getenv( "TMPDIR" ) . "/wpc-left-in-temp/x" ), "run_id" => getenv( "WPCHECKPOINT_TEST_RUN_ID" ), "stale_run_id" => getenv( "WPCHECKPOINT_TEST_STALE_RUN_ID" ), "git" => array_values( array_filter( array_keys( getenv() ), static function ( $name ) { return 0 === strpos( $name, "GIT_" ); } ) ), "kept" => getenv( "WPCHECKPOINT_KEPT" ) ) ) );' . "\n"
+			. 'file_put_contents( getenv( "FAKE_RECORD" ), json_encode( array( "cwd" => getcwd(), "argv" => array_slice( $argv, 1 ), "suite" => getenv( "WPCHECKPOINT_TEST_SUITE" ), "tmpdir" => getenv( "TMPDIR" ), "run_tmp" => getenv( "WPCHECKPOINT_TEST_RUN_TMP" ), "left_in_temp" => is_file( getenv( "TMPDIR" ) . "/wpc-left-in-temp/x" ), "run_id" => getenv( "WPCHECKPOINT_TEST_RUN_ID" ), "stale_run_id" => getenv( "WPCHECKPOINT_TEST_STALE_RUN_ID" ), "git" => array_values( array_filter( array_keys( getenv() ), static function ( $name ) { return 0 === strpos( $name, "GIT_" ); } ) ), "kept" => getenv( "WPCHECKPOINT_KEPT" ), "path" => getenv( "PATH" ) ) ) );' . "\n"
 			. 'if ( getenv( "FAKE_LEAVE" ) ) { file_put_contents( "left.txt", "x" ); }' . "\n"
 			. 'if ( getenv( "FAKE_HIDE" ) ) { chmod( getenv( "FAKE_HIDE" ), 0 ); }' . "\n"
 			. 'if ( getenv( "FAKE_CHANGE" ) ) { file_put_contents( getenv( "FAKE_CHANGE" ), "changed during the run" ); }' . "\n"
@@ -227,6 +227,108 @@ final class IntegrationScriptTest extends TestCase {
 		$run = $this->run_script( array(), array( 'WP_PHPUNIT__TESTS_CONFIG' => $this->sandbox . '/wp-tests-config.php' ) );
 		$this->assertSame( 0, $run['code'], 'the control: without it the run starts' );
 		$this->assertStringContainsString( 'No maintenance file in the test site\'s WordPress directory', $run['stderr'] );
+	}
+
+	/**
+	 * A stand-in for wp that says a version, in a directory of the sandbox.
+	 *
+	 * @param string $dir  The directory, made when it is not there.
+	 * @param string $says What it prints.
+	 * @return string The SHA-512 of the file.
+	 */
+	private function fake_wp( string $dir, string $says ): string {
+		if ( ! is_dir( $dir ) ) {
+			mkdir( $dir, 0755, true );
+		}
+		file_put_contents( $dir . '/wp', "#!/bin/sh\necho " . escapeshellarg( $says ) . "\n" );
+		chmod( $dir . '/wp', 0755 );
+		return (string) hash_file( 'sha512', $dir . '/wp' );
+	}
+
+	/**
+	 * Run the script where it is expected not to start PHPUnit: its status and error output.
+	 *
+	 * @param array<string, string> $extra Environment.
+	 * @return array{0: int, 1: string}
+	 */
+	private function not_started( array $extra ): array {
+		$env     = $extra + array(
+			'PATH'                         => (string) getenv( 'PATH' ),
+			'TMPDIR'                       => $this->sandbox . '/tmp',
+			'WPCHECKPOINT_TEST_PHPUNIT'    => $this->sandbox . '/phpunit',
+			'FAKE_RECORD'                  => $this->sandbox . '/call.json',
+			'FAKE_EXIT'                    => '0',
+			'WPCHECKPOINT_TEST_LOCK'       => $this->sandbox . '/run.lock',
+			'WPCHECKPOINT_TEST_OUTPUT_DIR' => $this->sandbox . '/output',
+		);
+		$pipes   = array();
+		$process = proc_open( array( 'sh', dirname( __DIR__, 3 ) . '/bin/test-integration.sh' ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes, $this->sandbox, $env );
+		$this->assertIsResource( $process );
+		stream_get_contents( $pipes[1] );
+		$stderr = (string) stream_get_contents( $pipes[2] );
+		fclose( $pipes[1] );
+		fclose( $pipes[2] );
+		$code = proc_close( $process );
+		$this->assertFileDoesNotExist( $this->sandbox . '/call.json', 'PHPUnit was not called: ' . $stderr );
+		$this->assertSame( array(), $this->work_dirs(), 'and the run\'s directory went' );
+		return array( $code, $stderr );
+	}
+
+	public function test_the_run_says_the_wp_cli_its_tests_start(): void {
+		$this->fake_wp( $this->sandbox . '/wpbin', 'WP-CLI 7.7.7' );
+		$run = $this->run_script( array(), array( 'PATH' => $this->sandbox . '/wpbin:' . getenv( 'PATH' ) ) );
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+		$this->assertStringContainsString( 'WP-CLI of this run: WP-CLI 7.7.7 (' . ExpectedPath::slashed( $this->sandbox, 'wpbin', 'wp' ) . ")\n", $run['stderr'] );
+
+		if ( '' !== trim( (string) shell_exec( 'command -v wp' ) ) ) {
+			return; // A wp of this machine's own is said in its place; the line without one cannot be shown here.
+		}
+		$run = $this->run_script( array() );
+		$this->assertSame( 0, $run['code'], 'a run without wp starts all the same: ' . $run['stderr'] );
+		$this->assertStringContainsString( "WP-CLI of this run: none (no wp on the PATH).\n", $run['stderr'] );
+	}
+
+	public function test_a_pinned_wp_cli_is_checked_and_put_first_on_the_path_or_the_run_does_not_start(): void {
+		mkdir( $this->sandbox . '/output' );
+		$dir = $this->sandbox . '/output/wp-cli/9.9.9';
+		$sum = $this->fake_wp( $dir, 'WP-CLI 9.9.9' );
+		$this->fake_wp( $this->sandbox . '/wpbin', 'WP-CLI 7.7.7' );
+		$env = array(
+			'PATH'                     => $this->sandbox . '/wpbin:' . getenv( 'PATH' ),
+			'WPCHECKPOINT_TEST_WP_CLI' => '9.9.9',
+			'WPCHECKPOINT_WP_CLI_PINS' => '9.9.9 ' . $sum,
+		);
+		$run = $this->run_script( array(), $env );
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+		$this->assertStringContainsString( 'WP-CLI of this run: WP-CLI 9.9.9 (' . ExpectedPath::slashed( $dir, 'wp' ) . ")\n", $run['stderr'], 'the pinned one, not the one that was on the PATH' );
+		$this->assertStringStartsWith( $dir . ':' . ExpectedPath::slashed( $this->sandbox, 'wpbin' ) . ':', (string) $run['call']['path'], 'the tests find it first' );
+		Sandbox::remove( $this->sandbox . '/call.json' );
+
+		// The control of the three refusals below: without the variable the same run takes the wp of the PATH.
+		$run = $this->run_script( array(), array( 'WPCHECKPOINT_TEST_WP_CLI' => '' ) + $env );
+		$this->assertStringContainsString( 'WP-CLI of this run: WP-CLI 7.7.7 (', $run['stderr'] );
+		Sandbox::remove( $this->sandbox . '/call.json' );
+
+		// The file says another version than the one asked for (pinned under the wrong name).
+		list( $code, $stderr ) = $this->not_started( array( 'WPCHECKPOINT_TEST_WP_CLI' => '9.9.8', 'WPCHECKPOINT_WP_CLI_PINS' => '9.9.8 ' . $this->fake_wp( $this->sandbox . '/output/wp-cli/9.9.8', 'WP-CLI 9.9.9' ) ) + $env );
+		$this->assertSame( 1, $code, $stderr );
+		$this->assertStringContainsString( 'The pinned WP-CLI 9.9.8 was asked for, and wp says otherwise; the run does not start.', $stderr );
+
+		// Not the pinned content.
+		file_put_contents( $dir . '/wp', "#!/bin/sh\necho 'WP-CLI 9.9.9'\n# changed\n" );
+		list( $code, $stderr ) = $this->not_started( $env );
+		$this->assertSame( 1, $code, $stderr );
+		$this->assertStringContainsString( 'is not WP-CLI 9.9.9 as pinned', $stderr );
+		$this->assertStringNotContainsString( 'WP-CLI of this run', $stderr, 'it was not run, not even for its version' );
+
+		// Not fetched, and a version that is not pinned.
+		Sandbox::remove( $dir );
+		list( $code, $stderr ) = $this->not_started( $env );
+		$this->assertSame( 1, $code, $stderr );
+		$this->assertStringContainsString( 'No pinned WP-CLI 9.9.9 at ', $stderr );
+		list( $code, $stderr ) = $this->not_started( array( 'WPCHECKPOINT_TEST_WP_CLI' => '9.9.7' ) + $env );
+		$this->assertSame( 1, $code, $stderr );
+		$this->assertStringContainsString( 'WP-CLI 9.9.7 is not pinned here', $stderr );
 	}
 
 	public function test_the_runs_temporary_directory_goes_with_it_and_fails_nothing(): void {
