@@ -87,6 +87,21 @@ final class ExportJobTest extends JobTestCase {
 		return array( $code, $job->id );
 	}
 
+	/**
+	 * What the last export said and how its job ended, for the message of an assertion on its exit code: the two
+	 * outputs apart, the job's status, its step, its error and the end of its log.
+	 *
+	 * @param int $id The job.
+	 */
+	private function said( int $id ): string {
+		$job = Plugin::instance()->jobs()->find( $id );
+		$end = null === $job
+			? 'no row'
+			: 'status ' . $job->status . ', step "' . $job->step . '", failure kind "' . $job->failure_kind . '", reason "' . $job->failure_reason . '", error: ' . $job->last_error
+				. "\nlog (its end):\n" . Plugin::instance()->job_presenter()->log_tail( $job );
+		return "The export's exit code.\nstdout:\n" . implode( "\n", $this->out ) . "\nstderr:\n" . implode( "\n", $this->err ) . "\njob {$id}: " . $end;
+	}
+
 	private function driver( $input = null ): ExportRun {
 		$plugin = Plugin::instance();
 		return new ExportRun(
@@ -228,7 +243,7 @@ final class ExportJobTest extends JobTestCase {
 
 		// Porcelain: the name alone on standard output, the warnings on standard error.
 		list( $code, $id ) = $this->run_export( array( 'yes' => true, 'porcelain' => true ) );
-		$this->assertSame( RunLoop::EXIT_COMPLETED, $code );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $this->said( $id ) );
 		$this->assertSame( array( (string) ExportPlan::read( $this->work( $id ), ExportPlan::PLAN )['base'] ), $this->out );
 		$this->assertCount( 2, preg_grep( '/^Warning: .* with the prefix ' . preg_quote( $old, '/' ) . '/', $this->err ), implode( "\n", $this->err ) );
 
