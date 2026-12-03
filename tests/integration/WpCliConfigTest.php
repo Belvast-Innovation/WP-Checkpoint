@@ -10,6 +10,8 @@ use Yoast\PHPUnitPolyfills\TestCases\TestCase;
  * it: the swap is driven by WP-CLI only, and WP-CLI evaluates wp-config.php instead of including it, so the included
  * files never show it there. Each case runs `wp eval` in a child process on a layout in a sandbox (WordPress is not
  * loaded: only the lookup runs).
+ *
+ * @group wp-cli
  */
 final class WpCliConfigTest extends TestCase {
 
