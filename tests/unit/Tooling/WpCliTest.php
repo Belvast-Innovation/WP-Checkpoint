@@ -35,6 +35,12 @@ final class WpCliTest extends TestCase {
 		$this->assertSame( WpCli::SKIP, WpCli::verdict( '3.0.1', $given, $seen ) );
 		$this->assertSame( WpCli::SKIP, WpCli::verdict( '4.1', $given, $seen ) );
 		$this->assertSame( WpCli::SKIP, WpCli::verdict( '10.0.0', $given, $seen ), 'compared as a version, not as text' );
+		$this->assertSame( WpCli::SKIP, WpCli::verdict( '3.0.1', '/var/./www/././html/', $seen ), 'every "." segment' );
+		// Version 3 is excused that difference alone: a ".." segment it keeps, and whatever else came back, fails.
+		$this->assertSame( WpCli::FAIL, WpCli::verdict( '3.0.1', '/var/www/html/wp-includes/../', $seen ) );
+		$this->assertSame( WpCli::FAIL, WpCli::verdict( '3.0.1', $given, '/var/www/' ) );
+		$this->assertSame( WpCli::FAIL, WpCli::verdict( '3.0.1', $given, "Notice: something\n/var/www/html/" ) );
+		$this->assertSame( WpCli::FAIL, WpCli::verdict( '3.0.1', $given, '' ) );
 		// The versions that keep it: one that does not is a failure, never a skip.
 		$this->assertSame( WpCli::FAIL, WpCli::verdict( '2.12.0', $given, $seen ) );
 		$this->assertSame( WpCli::FAIL, WpCli::verdict( '2.7.1', $given, $seen ) );
@@ -43,12 +49,17 @@ final class WpCliTest extends TestCase {
 
 	/**
 	 * Whether a test file starts WP-CLI: a string of its code (comments apart) looks wp up on the PATH or is a
-	 * command line that begins with it.
+	 * command line that begins with it, or the code calls the fixture (WpCli::), which starts it.
 	 *
 	 * @param string $source The file's content.
 	 */
 	private static function starts_wp( string $source ): bool {
-		foreach ( token_get_all( $source ) as $token ) {
+		$tokens = token_get_all( $source );
+		foreach ( $tokens as $at => $token ) {
+			// The fixture's own way to it: WpCli::command(), WpCli::needs_spelling(), any call of the class.
+			if ( is_array( $token ) && T_STRING === $token[0] && 'WpCli' === $token[1] && isset( $tokens[ $at + 1 ] ) && is_array( $tokens[ $at + 1 ] ) && T_DOUBLE_COLON === $tokens[ $at + 1 ][0] ) {
+				return true;
+			}
 			if ( ! is_array( $token ) || ! in_array( $token[0], array( T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE ), true ) ) {
 				continue;
 			}
@@ -78,6 +89,9 @@ final class WpCliTest extends TestCase {
 		$this->assertTrue( self::starts_wp( '<?php exec( \'cd \' . $dir . \' && wp --allow-root eval \' . $code );' ) );
 		$this->assertTrue( self::starts_wp( '<?php exec( "cd {$dir} && wp --allow-root eval x" );' ) );
 		$this->assertTrue( self::starts_wp( '<?php exec( \'wp --path=\' . $dir );' ) );
+		$this->assertTrue( self::starts_wp( '<?php $wp = WpCli::command(); proc_open( array( $wp, $x ), $d, $p );' ) );
+		$this->assertTrue( self::starts_wp( '<?php WpCli::needs_spelling( $this, $path );' ) );
+		$this->assertFalse( self::starts_wp( '<?php use WPCheckpoint\\Tests\\Fixtures\\WpCli; // WpCli::command()' ), 'the import alone starts nothing' );
 		$this->assertFalse( self::starts_wp( '<?php // exec( \'command -v wp\' );' ), 'a comment starts nothing' );
 		$this->assertFalse( self::starts_wp( '<?php $say = \'run wp wpcheckpoint job list\'; $x = \'with wp --path it\';' ), 'a message that names a command' );
 		$this->assertTrue( self::in_group( "<?php\n/**\n * A test.\n *\n * @group wp-cli\n */\nfinal class A {}" ) );

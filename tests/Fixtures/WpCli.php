@@ -12,8 +12,9 @@ use PHPUnit\Framework\TestCase;
  * spelling in ABSPATH and the plugin must take it for the same directory. WP-CLI 2 hands the path on as given.
  * WP-CLI 3 resolves a "." segment before WordPress loads (and keeps a ".." segment), so with it the case of a "."
  * segment does not arise: the test would run with the plain path under the case's name. needs_spelling() asks the
- * process itself, before the test does anything: kept, the test goes on; not kept by a WP-CLI of version 3 or later,
- * the test is skipped and says so; not kept by an earlier one (which is known to keep it), the test fails.
+ * process itself, before the test does anything: kept, the test goes on; with a WP-CLI of version 3 or later that
+ * has the path without its "." segments, the test is skipped and says so; anything else (an earlier version, which
+ * is known to keep the spelling; any other path than that one) fails the test.
  *
  * The tests that start WP-CLI are in the PHPUnit group "wp-cli" (tests/unit/Tooling/WpCliTest.php holds them to
  * it): the group is what runs with a pinned WP-CLI 2 (bin/wp-cli-pinned.sh, WPCHECKPOINT_TEST_WP_CLI).
@@ -74,8 +75,11 @@ final class WpCli {
 		if ( $seen === $path ) {
 			return self::KEPT;
 		}
-		// Only a version known to resolve the path is excused: an unknown one, and one that kept it until now, fail.
-		return '' !== $version && version_compare( $version, '3.0.0', '>=' ) ? self::SKIP : self::FAIL;
+		// Only what is known is excused: a version that resolves "." segments (3 and later; an unknown one, and one
+		// that kept the spelling until now, fail), and only that difference: the path it has is the one given without
+		// its "." segments. Any other path (a ".." segment resolved, something else printed) fails.
+		$resolved = (string) preg_replace( '#/(?:\./)+#', '/', $path );
+		return '' !== $version && version_compare( $version, '3.0.0', '>=' ) && $seen === $resolved ? self::SKIP : self::FAIL;
 	}
 
 	/**

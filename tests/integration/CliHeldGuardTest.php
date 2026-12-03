@@ -224,7 +224,7 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 			// The control: the same command once the site is not held runs the event. WP-CLI 3's "cron event run
 			// --due-now" honours WordPress's cron lock (the doing_cron transient, for WP_CRON_LOCK_TIMEOUT seconds) and
 			// runs nothing while it is there, and the wp processes above left it: WordPress, loaded with an event due,
-			// takes the lock as it spawns cron at shutdown. WP-CLI 2 does not look at the lock. Taken away here, the
+			// takes the lock when it spawns cron (spawn_cron()). WP-CLI 2 does not look at the lock. Taken away here, the
 			// control says the same with both: what runs the event or not is whether the site is held.
 			delete_transient( 'doing_cron' );
 			$wpdb->query( 'COMMIT' );

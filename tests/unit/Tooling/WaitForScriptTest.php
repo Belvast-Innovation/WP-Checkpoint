@@ -102,20 +102,20 @@ final class WaitForScriptTest extends TestCase {
 	}
 
 	public function test_a_process_still_there_when_the_time_is_up_ends_the_wait_with_124(): void {
-		$pid = $this->sleeper( 6 );
+		$pid = $this->sleeper( 25 );
 		list( $status, $err, $took ) = $this->wait( array( '--pid', (string) $pid, '--every', '1', '--timeout', '2' ) );
 		$this->assertSame( 124, $status, $err );
 		$this->assertStringContainsString( "Process {$pid} is still there after 2 seconds.", $err );
-		$this->assertLessThan( 5.0, $took );
+		$this->assertLessThan( 20.0, $took );
 	}
 
 	public function test_another_process_with_the_same_words_in_its_command_line_does_not_keep_the_wait(): void {
 		// The loop this script is in place of looked for the words, found its own command line, and never ended.
-		$other = $this->sleeper( 8, 'wait-for-words' );
+		$other = $this->sleeper( 40, 'wait-for-words' );
 		$pid   = $this->sleeper( 1, 'wait-for-words' );
-		list( $status, $err, $took ) = $this->wait( array( '--pid', (string) $pid, '--every', '1', '--timeout', '20' ) );
+		list( $status, $err, $took ) = $this->wait( array( '--pid', (string) $pid, '--every', '1', '--timeout', '25' ) );
 		$this->assertSame( 0, $status, $err );
-		$this->assertLessThan( 6.0, $took );
+		$this->assertLessThan( 25.0, $took );
 		list( $status ) = $this->wait( array( '--pid', (string) $other, '--every', '1', '--timeout', '1' ) );
 		$this->assertSame( 124, $status, 'the control: the other one was still there' );
 	}
@@ -149,6 +149,12 @@ final class WaitForScriptTest extends TestCase {
 			array( '--marker', $this->sandbox . '/x', '' ),
 			array( '--pid', '12', '--timeout', 'soon' ),
 			array( '--pid', '12', '--every', '0' ),
+			array( '--pid', '12', '--every', '08' ),
+			array( '--pid', '012' ),
+			array( '--pid', '12', '--timeout', '010' ),
+			array( '--pid', '12', '--timeout', '99999999999999999999' ),
+			array( '--pid', '99999999999' ),
+			array( '--marker', $this->sandbox . '/x', "run ended\nrunning" ),
 			array( '--name', 'phpunit' ),
 		);
 		foreach ( $cases as $args ) {

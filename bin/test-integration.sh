@@ -274,8 +274,8 @@ if [ -n "${WPCHECKPOINT_TEST_WP_CLI:-}" ]; then
 	export PATH
 fi
 if WP=$(command -v wp 2>/dev/null) && [ -n "$WP" ]; then
-	SAID=$(wp --version 2>&1)
-	SAID=$(printf '%s\n' "$SAID" | sed -n 1p)
+	# The line of its standard output that names the version (a notice of PHP's may come before it).
+	SAID=$(wp --version 2>/dev/null | sed -n '/^WP-CLI /{p;q;}')
 	echo "WP-CLI of this run: ${SAID:-no answer to --version} ($WP)" >&2
 	if [ -n "${WPCHECKPOINT_TEST_WP_CLI:-}" ] && [ "$SAID" != "WP-CLI $WPCHECKPOINT_TEST_WP_CLI" ]; then
 		echo "The pinned WP-CLI $WPCHECKPOINT_TEST_WP_CLI was asked for, and wp says otherwise; the run does not start." >&2

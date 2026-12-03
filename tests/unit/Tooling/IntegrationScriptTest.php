@@ -280,6 +280,14 @@ final class IntegrationScriptTest extends TestCase {
 		$this->assertSame( 0, $run['code'], $run['stderr'] );
 		$this->assertStringContainsString( 'WP-CLI of this run: WP-CLI 7.7.7 (' . ExpectedPath::slashed( $this->sandbox, 'wpbin', 'wp' ) . ")\n", $run['stderr'] );
 
+		// A notice of PHP's before the version, and words on the error output: the line that names the version is read.
+		file_put_contents( $this->sandbox . '/wpbin/wp', "#!/bin/sh\necho 'on the error output' >&2\necho 'Deprecated: something'\necho 'WP-CLI 7.7.8'\necho 'WP-CLI 0.0.0'\n" );
+		$run = $this->run_script( array(), array( 'PATH' => $this->sandbox . '/wpbin:' . getenv( 'PATH' ) ) );
+		$this->assertStringContainsString( 'WP-CLI of this run: WP-CLI 7.7.8 (', $run['stderr'] );
+		file_put_contents( $this->sandbox . '/wpbin/wp', "#!/bin/sh\necho 'Error: no version here'\nexit 1\n" );
+		$run = $this->run_script( array(), array( 'PATH' => $this->sandbox . '/wpbin:' . getenv( 'PATH' ) ) );
+		$this->assertStringContainsString( 'WP-CLI of this run: no answer to --version (', $run['stderr'] );
+
 		if ( '' !== trim( (string) shell_exec( 'command -v wp' ) ) ) {
 			return; // A wp of this machine's own is said in its place; the line without one cannot be shown here.
 		}

@@ -11,12 +11,14 @@
 # into the containers: fetched on the host, the phar is there for the run in the container, which names the version
 # (WPCHECKPOINT_TEST_WP_CLI, bin/test-integration.sh) and checks the file again before it uses it.
 #
-# A file that is there with another content is never used and never run: it is said, and the script fails (fetching
-# removes it first and fetches again; --verify leaves it). A version that is not in PINS is refused: add it there
-# with the SHA-512 its release publishes.
+# A file found there with another content does not pass: it is said, and the script fails (fetching removes it first
+# and fetches again; --verify leaves it). The check is of the file as it is when the script reads it: nothing keeps
+# the file from being changed afterwards, in a directory the developer can write. A version that is not in PINS is
+# refused: add it there with the SHA-512 its release publishes.
 #
-# (WPCHECKPOINT_WP_CLI_PINS, lines of "<version> <sha512>", and WPCHECKPOINT_WP_CLI_URL, a URL with "%s" for the
-# version, name other pins and another source, for this script's own test.)
+# WPCHECKPOINT_WP_CLI_PINS, lines of "<version> <sha512>", and WPCHECKPOINT_WP_CLI_URL, a URL with "%s" for the
+# version, name other pins and another source. They are there for this script's own test; set in a real run's
+# environment they change what "pinned" is for that run.
 PINS="2.12.0 be928f6b8ca1e8dfb9d2f4b75a13aa4aee0896f8a9a0a1c45cd5d2c98605e6172e6d014dda2e27f88c98befc16c040cbb2bd1bfa121510ea5cdf5f6a30fe8832
 3.0.1 1483f4d6e463633adf961044b8dee3d231e74a5b44351cc37705ae42d48314262bd8f026218347211fab8b515d270f678d9665b97359de90c050403c70b6b66d"
 URL='https://github.com/wp-cli/wp-cli/releases/download/v%s/wp-cli-%s.phar'
@@ -33,8 +35,8 @@ OUTPUT=${2:-${WPCHECKPOINT_TEST_OUTPUT:-$PLUGIN/../wp-checkpoint-test-output}}
 [ -n "${WPCHECKPOINT_WP_CLI_URL:-}" ] && URL=$WPCHECKPOINT_WP_CLI_URL
 
 case "$VERSION" in
-	"" | *[!0-9.]*)
-		echo "Usage: sh bin/wp-cli-pinned.sh [--verify] <version> [<test output directory>] (a version is digits and dots)." >&2
+	"" | *[!0-9.]* | .* | *. | *..*)
+		echo "Usage: sh bin/wp-cli-pinned.sh [--verify] <version> [<test output directory>] (a version is numbers with dots between them)." >&2
 		exit 2
 		;;
 esac
@@ -100,7 +102,10 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 mkdir -p "$DIR" || exit 1
 PART=$DIR/wp.part
-rm -f -- "$PART" "$FILE"
+if ! rm -f -- "$PART" "$FILE" || [ -e "$FILE" ] || [ -e "$PART" ]; then
+	echo "What is at $FILE (or $PART) could not be removed; nothing was fetched." >&2
+	exit 1
+fi
 # shellcheck disable=SC2059 # The format is the URL above (or the test's), with the version twice.
 if ! curl -fsSL -o "$PART" "$(printf "$URL" "$VERSION" "$VERSION")"; then
 	rm -f -- "$PART"
@@ -113,5 +118,5 @@ if [ "$FOUND" != "$WANTED" ]; then
 	echo "What was fetched is not WP-CLI $VERSION as pinned (SHA-512 ${FOUND:-not read} instead of $WANTED): it was removed and is not used." >&2
 	exit 1
 fi
-chmod 755 "$PART" && mv -f -- "$PART" "$FILE" || exit 1
+chmod 755 "$PART" && mv -f -- "$PART" "$FILE" && [ -f "$FILE" ] || exit 1
 printf '%s\n' "$DIR"

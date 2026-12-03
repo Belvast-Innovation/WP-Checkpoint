@@ -6,9 +6,12 @@
 #   sh bin/wait-for.sh --marker <file> <text> [--timeout <seconds>] [--every <seconds>]
 #
 # --pid ends when no process has that ID any more (asked of the kernel with signal 0; a process of another user counts
-# as there). --marker ends when a line of the file contains the text, taken literally; the file need not be there yet.
+# as there, and so does one that has ended and whose parent has not yet collected it: wait for a process whose parent
+# does). --marker ends when a line of the file contains the text, taken literally (one line's text; a last line that
+# is not ended yet counts); the file need not be there yet.
 # Status 0 when what was waited for came, 124 when the time was up first (by default 3600 seconds; 0 waits without an
-# end), 2 for arguments that are not understood. Looked at every 5 seconds unless --every says otherwise.
+# end), 2 for arguments that are not understood (numbers are plain decimal ones, without a leading zero). Looked at
+# every 5 seconds unless --every says otherwise.
 #
 # Processes are never looked up by name or by command line: such a search finds the command that makes it (a loop on
 # `pgrep -f "<words>"` has those words in its own command line and never ends).
@@ -53,12 +56,16 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 [ -n "$MODE" ] || usage
-case "$TIMEOUT" in "" | *[!0-9]*) usage ;; esac
-case "$EVERY" in "" | *[!0-9]* | 0) usage ;; esac
+# Plain decimal numbers of a size every shell counts with: no leading zero (read as octal by some), nine digits at most.
+case "$TIMEOUT" in "" | *[!0-9]* | 0?* | ??????????*) usage ;; esac
+case "$EVERY" in "" | *[!0-9]* | 0* | ??????*) usage ;; esac
 if [ "$MODE" = pid ]; then
-	case "$PID" in "" | *[!0-9]* | 0) usage ;; esac
+	case "$PID" in "" | *[!0-9]* | 0* | ???????????*) usage ;; esac
 else
 	[ -n "$FILE" ] && [ -n "$TEXT" ] || usage
+	# One line's text: with a line break in it, each of its lines would be looked for on its own.
+	case "$TEXT" in *"
+"*) usage ;; esac
 fi
 
 # Whether what is waited for has come.

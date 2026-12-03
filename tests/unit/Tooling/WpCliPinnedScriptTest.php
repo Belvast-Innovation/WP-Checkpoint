@@ -128,6 +128,15 @@ final class WpCliPinnedScriptTest extends TestCase {
 		$this->assertSame( $this->sum(), hash_file( 'sha512', $file ), 'fetched again' );
 	}
 
+	public function test_what_cannot_be_put_in_place_fails_and_says_no_directory(): void {
+		mkdir( $this->sandbox . '/output/wp-cli/9.9.9/wp/kept', 0755, true );
+		list( $status, $out, $err ) = $this->pinned( array( '9.9.9', $this->sandbox . '/output' ) );
+		$this->assertSame( array( 1, '' ), array( $status, $out ), $err );
+		$this->assertStringContainsString( 'could not be removed; nothing was fetched', $err );
+		$this->assertDirectoryExists( $this->sandbox . '/output/wp-cli/9.9.9/wp/kept', 'what was there is as it was' );
+		$this->assertSame( array( 'wp' ), array_values( array_diff( (array) scandir( $this->sandbox . '/output/wp-cli/9.9.9' ), array( '.', '..' ) ) ) );
+	}
+
 	public function test_the_check_fails_for_a_phar_that_is_not_there_or_not_executable(): void {
 		list( $status, $out, $err ) = $this->pinned( array( '--verify', '9.9.9', $this->sandbox . '/output' ) );
 		$this->assertSame( array( 1, '' ), array( $status, $out ), $err );
@@ -150,11 +159,14 @@ final class WpCliPinnedScriptTest extends TestCase {
 		list( $status, $out, $err ) = $this->pinned( array( '9.9.9', $this->sandbox . '/output' ), array( 'WPCHECKPOINT_WP_CLI_PINS' => '9.9.9 abc123' ) );
 		$this->assertSame( array( 2, '' ), array( $status, $out ), $err );
 		$this->assertStringContainsString( 'is not a SHA-512', $err );
-		foreach ( array( array(), array( '../9.9.9', $this->sandbox . '/output' ), array( '9.9.9; id', $this->sandbox . '/output' ) ) as $args ) {
-			list( $status, $out, $err ) = $this->pinned( $args );
+		foreach ( array( array(), array( '../9.9.9', $this->sandbox . '/output' ), array( '9.9.9; id', $this->sandbox . '/output' ), array( '..', $this->sandbox . '/output' ), array( '.9', $this->sandbox . '/output' ), array( '9.', $this->sandbox . '/output' ), array( '9..9', $this->sandbox . '/output' ) ) as $args ) {
+			// Pinned, each of them: what refuses them is that they are no version.
+			$pins                       = "9.9.9 {$this->sum()}\n../9.9.9 {$this->sum()}\n.. {$this->sum()}\n.9 {$this->sum()}\n9. {$this->sum()}\n9..9 {$this->sum()}";
+			list( $status, $out, $err ) = $this->pinned( $args, array( 'WPCHECKPOINT_WP_CLI_PINS' => $pins ) );
 			$this->assertSame( array( 2, '' ), array( $status, $out ), implode( ' ', $args ) . ': ' . $err );
 			$this->assertStringContainsString( 'Usage:', $err );
 		}
+		$this->assertSame( array( 'source' ), array_values( array_diff( (array) scandir( $this->sandbox ), array( '.', '..', 'output' ) ) ), 'and nothing was put beside the test output directory' );
 		$this->assertFileDoesNotExist( $this->sandbox . '/output/wp-cli', 'nothing was fetched for any of them' );
 
 		list( $status, $out, $err ) = $this->pinned( array( '9.9.9', $this->sandbox . '/no-such-directory' ) );
