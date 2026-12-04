@@ -1,0 +1,18 @@
+# Security updates of the npm development dependencies come as one pull request, not one for each package.
+# Nothing npm installs ships in the plugin (package.json has development dependencies only).
+#
+# Version updates are not asked for: the limit of 0 is on them alone, and the weekly interval the file must name is
+# theirs. Security updates are opened as advisories come in; the group puts those that are open at one time together.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      npm-development-security:
+        applies-to: security-updates
+        dependency-type: "development"
+        patterns:
+          - "*"
