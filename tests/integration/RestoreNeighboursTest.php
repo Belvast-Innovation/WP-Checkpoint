@@ -525,7 +525,7 @@ final class RestoreNeighboursTest extends RestoreTestCase {
 					$waited = true; // The walk ended in a tick with no time left: the rest of the plan waited for the next.
 				}
 			}
-			$runner->tick( $job->id, microtime( true ) );
+			$this->committed_tick( $runner, $job, microtime( true ) );
 		}
 		$this->assertTrue( $waited, 'the plan after the walk waits for a tick with time' );
 		$done = $this->run_restore( Plugin::instance()->jobs()->find( $job->id ) );
@@ -604,7 +604,7 @@ final class RestoreNeighboursTest extends RestoreTestCase {
 				if ( '' !== (string) $now->last_error || ! in_array( $now->status, array( Job::QUEUED, Job::RUNNING ), true ) ) {
 					break;
 				}
-				Plugin::instance()->runner()->tick( $job->id, microtime( true ) );
+				$this->committed_tick( Plugin::instance()->runner(), $job, microtime( true ) );
 			}
 		} finally {
 			remove_filter( 'query', $fail );

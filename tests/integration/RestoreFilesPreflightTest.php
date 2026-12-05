@@ -534,7 +534,7 @@ final class RestoreFilesPreflightTest extends RestoreTestCase {
 		$runner = $this->small_runner();
 		$cursor = array();
 		for ( $i = 0; $i < 400; $i++ ) {
-			$runner->tick( $job->id, microtime( true ) );
+			$this->committed_tick( $runner, $job, microtime( true ) );
 			$now    = Plugin::instance()->jobs()->find( $job->id );
 			$cursor = $now->cursor;
 			if ( RestoreFilesPreflightStep::ID === $now->step && 'index' === ( $cursor['phase'] ?? '' ) && (int) ( $cursor['offset'] ?? 0 ) > 0 ) {
@@ -927,7 +927,7 @@ final class RestoreFilesPreflightTest extends RestoreTestCase {
 			if ( RestoreFilesPreflightStep::ID === $now->step && 'index' === ( $now->cursor['phase'] ?? '' ) ) {
 				++$ticks;
 			}
-			$runner->tick( $job->id, microtime( true ) - 3600 );
+			$this->committed_tick( $runner, $job, microtime( true ) - 3600 );
 		}
 		$GLOBALS['wpdb']->query( 'COMMIT' );
 		$this->assertGreaterThanOrEqual( 4, $ticks, 'the control: the index was read across ticks' );
@@ -955,13 +955,13 @@ final class RestoreFilesPreflightTest extends RestoreTestCase {
 				break;
 			}
 			$this->assertContains( $now->status, array( Job::QUEUED, Job::RUNNING ), (string) $now->last_error );
-			$runner->tick( $job->id, microtime( true ) - 3600 );
+			$this->committed_tick( $runner, $job, microtime( true ) - 3600 );
 		}
 		$this->assertSame( 'space', $now->cursor['phase'] ?? '', 'the control: stopped before the space phase' );
 		$cursor          = $now->cursor;
 		$cursor['bytes'] = array_fill( 0, count( (array) $cursor['bytes'] ), 2.0 ** 64 );
 		self::set( $job->id, array( 'cursor_json' => wp_json_encode( $cursor ) ) );
-		$runner->tick( $job->id, microtime( true ) );
+		$this->committed_tick( $runner, $job, microtime( true ) );
 		$job = Plugin::instance()->jobs()->find( $job->id );
 		$this->assertSame( Job::PAUSED, $job->status, (string) $job->last_error );
 		$this->assertSame( PHP_INT_MAX, $job->questions[0]['bytes'], 'capped, not wrapped to a negative count' );
