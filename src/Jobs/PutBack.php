@@ -147,18 +147,19 @@ final class PutBack {
 			return $out;
 		}
 		try {
+			$committed = Job::SITE_SWAPPED === $job->site_state;
+			if ( $committed && ! $this->read_back( $db, $id, $raw ) ) {
+				// A committed swap is put back from a state the site can stay in: not over a connection that does not
+				// read the job's row as WordPress does (Restore\SameData). A swap half made is put back all the same. The
+				// first thing asked over the connection.
+				$out['why'] = self::NOT_READ_BACK;
+				return $out;
+			}
 			$plan = $this->plan( $job, $db );
 			if ( null === $plan ) {
 				/* translators: %d: job id */
 				$out['why']      = sprintf( __( 'The swap plan of restore job %d cannot be read whole, so what its swap changed cannot be told from it: the site is in an inconsistent state and needs a person. Nothing was changed; the job keeps holding the site, so no other job starts. What can be read is below.', 'wp-checkpoint' ), $job->id );
 				$out['evidence'] = $this->evidence( $job, $db );
-				return $out;
-			}
-			$committed = Job::SITE_SWAPPED === $job->site_state;
-			if ( $committed && ! $this->read_back( $db, $id, $raw ) ) {
-				// A committed swap is put back from a state the site can stay in: not over a connection that does not
-				// read the job's row as WordPress does (Restore\SameData). A swap half made is put back all the same.
-				$out['why'] = self::NOT_READ_BACK;
 				return $out;
 			}
 			$out['ok']        = true;
