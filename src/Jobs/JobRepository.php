@@ -1045,6 +1045,29 @@ final class JobRepository implements RunnerRepository {
 	}
 
 	/**
+	 * The values a put-back's claim writes over as $wpdb reads their bytes now (PutBackEvidence::bytes_select()), for
+	 * the comparison with what the restore's own connection reads (PutBack::read_back()). Null when the row is not
+	 * there or cannot be read.
+	 *
+	 * @param int $id Job id.
+	 * @return array<int, string|null>|null
+	 */
+	public function put_back_bytes( int $id ) {
+		global $wpdb;
+		$table = self::table();
+		$rows  = self::read_rows( $wpdb->prepare( 'SELECT ' . PutBackEvidence::bytes_select() . " FROM {$table} WHERE id = %d", $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared -- plugin table name from the prefix, constant column names.
+		if ( null === $rows || 1 !== count( $rows ) ) {
+			return null;
+		}
+		return array_map(
+			static function ( $value ) {
+				return null === $value ? null : (string) $value;
+			},
+			array_values( (array) $rows[0] )
+		);
+	}
+
+	/**
 	 * The values a put-back's claim writes over, as the row holds them (PutBackEvidence): the JSON columns as their
 	 * bytes (read through HEX(): no character set conversion; null for NULL), the other columns as read. Null when the
 	 * row is not there.

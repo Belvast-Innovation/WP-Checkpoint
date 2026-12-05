@@ -378,6 +378,23 @@ abstract class RestoreTestCase extends JobTestCase {
 
 
 	/**
+	 * One tick whose writes through $wpdb are committed as they are made, as outside a test: the restore's own
+	 * connection reads the job row WordPress wrote (Restore\SameData, at the platform check and before the swap).
+	 *
+	 * @param Runner $runner Runner.
+	 * @param Job    $job    Job.
+	 * @param float  $at     When the request started.
+	 * @return \WPCheckpoint\Jobs\TickResult
+	 */
+	protected function committed_tick( Runner $runner, Job $job, float $at ): \WPCheckpoint\Jobs\TickResult {
+		return $this->autocommit(
+			static function () use ( $runner, $job, $at ): \WPCheckpoint\Jobs\TickResult {
+				return $runner->tick( $job->id, $at );
+			}
+		);
+	}
+
+	/**
 	 * A runner whose clock moves on at every look, so each tick does a statement or two.
 	 */
 	protected function small_runner(): Runner {

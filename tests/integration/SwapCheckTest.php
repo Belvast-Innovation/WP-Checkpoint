@@ -436,7 +436,7 @@ final class SwapCheckTest extends RestoreTestCase {
 		$job    = Plugin::instance()->jobs()->create( $type, self::$admin_id, array(), array( 'base' => $this->base() ) );
 		$runner = Plugin::instance()->runner();
 		for ( $i = 0; $i < 200 && ! $killed; $i++ ) {
-			$runner->tick( $job->id, microtime( true ) );
+			$this->committed_tick( $runner, $job, microtime( true ) );
 		}
 		$this->assertTrue( $killed, 'the control: the staging run was killed at ' . $seam );
 		$wpdb->query( $wpdb->prepare( 'UPDATE ' . JobRepository::table() . ' SET locked_until = 1 WHERE id = %d', $job->id ) );
@@ -499,17 +499,17 @@ final class SwapCheckTest extends RestoreTestCase {
 		// on from where it was taken over; arm the second kill; take it over again.
 		for ( $round = 1; $round <= 2; $round++ ) {
 			for ( $i = 0; $i < 500 && $kills < $round; $i++ ) {
-				$runner->tick( $job->id, $this->now );
+				$this->committed_tick( $runner, $job, $this->now );
 			}
 			$wpdb->query( $wpdb->prepare( 'UPDATE ' . JobRepository::table() . ' SET locked_until = 1 WHERE id = %d', $job->id ) );
-			$runner->tick( $job->id, $this->now ); // Takes the job over.
+			$this->committed_tick( $runner, $job, $this->now ); // Takes the job over.
 			$row     = Plugin::instance()->jobs()->find( $job->id );
 			$marks[] = array( $row->takeovers, $row->takeover_mark );
 			if ( 1 === $round ) {
 				// Its position: the step's cursor, not the runner's own keys (counts, unit times) that change without it.
 				$at = wp_json_encode( \WPCheckpoint\Jobs\JobContext::strip_reserved( $row->cursor ) );
 				for ( $i = 0; $i < 500 && wp_json_encode( \WPCheckpoint\Jobs\JobContext::strip_reserved( Plugin::instance()->jobs()->find( $job->id )->cursor ) ) === $at; $i++ ) {
-					$runner->tick( $job->id, $this->now );
+					$this->committed_tick( $runner, $job, $this->now );
 				}
 				$this->assertNotSame( $at, wp_json_encode( \WPCheckpoint\Jobs\JobContext::strip_reserved( Plugin::instance()->jobs()->find( $job->id )->cursor ) ), 'the control: the job moved on' );
 				$armed = true;
@@ -582,12 +582,12 @@ final class SwapCheckTest extends RestoreTestCase {
 		$job    = Plugin::instance()->jobs()->create( $type, self::$admin_id, array(), array( 'base' => $base ) );
 		$runner = Plugin::instance()->runner();
 		for ( $i = 0; $i < 200 && ! $killed; $i++ ) {
-			$runner->tick( $job->id, microtime( true ) );
+			$this->committed_tick( $runner, $job, microtime( true ) );
 		}
 		$this->assertTrue( $killed, 'the control: the staging run was killed' );
 		$wpdb->query( $wpdb->prepare( 'UPDATE ' . JobRepository::table() . ' SET locked_until = 1 WHERE id = %d', $job->id ) ); // Its lease ran out.
 		if ( '' !== $fail ) {
-			$runner->tick( $job->id, microtime( true ) );
+			$this->committed_tick( $runner, $job, microtime( true ) );
 			$this->assertTrue( $failed, 'the control: the tick that took the job over failed' );
 			$this->assertSame( array(), FileStagingStep::suspects( $this->work( $job ) ), 'the control: it recorded nothing' );
 			$now = Plugin::instance()->jobs()->find( $job->id );

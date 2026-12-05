@@ -1115,7 +1115,15 @@ final class JobActions {
 		}
 		if ( null !== $job && Job::FAILED === $job->status ) {
 			/* translators: %d: job id */
-			return sprintf( __( 'Restore job %1$d stopped partway through and holds the site: no job can start until it has ended (a backup now would capture a half restored site). Resolve it with: wp wpcheckpoint job retry %1$d, then wp wpcheckpoint job run %1$d', 'wp-checkpoint' ), $id );
+			$held = sprintf( __( 'Restore job %1$d stopped partway through and holds the site: no job can start until it has ended (a backup now would capture a half restored site). Resolve it with: wp wpcheckpoint job retry %1$d, then wp wpcheckpoint job run %1$d', 'wp-checkpoint' ), $id );
+			// A redo that failed before it changed the site does not hold it (its site state is untouched): not here.
+			$phase = (string) ( $job->cursor['phase'] ?? '' );
+			if ( 'undo' === $phase ) {
+				// An undo that failed before it changed the site can also be given up (cancel_undo()).
+				/* translators: %d: job id */
+				$held .= '. ' . sprintf( __( 'Or, to keep the restored site instead of undoing it: wp wpcheckpoint job cancel %d', 'wp-checkpoint' ), $id );
+			}
+			return $held;
 		}
 		/* translators: %d: job id */
 		return sprintf( __( 'Restore job %1$d holds the site and has not ended: no job can start until it has. wp wpcheckpoint job status %1$d shows where it is.', 'wp-checkpoint' ), $id );

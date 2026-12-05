@@ -7,7 +7,12 @@
 
 namespace WPCheckpoint\Jobs;
 
+use WPCheckpoint\Restore\ImportSession;
 use WPCheckpoint\Restore\PlatformUnsupported;
+use WPCheckpoint\Restore\Queries;
+use WPCheckpoint\Restore\SameData;
+use WPCheckpoint\Standalone\Credentials;
+use WPCheckpoint\Standalone\Failure;
 use WPCheckpoint\Support\Schema;
 
 defined( 'ABSPATH' ) || exit;
@@ -23,6 +28,14 @@ defined( 'ABSPATH' ) || exit;
  * probes already written for Windows file systems (TargetNames,
  * DirectoryProbe) stay; restoring on Windows needs the integration tests
  * to run on a Windows CI job first.
+ *
+ * Then, still before anything is made: the jobs table's engine, and whether
+ * the restore's own connection (wp-config.php's settings, the one every
+ * later step makes, fills and renames tables over) reads what WordPress
+ * writes through $wpdb (SameData::prove()). A site whose database drop-in
+ * sends WordPress to another database stops here (a failure that can be
+ * retried, which proves it again), not after the whole backup was imported
+ * into the database wp-config.php names.
  */
 final class RestorePlatformStep implements Step {
 
@@ -40,11 +53,36 @@ final class RestorePlatformStep implements Step {
 	 *
 	 * @param callable|null $platform    function(): string in place of PHP_OS_FAMILY (tests).
 	 * @param callable|null $jobs_engine function(): string|null in place of Schema::jobs_table_engine() (tests).
+	 * @param callable|null $connect     function(): Queries (tests); the site's own settings by default.
+	 * @param callable|null $pause       function( int $milliseconds ): void between the reads of SameData::prove() (tests).
 	 */
-	public function __construct( $platform = null, $jobs_engine = null ) {
+	public function __construct( $platform = null, $jobs_engine = null, $connect = null, $pause = null ) {
 		$this->platform    = $platform;
 		$this->jobs_engine = $jobs_engine;
+		$this->pause       = is_callable( $pause ) ? $pause : null;
+		$this->connect     = is_callable( $connect ) ? $connect : static function (): Queries {
+			try {
+				$credentials = Credentials::from_wordpress();
+			} catch ( Failure $e ) {
+				throw new \RuntimeException( 'The database settings of this site cannot be read: ' . $e->getMessage() );
+			}
+			return ImportSession::open( $credentials );
+		};
 	}
+
+	/**
+	 * Opens the restore's own connection.
+	 *
+	 * @var callable
+	 */
+	private $connect;
+
+	/**
+	 * The wait between the reads of the proof (tests), or null.
+	 *
+	 * @var callable|null
+	 */
+	private $pause;
 
 	/**
 	 * The jobs table's engine (tests).
@@ -63,14 +101,16 @@ final class RestorePlatformStep implements Step {
 	}
 
 	/**
-	 * Refuse on Windows; otherwise done.
+	 * Refuse on Windows and a jobs table that is not InnoDB, fail (for a retry) when the restore's own connection does
+	 * not read what WordPress writes; otherwise done.
 	 *
 	 * @param JobContext $context Context.
 	 * @return StepResult
-	 * @throws PlatformUnsupported On Windows.
+	 * @throws PlatformUnsupported On Windows, or when the jobs table is not InnoDB.
+	 * @throws TransientFailure When the engine or the job row cannot be read.
+	 * @throws \WPCheckpoint\Restore\NotReadBack When the restore's connection does not read what WordPress writes.
 	 */
 	public function run( JobContext $context ): StepResult {
-		unset( $context );
 		$family = null === $this->platform ? PHP_OS_FAMILY : (string) call_user_func( $this->platform );
 		if ( 'Windows' === $family ) {
 			throw new PlatformUnsupported( 'This version of WP Checkpoint cannot restore onto a Windows server yet. Backups and exports are not affected.' );
@@ -84,6 +124,16 @@ final class RestorePlatformStep implements Step {
 		if ( 'innodb' !== $engine ) {
 			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the engine name from the server; the presenter cleans it.
 			throw new PlatformUnsupported( sprintf( 'The jobs table is %s, not InnoDB: a restore cannot lock its job row before it writes. Convert the table to InnoDB (ALTER TABLE ... ENGINE=InnoDB; the plugin tries that itself when its admin page loads), then start the restore again.', $engine ) );
+		}
+		// The first thing the restore does over its own connection, which makes nothing here: the next steps make tables
+		// over it, in the database wp-config.php names.
+		$db = call_user_func( $this->connect );
+		try {
+			SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->pause );
+		} finally {
+			if ( $db instanceof ImportSession ) {
+				$db->close();
+			}
 		}
 		return StepResult::done( __( 'This server can run a restore', 'wp-checkpoint' ) );
 	}

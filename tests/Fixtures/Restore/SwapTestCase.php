@@ -448,6 +448,58 @@ abstract class SwapTestCase extends RestoreTestCase {
 		return $now;
 	}
 
+	/** @var int[] The waits the proof (Restore\SameData) asked for, in milliseconds, since proof_waits() or the test's reset. */
+	protected $proof_waits = array();
+
+	/**
+	 * Record the waits of the proof instead of waiting them ($this->proof_waits): set before the type is registered
+	 * (register_type(), retype()).
+	 *
+	 * @return void
+	 */
+	protected function proof_waits(): void {
+		$this->swap_parts['pause_ms'] = function ( int $milliseconds ): void {
+			$this->proof_waits[] = $milliseconds;
+		};
+	}
+
+	/**
+	 * One tick as WP-CLI drives it whose writes through $wpdb no other connection reads until it is over (they stay in
+	 * the test's open transaction): the restore's own connection, made with wp-config.php's settings, does not read
+	 * the token the tick wrote, as when a database drop-in sends WordPress elsewhere or a replica is behind.
+	 *
+	 * @param Job $job Job.
+	 * @return TickResult
+	 */
+	protected function unread_tick( Job $job ): TickResult {
+		global $wpdb;
+		$runner = new Runner( Plugin::instance()->jobs(), Plugin::instance()->job_types(), new Redactor( Redactor::installation_secrets() ), array( 'cli' => true ) );
+		$wpdb->query( 'COMMIT' );
+		try {
+			return $runner->tick( $job->id, microtime( true ) );
+		} finally {
+			$wpdb->query( 'COMMIT' );
+		}
+	}
+
+	/**
+	 * The job failed as a proof that did not read the token fails it: what was seen (and $more), for a retry, after
+	 * every read, and no maintenance file up.
+	 *
+	 * @param Job    $now  The job.
+	 * @param string $when For the messages.
+	 * @param string $more What the failure says after the refusal ('' for nothing).
+	 * @return void
+	 */
+	protected function assertNotReadBack( Job $now, string $when, string $more = '' ): void {
+		$this->assertSame( Job::FAILED, $now->status, $when );
+		$this->assertSame( 'Step "' . SwapStep::ID . '": NotReadBack: ' . \WPCheckpoint\Restore\SameData::REFUSAL . ( '' === $more ? '' : ' ' . $more ), (string) $now->last_error, $when );
+		$this->assertSame( '', (string) $now->failure_kind, $when . ': not read in a given time is no proof, it is not final' );
+		$this->assertTrue( $now->can_retry(), $when );
+		$this->assertSame( \WPCheckpoint\Restore\SameData::WAITS_MS, $this->proof_waits, $when . ': after every read, in one tick' );
+		$this->assertSame( array(), $this->maintenance_files(), $when . ': no maintenance file' );
+	}
+
 	/**
 	 * One tick as WP-CLI drives it, in this process.
 	 *
