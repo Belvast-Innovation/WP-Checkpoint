@@ -566,6 +566,8 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 				}
 				return $this->swap( $context, $db, $cursor );
 			}
+			// From here to "reverse": a swap half made, or a direction recorded, is put back or gone on with without the
+			// proof (SameData). A failure of it here would leave the site half swapped and held.
 			if ( in_array( $phase, array( 'enter', 'dirs', 'carry' ), true ) ) {
 				throw $this->roll_back( $context, $db, $cursor, self::INTERRUPTED );
 			}
@@ -769,7 +771,8 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		$this->cli_only( 'start' );
 		// Once more where the swap starts, before the site is entered (the platform check proved it before anything was
 		// made): the swap renames over this connection, and the row that says so is written through $wpdb. Proved here
-		// (and where an undo and a redo start), not again by the later ticks of the same swap.
+		// (and by every other entry that changes the site from a state it can stay in, SameData), not again by the later
+		// ticks of the same swap.
 		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 		$work = $context->work_path();
 		try {
@@ -2030,6 +2033,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			$why    = 'deadline';
 		}
 		if ( self::PUT_BACK === $answer ) {
+			// The site is still as the swap left it (the carry comes before the first rename), maybe days after the swap:
+			// proved before the direction is recorded. Not read fails the job where it is, the answer kept, for a retry.
+			SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 			$cursor = array(
 				'phase'   => 'reverse',
 				'attempt' => $cursor['attempt'],
@@ -2404,12 +2410,13 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	private function start_undo( JobContext $context, Queries $db, array $cursor ): StepResult {
 		$this->cli_only( 'start_undo' );
 		$job = $context->job();
-		// Before the undo changes anything, as where a swap starts: it renames over this connection, days later maybe.
-		// Not read fails the job where it is (the restored site stays), for a retry that comes back here.
-		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 		if ( ! self::within_window( $job->committed_at, $this->now() ) ) {
+			// Before the proof: giving the undo up needs nothing of the restore's own connection.
 			return $this->give_up_undo( $context, $cursor, 'The time a restore can be undone in ran out before the undo changed the site: the restored site stays', __( 'The time this restore could be undone in ran out before the undo changed the site: the restored site stays.', 'wp-checkpoint' ) );
 		}
+		// Before the undo changes anything, as where a swap starts: it renames over this connection, days later maybe.
+		// Not read fails the job where it is (the restored site stays), for a retry that comes back here.
+		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null, sprintf( SameData::CANCEL_UNDO, $job->id ) );
 		$this->at( 'undo_starting' );
 		$cursor['phase'] = 'reverse';
 		try {
@@ -2796,8 +2803,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			throw $this->give_up_redo( $context, $cursor, __( 'It was cancelled.', 'wp-checkpoint' ) );
 		}
 		// Before the redo changes anything, as where a swap starts. Not read fails the job where it is (the site stays as
-		// the undo left it), for a retry that comes back here; it does not give the redo up.
-		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
+		// the undo left it), for a retry that comes back here; it does not give the redo up. A redo that waits (for
+		// someone else's maintenance file) proves it again in every tick until it starts.
+		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null, sprintf( SameData::CANCEL_REDO, $context->job()->id ) );
 		$why = $this->redo_check( $context, $db, $cursor );
 		if ( '' !== $why ) {
 			throw $this->give_up_redo( $context, $cursor, $why );
@@ -3140,6 +3148,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 						}
 					}
 					if ( RestoreJob::UNDO === $choice ) {
+						// The restored site was let out, days ago maybe: proved before the direction is recorded. Not read
+						// fails the job where it is (the restored site stays, the answer kept), for a retry.
+						SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 						$context->logger()->warning( 'The restored site could not be checked; the swap is undone as chosen' );
 						throw $this->reverse( $context, $db, $cursor, self::UNDONE, '', true );
 					}

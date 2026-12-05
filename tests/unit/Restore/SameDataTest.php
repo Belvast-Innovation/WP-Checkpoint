@@ -5,7 +5,7 @@ namespace WPCheckpoint\Tests\Unit\Restore;
 use PHPUnit\Framework\TestCase;
 use WPCheckpoint\Jobs\LockLost;
 use WPCheckpoint\Jobs\TransientFailure;
-use WPCheckpoint\Restore\NotSameData;
+use WPCheckpoint\Restore\NotReadBack;
 use WPCheckpoint\Restore\Queries;
 use WPCheckpoint\Restore\SameData;
 use WPCheckpoint\Restore\StatementFailed;
@@ -126,7 +126,7 @@ final class SameDataTest extends TestCase {
 
 	public function test_a_token_never_read_while_the_run_holds_the_job_fails_after_every_read(): void {
 		$done = self::prove( array( false ) );
-		$this->assertInstanceOf( NotSameData::class, $done['thrown'] );
+		$this->assertInstanceOf( NotReadBack::class, $done['thrown'] );
 		$this->assertSame( SameData::REFUSAL, $done['thrown']->getMessage() );
 		$this->assertSame( SameData::READS, $done['reads'] );
 		$this->assertSame( SameData::WAITS_MS, $done['waits'] );
@@ -135,7 +135,7 @@ final class SameDataTest extends TestCase {
 
 	public function test_a_jobs_table_that_is_not_there_is_read_again_and_refused_like_a_row_that_is_not(): void {
 		$done = self::prove( array( new StatementFailed( 'no such table', 1146 ) ) );
-		$this->assertInstanceOf( NotSameData::class, $done['thrown'] );
+		$this->assertInstanceOf( NotReadBack::class, $done['thrown'] );
 		$this->assertSame( SameData::READS, $done['reads'] );
 		// And there once the table arrived (with the row): proved.
 		$done = self::prove( array( new StatementFailed( 'no such table', 1146 ), true ) );
@@ -205,7 +205,30 @@ final class SameDataTest extends TestCase {
 	public function test_the_failure_is_not_one_the_runner_takes_for_final(): void {
 		$kind = new \ReflectionMethod( \WPCheckpoint\Jobs\Runner::class, 'failure_of' );
 		$kind->setAccessible( true );
-		$this->assertSame( '', $kind->invoke( null, new NotSameData( SameData::REFUSAL ) ), 'not read in a given time is no proof: it can be retried' );
+		$this->assertSame( '', $kind->invoke( null, new NotReadBack( SameData::REFUSAL ) ), 'not read in a given time is no proof: it can be retried' );
 		$this->assertSame( \WPCheckpoint\Jobs\Job::FAILURE_FINAL, $kind->invoke( null, new \WPCheckpoint\Restore\PlatformUnsupported( 'x' ) ), 'the control: a final failure is told by the same reading' );
+	}
+
+	public function test_what_a_caller_adds_follows_the_failure_and_nothing_follows_it_otherwise(): void {
+		$seen = array();
+		$more = sprintf( SameData::CANCEL_UNDO, 7 );
+		try {
+			SameData::prove(
+				self::connection( array( false ), $seen ),
+				self::FENCE,
+				static function (): void {
+				},
+				static function (): void {
+				},
+				$more
+			);
+			$this->fail( 'not read' );
+		} catch ( NotReadBack $e ) {
+			$this->assertSame( SameData::REFUSAL . ' ' . $more, $e->getMessage() );
+		}
+		$this->assertSame( SameData::REFUSAL, self::prove( array( false ) )['thrown']->getMessage(), 'the control: nothing added' );
+		// The two ways out name the command and what the site is after it.
+		$this->assertSame( 'To keep the restored site instead, cancel the undo: wp wpcheckpoint job cancel 7 (the restore is then completed again, with the restored site in place).', $more );
+		$this->assertSame( 'To give the redo up instead, cancel it: wp wpcheckpoint job cancel 7 (the restore then stays undone, with the site as the undo left it).', sprintf( SameData::CANCEL_REDO, 7 ) );
 	}
 }

@@ -1206,4 +1206,64 @@ final class PutBackTest extends SwapTestCase {
 		$delete->invoke( Plugin::instance()->jobs(), $ended );
 		$this->assertDirectoryDoesNotExist( $dir, 'gone with the row\'s files' );
 	}
+
+	public function test_a_committed_swap_is_not_put_back_while_the_restores_connection_does_not_read_the_row_as_wordpress_does_and_is_once_it_does(): void {
+		global $wpdb;
+		list( $job, $before ) = $this->committed();
+		$restored             = $this->site();
+		$seams                = count( $this->seams );
+		$table                = \WPCheckpoint\Support\Schema::jobs_table();
+		$row                  = function () use ( $wpdb, $table, $job ): array {
+			return (array) $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $job->id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the jobs table.
+		};
+		// The control: read back, the command gives its code and changes nothing.
+		$wpdb->query( 'COMMIT' );
+		$told = $this->actions()->put_back( $job->id, '' );
+		$this->assertTrue( $told['ok'], $told['message'] );
+		$code = $told['code'];
+
+		// What WordPress reads of the row is not what the restore's own connection reads: a write through $wpdb that
+		// stays in the test's open transaction (as when a database drop-in sends WordPress elsewhere, or a replica is
+		// behind). Twice the same, without the code and with it (the check under the start lock), nothing changed.
+		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET progress_message = %s WHERE id = %d", 'written where the other connection does not read', $job->id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the jobs table.
+		$seen = $row();
+		foreach ( array( '', $code, '' ) as $round => $confirm ) {
+			$said = $this->actions()->put_back( $job->id, $confirm );
+			$this->assertFalse( $said['ok'], "round {$round}" );
+			$this->assertFalse( $said['confirmed'], "round {$round}" );
+			$this->assertSame( PutBack::NOT_READ_BACK, $said['message'], "round {$round}" );
+			$this->assertSame( $seen, $row(), "round {$round}: the row is as it was" );
+			$this->assertSame( $restored, $this->site(), "round {$round}: the restored site stays as it is" );
+			$this->assertSame( $seams, count( $this->seams ), "round {$round}: none of the swap's seams was passed" );
+		}
+		$this->assertStringContainsString( 'does not read this job\'s row as WordPress reads it', PutBack::NOT_READ_BACK );
+		$this->assertStringContainsString( 'The most likely causes: a database drop-in (wp-content/db.php) sends WordPress to another database than the one wp-config.php names, or the database\'s replication is behind.', PutBack::NOT_READ_BACK );
+		$this->assertStringContainsString( 'Nothing was changed. Run the command again', PutBack::NOT_READ_BACK );
+
+		// Read back once the write arrived: the command goes on, and the site is put back.
+		$wpdb->query( 'COMMIT' );
+		$told = $this->actions()->put_back( $job->id, '' );
+		$this->assertTrue( $told['ok'], $told['message'] );
+		$this->assertTrue( $this->actions()->put_back( $job->id, $told['code'] )['ok'] );
+		list( $done ) = $this->run_out( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $done->status, $done->last_error . ' ' . $done->progress_message );
+		$this->assertGreaterThan( $seams, count( $this->seams ), 'the control: a put-back that goes on passes seams' );
+		$this->assertSame( $before, $this->site(), 'the site as it was before the restore' );
+	}
+
+	public function test_a_swap_half_made_is_put_back_whatever_the_restores_connection_reads_of_the_row(): void {
+		global $wpdb;
+		list( $job, $before ) = $this->half();
+		$table                = \WPCheckpoint\Support\Schema::jobs_table();
+		$wpdb->query( 'COMMIT' );
+		// The same difference as above: a swap half made is put back all the same (leaving it half made is worse).
+		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET progress_message = %s WHERE id = %d", 'written where the other connection does not read', $job->id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the jobs table.
+		$told = $this->actions()->put_back( $job->id, '' );
+		$this->assertTrue( $told['ok'], $told['message'] );
+		$this->assertTrue( $this->actions()->put_back( $job->id, $told['code'] )['ok'] );
+		$wpdb->query( 'COMMIT' );
+		list( $done ) = $this->run_out( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::CANCELLED, $done->status, $done->last_error . ' ' . $done->progress_message );
+		$this->assertSame( $before, $this->site(), 'the site as it was before the restore' );
+	}
 }

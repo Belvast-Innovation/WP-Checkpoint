@@ -157,7 +157,7 @@ final class RestorePlatformTest extends RestoreTestCase {
 			'tables' => array(),
 			'site'   => 0,
 		);
-		$failure = 'Step "' . RestorePlatformStep::ID . '": NotSameData: ' . \WPCheckpoint\Restore\SameData::REFUSAL;
+		$failure = 'Step "' . RestorePlatformStep::ID . '": NotReadBack: ' . \WPCheckpoint\Restore\SameData::REFUSAL;
 		// Not read, twice: the same failure each time, one a person can retry, and nothing made.
 		foreach ( array( 'the first time', 'retried, not read again' ) as $round => $when ) {
 			if ( $round > 0 ) {

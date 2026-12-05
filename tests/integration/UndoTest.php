@@ -1658,4 +1658,35 @@ final class UndoTest extends SwapTestCase {
 		$this->assertStringContainsString( 'which of WP Checkpoint\'s own settings would be lost could not be read', $text[0]['text'] );
 		$this->assertStringContainsString( 'everything written on the site since the restore is dropped', $text[0]['text'] );
 	}
+
+	public function test_a_put_back_answered_after_a_carry_failed_fails_before_it_changes_the_site_while_the_connection_does_not_read_and_goes_on_once_it_does(): void {
+		list( $job, $before, $after ) = $this->asked_about_the_carry();
+		$this->proof_waits();
+		$this->retype( $job );
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK ) );
+		$seams = count( $this->seams );
+
+		foreach ( array( 'the first time', 'retried, not read again' ) as $round => $when ) {
+			if ( $round > 0 ) {
+				$this->assertNotNull( $this->actions()->retry( $job->id ), $when );
+			}
+			$this->proof_waits = array();
+			$this->unread_tick( $job );
+			$now = Plugin::instance()->jobs()->find( $job->id );
+			$this->assertNotReadBack( $now, $when );
+			$this->assertSame( 'carry_ask', $now->cursor['phase'] ?? '', $when . ': where a retry comes back to' );
+			$this->assertSame( SwapStep::PUT_BACK, $now->options['answers'][ SwapStep::CARRY_QUESTION ] ?? null, $when . ': the answer is kept' );
+			$this->assertSame( Job::SITE_SWAPPED, $now->site_state, $when );
+			$this->assertSame( $after, $this->site(), $when . ': the restored site stays as it is' );
+			$this->assertSame( $seams, count( $this->seams ), $when . ': it passed none of the swap\'s seams' );
+		}
+
+		$this->assertNotNull( $this->actions()->retry( $job->id ) );
+		$this->proof_waits = array();
+		$done              = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $done->status, (string) $done->last_error );
+		$this->assertSame( array(), $this->proof_waits, 'read at once' );
+		$this->assertContains( 'table_back', $this->seams, 'the control: put back, through the seams' );
+		$this->assertSame( $before, $this->site(), 'the site as it was before the restore' );
+	}
 }

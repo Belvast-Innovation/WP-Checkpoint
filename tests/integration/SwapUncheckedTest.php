@@ -421,4 +421,42 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->assertSame( 1, $requests, 'no request after the one during which the job was taken over' );
 		$this->assertSame( 'another run', Plugin::instance()->jobs()->find( $job->id )->lock_token, 'the control: it was taken over' );
 	}
+
+	public function test_an_undo_answered_after_the_site_was_let_out_fails_before_it_changes_the_site_while_the_connection_does_not_read_and_goes_on_once_it_does(): void {
+		$before = $this->site();
+		$job    = $this->at_swap();
+		$this->asked( $job );
+		$restored = $this->site();
+		// The site as put back passes its check.
+		$this->swap_parts['verify'] = static function (): bool {
+			return true;
+		};
+		$this->proof_waits();
+		$this->retype( $job );
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'undo' ) );
+		$seams = count( $this->seams );
+
+		foreach ( array( 'the first time', 'retried, not read again' ) as $round => $when ) {
+			if ( $round > 0 ) {
+				$this->assertNotNull( Plugin::instance()->job_actions()->retry( $job->id ), $when );
+			}
+			$this->proof_waits = array();
+			$this->unread_tick( $job );
+			$now = Plugin::instance()->jobs()->find( $job->id );
+			$this->assertNotReadBack( $now, $when );
+			$this->assertSame( array( 'committed', 'ask' ), array( $now->cursor['phase'] ?? '', $now->cursor['post'] ?? '' ), $when . ': where a retry comes back to' );
+			$this->assertSame( 'undo', $now->options['answers'][ SwapStep::UNVERIFIED_QUESTION ] ?? null, $when . ': the answer is kept' );
+			$this->assertSame( Job::SITE_SWAPPED, $now->site_state, $when );
+			$this->assertSame( $restored, $this->site(), $when . ': the restored site stays as it is' );
+			$this->assertSame( $seams, count( $this->seams ), $when . ': it passed none of the swap\'s seams' );
+		}
+
+		$this->assertNotNull( Plugin::instance()->job_actions()->retry( $job->id ) );
+		$this->proof_waits = array();
+		$done              = $this->through( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertUndone( $done );
+		$this->assertSame( array(), $this->proof_waits, 'read at once' );
+		$this->assertGreaterThan( $seams, count( $this->seams ), 'the control: an undo that goes on passes seams' );
+		$this->assertSame( $before, $this->site(), 'the site as it was' );
+	}
 }

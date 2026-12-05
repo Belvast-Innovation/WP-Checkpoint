@@ -108,7 +108,7 @@ final class RestorePlatformStep implements Step {
 	 * @return StepResult
 	 * @throws PlatformUnsupported On Windows, or when the jobs table is not InnoDB.
 	 * @throws TransientFailure When the engine or the job row cannot be read.
-	 * @throws \WPCheckpoint\Restore\NotSameData When the restore's connection does not read what WordPress writes.
+	 * @throws \WPCheckpoint\Restore\NotReadBack When the restore's connection does not read what WordPress writes.
 	 */
 	public function run( JobContext $context ): StepResult {
 		$family = null === $this->platform ? PHP_OS_FAMILY : (string) call_user_func( $this->platform );
