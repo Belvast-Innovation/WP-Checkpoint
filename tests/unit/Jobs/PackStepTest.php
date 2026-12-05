@@ -977,4 +977,49 @@ final class PackStepTest extends TestCase {
 		fclose( $out );
 		$this->assertSame( ChunkHasher::hash_chunks( $copy, self::CHUNK ), $packed[1]['hc'] );
 	}
+
+	/**
+	 * An export whose scan a version before the canonical paths began has an index under that version's prefixes.
+	 * The pack step that resolves the roots itself (the export's) does not go on with it: under the roots of now a
+	 * line would have no root, or another root's directory.
+	 */
+	public function test_the_exports_pack_step_stops_at_a_scan_that_does_not_say_the_layout_of_its_paths(): void {
+		$photo = $this->file( '2026/photo.txt', 500, 24 );
+		$this->index( array( $photo ) );
+		foreach ( array( array( 'warnings' => array() ), array( 'layout' => '' ), array( 'layout' => 'flat' ) ) as $summary ) {
+			ExportPlan::write( $this->ctx->work(), FileScanStep::SUMMARY, $summary );
+			try {
+				$this->drive( new PackStep( null, $this->options(), self::CHUNK ) );
+				$this->fail( 'packed from the roots of now' );
+			} catch ( \WPCheckpoint\Jobs\WorkLost $e ) {
+				// Final: a retry would go on from the same files.
+				$this->assertSame( 'This backup was started by an earlier version of WP Checkpoint, which listed the files under other paths than this version reads them by. It cannot be continued: start the backup again.', $e->getMessage() );
+			}
+			$this->assertSame( array(), $this->packed(), 'nothing was packed' );
+		}
+		// A backup with files whose scan summary is not there is not packed from the roots of now either.
+		$summary = $this->ctx->work() . '/' . FileScanStep::SUMMARY;
+		$this->assertTrue( rename( $summary, $summary . '.aside' ) );
+		try {
+			$this->drive( new PackStep( null, $this->options(), self::CHUNK ) );
+			$this->fail( 'packed without the scan\'s summary' );
+		} catch ( \WPCheckpoint\Jobs\WorkLost $e ) {
+			$this->assertStringContainsString( FileScanStep::SUMMARY, $e->getMessage() );
+		}
+		$this->assertTrue( rename( $summary . '.aside', $summary ) );
+		// A backup of the database alone has no path that could be mixed: the layout is not asked for. (What
+		// stops this run instead is that the unit suite has no WordPress to resolve directories from.)
+		ExportPlan::write( $this->ctx->work(), ExportPlan::PLAN, array( 'base' => self::BASE, 'tables' => array(), 'groups' => array(), 'exclusions' => array() ) );
+		try {
+			$this->drive( new PackStep( null, $this->options(), self::CHUNK ) );
+		} catch ( \Throwable $e ) {
+			$this->assertNotInstanceOf( \WPCheckpoint\Jobs\WorkLost::class, $e, $e->getMessage() );
+			$this->assertStringNotContainsString( 'earlier version', $e->getMessage() );
+		}
+		ExportPlan::write( $this->ctx->work(), ExportPlan::PLAN, array( 'base' => self::BASE, 'tables' => array(), 'groups' => array( 'uploads' ), 'exclusions' => array( 'wp-content/uploads/cache' ) ) );
+		// The control: the same summary with roots given (a test's, not resolved now) is packed, as before.
+		list( $result ) = $this->drive( $this->step() );
+		$this->assertSame( StepResult::DONE, $result->kind );
+		$this->assertSame( array( $photo ), array_column( $this->packed(), 'p' ) );
+	}
 }

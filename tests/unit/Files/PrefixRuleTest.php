@@ -26,7 +26,7 @@ final class PrefixRuleTest extends TestCase {
 	 * Files of the export that match a path against a prefix for another purpose, how often, and why.
 	 */
 	const OTHER = array(
-		'src/Files/ScanRoots.php' => 2, // The rule itself, and whether another root's archive path lies below a root's (resolving the roots, no line of the index).
+		'src/Files/ScanRoots.php' => 1, // The rule itself.
 		'src/Jobs/ExportPlan.php' => 1, // Whether a path is, or is inside, a path the review left out: no root is chosen.
 	);
 

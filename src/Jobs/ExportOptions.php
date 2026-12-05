@@ -24,26 +24,31 @@ use WPCheckpoint\Files\ScanRoots;
  *   contents:       { database: bool, files: string[] (ScanRoots::GROUPS) }
  *   exclusions:     string[] (globs, each compilable by Exclusions)
  *   exclude_tables: string[] (storable table names)
- *   policy:         { unreadable: ask|continue|fail, oversize: ask|exclude|fail, large_dirs: ask|include }
+ *   policy:         { unreadable: ask|continue|fail, oversize: ask|exclude|fail, large_dirs: ask|include, group_paths: ask|continue|fail }
  *   answers:        anything JobRepository::answer() stored (never given at creation)
  */
 final class ExportOptions {
 
 	const POLICIES = array(
-		'unreadable' => array( 'ask', 'continue', 'fail' ),
-		'oversize'   => array( 'ask', 'exclude', 'fail' ),
-		'large_dirs' => array( 'ask', 'include' ),
+		'unreadable'  => array( 'ask', 'continue', 'fail' ),
+		'oversize'    => array( 'ask', 'exclude', 'fail' ),
+		'large_dirs'  => array( 'ask', 'include' ),
+		// Entries of the content directory at a content group's archive path (FileScanner::GROUP_PATHS).
+		'group_paths' => array( 'ask', 'continue', 'fail' ),
 	);
 
 	/**
 	 * The policy of a run nobody attends: skip what cannot be read (and say
 	 * so), keep every directory, and let a table with oversized rows fail
-	 * the run rather than silently back up less of it.
+	 * the run rather than silently back up less of it. An entry at a content
+	 * group's path fails it too: a whole directory would be missing from the
+	 * backup, and no exclusion pattern can say so (the path is the group's).
 	 */
 	const UNATTENDED = array(
-		'unreadable' => 'continue',
-		'oversize'   => 'fail',
-		'large_dirs' => 'include',
+		'unreadable'  => 'continue',
+		'oversize'    => 'fail',
+		'large_dirs'  => 'include',
+		'group_paths' => 'fail',
 	);
 
 	const MAX_EXCLUSIONS = 1000;

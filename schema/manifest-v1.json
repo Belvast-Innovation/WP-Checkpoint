@@ -261,6 +261,11 @@
         "bytes": {
           "$ref": "#/definitions/count"
         },
+        "layout": {
+          "enum": [
+            "canonical"
+          ]
+        },
         "groups": {
           "type": "object",
           "additionalProperties": {
@@ -273,11 +278,11 @@
                 "$ref": "#/definitions/count"
               },
               "state": {
-                "enum": [
-                  "listed",
-                  "absent",
-                  "unread"
-                ]
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$"
+              },
+              "source": {
+                "type": "string"
               }
             }
           }

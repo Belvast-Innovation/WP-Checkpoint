@@ -63,7 +63,10 @@ final class ExportCommand {
 	 * ## OPTIONS
 	 *
 	 * [--yes]
-	 * : Do not ask: keep going without unreadable files, include large directories, stop on rows larger than the single-row limit.
+	 * : Do not ask: keep going without unreadable files, include large directories, stop on rows larger than the single-row limit, and stop when the content directory has an entry at a content group's path (see --skip-at-group-paths).
+	 *
+	 * [--skip-at-group-paths]
+	 * : Leave out, without asking, an entry of the content directory that has a content group's name (plugins, themes, uploads, mu-plugins) while that group's directory is in another place: a backup keeps that path for the group's files. The backup's warnings name each entry left out.
 	 *
 	 * [--database-only]
 	 * : Only the database.
@@ -144,6 +147,9 @@ final class ExportCommand {
 		}
 		if ( ! empty( $assoc_args['yes'] ) ) {
 			$options['policy'] = ExportOptions::UNATTENDED;
+		}
+		if ( ! empty( $assoc_args['skip-at-group-paths'] ) ) {
+			$options['policy']['group_paths'] = 'continue';
 		}
 		return $options;
 	}

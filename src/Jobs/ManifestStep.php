@@ -410,6 +410,39 @@ final class ManifestStep implements Step {
 	}
 
 	/**
+	 * The manifest's files.layout: said when the scan says its paths are canonical (a scan made, from its start, by
+	 * a version that writes them so), nothing otherwise.
+	 *
+	 * @param string $work Work directory.
+	 * @return array<string, string> array( 'layout' => … ) or an empty array.
+	 */
+	private static function layout( string $work ): array {
+		$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
+		return isset( $scanned['layout'] ) && ScanRoots::LAYOUT === $scanned['layout'] ? array( 'layout' => Manifest::LAYOUT_CANONICAL ) : array();
+	}
+
+	/**
+	 * Where the site has each group, from the scan's summary, for the ones it can be said of as the manifest takes
+	 * it (a canonical absolute path): as the site names it, else where that resolves to, else not said.
+	 *
+	 * @param string $work Work directory.
+	 * @return array<string, string>
+	 */
+	private static function group_sources( string $work ): array {
+		$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
+		$out     = array();
+		foreach ( isset( $scanned['group_sources'] ) && is_array( $scanned['group_sources'] ) ? $scanned['group_sources'] : array() as $group => $path ) {
+			foreach ( array( (string) $path, ScanRoots::resolved( (string) $path ) ) as $candidate ) {
+				if ( Manifest::is_canonical_dir( $candidate ) ) {
+					$out[ (string) $group ] = $candidate;
+					break;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/**
 	 * The most entries a listing of each listed group's own directory had during the scan, from its summary.
 	 *
 	 * @param string $work Work directory.
@@ -429,10 +462,11 @@ final class ManifestStep implements Step {
 	 * @param string[]              $groups The content groups backed up (the manifest's contents.files).
 	 * @param array<string, string> $states  What the scan knows of each group (the summary's group_states).
 	 * @param array<string, int>    $entries The most entries a listing of each listed group's own directory had (root_entries).
-	 * @return array<string, array<string, array{count: int, state: string}>> array( 'groups' => … ) or an empty array.
+	 * @param array<string, string> $sources Where the site has each group, for the ones it is said of (group_sources()).
+	 * @return array<string, array<string, array{count: int, state: string, source?: string}>> array( 'groups' => … ) or an empty array.
 	 * @throws \RuntimeException When the audit counted files for a group that is not backed up, or whose directory was not read.
 	 */
-	private static function group_counts( array $audit, array $groups, array $states, array $entries ): array {
+	private static function group_counts( array $audit, array $groups, array $states, array $entries, array $sources = array() ): array {
 		if ( ! isset( $audit['groups'] ) || ! is_array( $audit['groups'] ) ) {
 			return array();
 		}
@@ -449,6 +483,10 @@ final class ManifestStep implements Step {
 			// in the review, not readable, gone before they were packed, or directories only): the archive does not
 			// say what the group held. "Listed" with no file is said only of a directory that had no entry.
 			if ( 0 === $count && ScanRoots::LISTED === $state && 0 !== (int) ( $entries[ $group ] ?? -1 ) ) {
+				$state = ScanRoots::NOT_ARCHIVED;
+			}
+			// What the scan says is said by the manifest step only: read back, it is "not said".
+			if ( ScanRoots::NOT_ARCHIVED === $state && ( $count > 0 || ! isset( $states[ $group ] ) || ScanRoots::LISTED !== $states[ $group ] ) ) {
 				$state = ScanRoots::UNREAD;
 			}
 			if ( $count > 0 && ScanRoots::LISTED !== $state ) {
@@ -458,6 +496,9 @@ final class ManifestStep implements Step {
 				'count' => $count,
 				'state' => $state,
 			);
+			if ( isset( $sources[ $group ] ) ) {
+				$out[ (string) $group ]['source'] = (string) $sources[ $group ];
+			}
 		}
 		// A backup of no group has nothing to count (and an empty list is not the object the manifest's reader takes).
 		return array() === $out ? array() : array( 'groups' => $out );
@@ -713,7 +754,8 @@ final class ManifestStep implements Step {
 					'count' => (int) $cursor['audit']['files']['count'],
 					'bytes' => (int) $cursor['audit']['files']['bytes'],
 				),
-				self::group_counts( $cursor['audit']['files'], $active['groups'], self::group_states( $work ), self::root_entries( $work ) ),
+				self::layout( $work ),
+				self::group_counts( $cursor['audit']['files'], $active['groups'], self::group_states( $work ), self::root_entries( $work ), self::group_sources( $work ) ),
 				array( 'index' => $this->content_entry( $cursor, 'files', Manifest::FILES_INDEX ) )
 			),
 			'volumes'           => $packer->volume_entries(),

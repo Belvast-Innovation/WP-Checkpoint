@@ -3,6 +3,7 @@
 namespace WPCheckpoint\Tests\Unit\Jobs;
 
 use WPCheckpoint\Jobs\Budget;
+use WPCheckpoint\Jobs\ExportOptions;
 use WPCheckpoint\Jobs\ExportPlan;
 use WPCheckpoint\Jobs\FileScanStep;
 use WPCheckpoint\Jobs\Job;
@@ -552,5 +553,113 @@ final class ReviewStepTest extends TestCase {
 		);
 		$result = ( new ReviewStep() )->run( $this->context( array( 'contents' => array( 'files' => array() ) ) ) );
 		$this->assertSame( StepResult::DONE, $result->kind );
+	}
+
+	/**
+	 * An entry of the content directory at a content group's archive path (FileScanner::GROUP_PATHS): a finding of
+	 * its own with a question of its own, never counted with the files that could not be read.
+	 */
+	public function test_an_entry_at_a_group_path_is_asked_about_on_its_own_and_not_as_unreadable(): void {
+		$this->inputs( array(), array( 'group_paths' => array( 'wp-content/uploads' ) ) );
+		$result = ( new ReviewStep() )->run( $this->context( array() ) );
+		$this->assertSame( StepResult::ASK, $result->kind );
+		$this->assertSame(
+			array(
+				array(
+					'id'      => 'group_paths',
+					'kind'    => 'group_paths',
+					'count'   => 1,
+					'file'    => ExportPlan::REVIEW,
+					'choices' => array( 'continue', 'stop' ),
+				),
+			),
+			$result->questions
+		);
+		$review = json_decode( $this->review(), true );
+		$this->assertSame( array( 'wp-content/uploads' ), $review['findings']['group_paths']['listed'] );
+		$this->assertSame( 0, $review['findings']['unreadable']['count'], 'nothing could not be read' );
+
+		// The control: a file that cannot be read beside it is the other question, and counts itself only.
+		$this->inputs(
+			array(),
+			array(
+				'group_paths' => array( 'wp-content/uploads' ),
+				'unreadable'  => array( 'wp-content/secret.txt' ),
+			)
+		);
+		$both = ( new ReviewStep() )->run( $this->context( array() ) );
+		$this->assertSame( array( 'unreadable', 'group_paths' ), array_column( $both->questions, 'id' ) );
+		$this->assertSame( array( 1, 1 ), array_column( $both->questions, 'count' ) );
+	}
+
+	public function test_a_run_nobody_attends_stops_at_an_entry_at_a_group_path_and_says_which_why_and_what_to_do(): void {
+		$this->inputs( array(), array( 'group_paths' => array( 'wp-content/uploads' ) ) );
+		try {
+			( new ReviewStep() )->run( $this->context( array( 'policy' => ExportOptions::UNATTENDED ) ) );
+			$this->fail( 'the backup went on without the entry' );
+		} catch ( Stopped $e ) {
+			$this->assertSame( array( 'group_paths' ), $e->questions() );
+			$this->assertStringContainsString( '(wp-content/uploads)', $e->getMessage(), 'which' );
+			$this->assertStringContainsString( 'has the name of a content group whose directory is in another place on this site', $e->getMessage(), 'why' );
+			$this->assertStringContainsString( 'would not be in the backup', $e->getMessage() );
+			$this->assertStringContainsString( 'Move or rename it', $e->getMessage(), 'what to do' );
+			$this->assertStringContainsString( '--skip-at-group-paths', $e->getMessage() );
+			$this->assertStringNotContainsString( 'cannot be read', $e->getMessage() );
+		}
+
+		// The control: the same run goes on without a file that cannot be read, as it always did.
+		$this->inputs( array(), array( 'unreadable' => array( 'wp-content/secret.txt' ) ) );
+		$this->assertSame( StepResult::DONE, ( new ReviewStep() )->run( $this->context( array( 'policy' => ExportOptions::UNATTENDED ) ) )->kind );
+	}
+
+	/**
+	 * @return array<string, array{0: array<string, mixed>}>
+	 */
+	public function data_ways_to_go_on_without_the_entry(): array {
+		return array(
+			'answered continue'                  => array( array( 'answers' => array( 'group_paths' => 'continue' ) ) ),
+			'the policy given for it'            => array( array( 'policy' => array( 'group_paths' => 'continue' ) ) ),
+			'that policy in an unattended run'   => array( array( 'policy' => array_merge( ExportOptions::UNATTENDED, array( 'group_paths' => 'continue' ) ) ) ),
+			'the answer over the policy to fail' => array(
+				array(
+					'policy'  => ExportOptions::UNATTENDED,
+					'answers' => array( 'group_paths' => 'continue' ),
+				),
+			),
+		);
+	}
+
+	/**
+	 * @dataProvider data_ways_to_go_on_without_the_entry
+	 *
+	 * @param array<string, mixed> $options Job options.
+	 */
+	public function test_told_to_go_on_the_backup_goes_on_and_no_note_calls_the_entry_a_file_that_could_not_be_read( array $options ): void {
+		$this->inputs( array(), array( 'group_paths' => array( 'wp-content/uploads' ) ) );
+		$this->assertSame( StepResult::DONE, ( new ReviewStep() )->run( $this->context( $options ) )->kind );
+		$review = json_decode( $this->review(), true );
+		$this->assertSame( array(), $review['decisions']['notes'], 'the scan said what it is; the review adds nothing of its own' );
+
+		// The control: the note of files that could not be read is given for those, and counts those only.
+		$this->inputs(
+			array(),
+			array(
+				'group_paths' => array( 'wp-content/uploads' ),
+				'unreadable'  => array( 'wp-content/secret.txt' ),
+			)
+		);
+		$options['policy']['unreadable'] = 'continue';
+		( new ReviewStep() )->run( $this->context( $options ) );
+		$this->assertSame( array( '1 files could not be read and are not in the backup (see the scan summary).' ), json_decode( $this->review(), true )['decisions']['notes'] );
+	}
+
+	public function test_answered_stop_the_backup_stops_at_the_entry_at_a_group_path(): void {
+		$this->inputs( array(), array( 'group_paths' => array( 'wp-content/uploads', 'wp-content/plugins' ) ) );
+		try {
+			( new ReviewStep() )->run( $this->context( array( 'answers' => array( 'group_paths' => 'stop' ) ) ) );
+			$this->fail( 'the backup went on' );
+		} catch ( Stopped $e ) {
+			$this->assertStringStartsWith( 'The backup was stopped as chosen: 2 entries of the content directory have the names of content groups whose directories are in another place on this site (wp-content/uploads, wp-content/plugins).', $e->getMessage() );
+		}
 	}
 }

@@ -149,6 +149,119 @@ final class FileScanStepTest extends JobTestCase {
 		$this->assertStringNotContainsString( $this->site, $log );
 	}
 
+	/**
+	 * The scan's summary of a job.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function summary_of( Job $job ): array {
+		return (array) json_decode( (string) file_get_contents( Residue::work_dir( $job->storage_path, $job->id ) . '/' . FileScanStep::SUMMARY ), true );
+	}
+
+	/**
+	 * A scan gives its paths the layout of ScanRoots::prefix() from its first unit on and says so in its summary,
+	 * with where the site has each group: the word comes from the scan's first checkpoint, not from the version
+	 * that writes the summary. (The roots here are given, the same throughout. An export resolves its roots on
+	 * every tick and does not go on with a scan begun without the word: the test after this one.)
+	 */
+	public function test_a_scan_begun_here_says_its_layout_and_one_begun_before_the_layout_does_not(): void {
+		$uploads = $this->site . '/wp-content/uploads';
+		$roots   = array( array( 'group' => 'uploads', 'path' => $uploads, 'prefix' => 'wp-content/uploads' ) );
+		$step    = static function () use ( $roots, $uploads ): FileScanStep {
+			return new FileScanStep( $roots, new Exclusions(), array(), \WPCheckpoint\Archive\Manifest::DEFAULT_CHUNK, null, array( 'themes' => ScanRoots::ABSENT ), array( 'uploads' => $uploads, 'themes' => '/srv/themes' ) );
+		};
+		$this->types->add( new FixtureJobType( 'scan-layout', array( $step() ) ) );
+		$run = function ( bool $as_before ): array {
+			global $wpdb;
+			$job    = $this->repo->create( 'scan-layout' );
+			$result = $this->runner( 1 )->tick( $job->id, $this->now );
+			$this->assertSame( TickResult::MORE, $result->status, 'the scan spans ticks' );
+			$stored = $this->repo->find( $job->id );
+			$this->assertSame( ScanRoots::LAYOUT, $stored->cursor['scan']['layout'] ?? null, 'said from the first checkpoint on' );
+			if ( $as_before ) {
+				// The checkpoint as a version before the layout wrote it.
+				$table  = $wpdb->prefix . 'wpcheckpoint_jobs';
+				$cursor = json_decode( (string) $wpdb->get_var( $wpdb->prepare( "SELECT cursor_json FROM `{$table}` WHERE id = %d", $job->id ) ), true ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$this->assertSame( ScanRoots::LAYOUT, $cursor['scan']['layout'] );
+				unset( $cursor['scan']['layout'] );
+				$this->assertSame( 1, $wpdb->update( $table, array( 'cursor_json' => wp_json_encode( $cursor ) ), array( 'id' => $job->id ) ) );
+			}
+			for ( $ticks = 1; TickResult::MORE === $result->status && $ticks < 200; $ticks++ ) {
+				$result = $this->runner( 3 )->tick( $job->id, $this->now );
+			}
+			$this->assertSame( TickResult::COMPLETED, $result->status );
+			return $this->summary_of( $this->repo->find( $job->id ) );
+		};
+		$now = $run( false );
+		$this->assertSame( 'canonical', $now['layout'] );
+		$this->assertSame( array( 'uploads' => $uploads, 'themes' => '/srv/themes' ), $now['group_sources'], 'where the site has each group, read or not' );
+		$this->assertSame( 1501, $now['counts']['files'] );
+
+		$before = $run( true );
+		$this->assertSame( '', $before['layout'], 'no layout is said of a scan that did not begin with it' );
+		$this->assertSame( 1501, $before['counts']['files'], 'the control: the same scan, to its end' );
+	}
+
+	/**
+	 * An export's scan resolves the roots on every tick. A checkpoint a version before the canonical paths wrote
+	 * has lines under that version's prefixes: the scan stops with the reason instead of adding lines under others.
+	 */
+	public function test_an_exports_scan_begun_before_the_layout_stops_and_says_to_start_again(): void {
+		global $wpdb;
+		$this->types->add( new FixtureJobType( 'scan-from-plan', array( FileScanStep::from_plan() ) ) );
+		$table = $wpdb->prefix . 'wpcheckpoint_jobs';
+		$run   = function ( array $scan, array $groups = array( 'mu-plugins' ) ) use ( $wpdb, $table ): Job {
+			$job  = $this->repo->create( 'scan-from-plan' );
+			$work = Residue::work_dir( $job->storage_path, $job->id );
+			$this->assertTrue( wp_mkdir_p( $work ) );
+			\WPCheckpoint\Jobs\ExportPlan::write(
+				$work,
+				\WPCheckpoint\Jobs\ExportPlan::PLAN,
+				array(
+					'groups'     => $groups,
+					'exclusions' => array(),
+				)
+			);
+			// The checkpoint of a scan under way: its state and the length of its (empty) index.
+			$this->assertSame(
+				1,
+				$wpdb->update(
+					$table,
+					array(
+						'step'        => FileScanStep::ID,
+						'cursor_json' => wp_json_encode(
+							array(
+								'scan'  => $scan,
+								'bytes' => 0,
+							)
+						),
+					),
+					array( 'id' => $job->id )
+				)
+			);
+			$result = $this->runner( 3 )->tick( $job->id, $this->now );
+			for ( $ticks = 1; TickResult::MORE === $result->status && $ticks < 50; $ticks++ ) {
+				$result = $this->runner( 3 )->tick( $job->id, $this->now );
+			}
+			return $this->repo->find( $job->id );
+		};
+		$before = $run( \WPCheckpoint\Files\FileScanner::initial_state() );
+		$this->assertSame( Job::FAILED, $before->status );
+		$this->assertStringContainsString( 'This backup was started by an earlier version of WP Checkpoint, which listed the files under other paths than this version reads them by. It cannot be continued: start the backup again.', (string) $before->last_error );
+		$this->assertFileDoesNotExist( Residue::work_dir( $before->storage_path, $before->id ) . '/' . FileScanStep::SUMMARY );
+		$this->assertSame( Job::FAILURE_FINAL, $before->failure_kind, 'final: a retry would go on from the same checkpoint' );
+		$this->assertFalse( $before->retry_useful() );
+
+		// The control: the same checkpoint with the word is gone on with to the end.
+		$now = $run( \WPCheckpoint\Files\FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT ) );
+		$this->assertSame( Job::COMPLETED, $now->status, (string) $now->last_error );
+		$this->assertSame( 'canonical', $this->summary_of( $now )['layout'] );
+
+		// A backup of the database alone lists no file: nothing of an earlier version's paths can be mixed in.
+		$none = $run( \WPCheckpoint\Files\FileScanner::initial_state(), array() );
+		$this->assertSame( Job::COMPLETED, $none->status, (string) $none->last_error );
+	}
+
 	public function test_a_content_root_that_is_a_link_is_followed_and_its_target_reaches_the_summary_only_masked(): void {
 		// A deployment layout: uploads is a link to a shared directory beside the site.
 		$shared = $this->root . '/shared/uploads';
@@ -250,8 +363,10 @@ final class FileScanStepTest extends JobTestCase {
 		$cases = array(
 			// Where uploads leads, which groups are chosen, the roots, the scan's finding count, the warning (of the
 			// roots or the scan), a file that must be backed up, and the same file a second time through the link.
-			'the content directory' => array( $content, $all, array( 'plugins', 'themes', 'other-content' ), 0, $same, 'wp-content/plugins/p/p.php', 'wp-content/uploads/plugins/p/p.php' ),
-			'the content directory, no other group chosen' => array( $content, array( 'uploads', 'other-content' ), array( 'other-content' ), 0, $same, 'wp-content/index.php', 'wp-content/uploads/index.php' ),
+			// The old wp-content/uploads directory is a finding wherever the content directory is backed up: its
+			// archive path is the uploads group's, which is elsewhere (here: the content directory itself).
+			'the content directory' => array( $content, $all, array( 'plugins', 'themes', 'other-content' ), 1, $same, 'wp-content/plugins/p/p.php', 'wp-content/uploads/plugins/p/p.php' ),
+			'the content directory, no other group chosen' => array( $content, array( 'uploads', 'other-content' ), array( 'other-content' ), 1, $same, 'wp-content/index.php', 'wp-content/uploads/index.php' ),
 			// Refused, and the old wp-content/uploads directory at the link's archive path is left out whether or not
 			// the link is refused (so that the scan and the pack step agree): two findings the pre-flight asks about.
 			'the site'              => array( $this->site, $all, $all, 2, 'it leads to the WordPress directory', 'wp-content/themes/t/style.css', 'wp-content/uploads/wp-content/themes/t/style.css' ),
@@ -276,7 +391,7 @@ final class FileScanStepTest extends JobTestCase {
 			}
 			$this->assertNotContains( $twice, $lines, $case . ': not a second time under the link\'s path' );
 			$this->assertSame( array_values( array_unique( $lines ) ), $lines, $case . ': no archive path twice' );
-			$this->assertSame( $findings, $state['counts']['unreadable'], $case );
+			$this->assertSame( $findings, $state['counts']['unreadable'] + $state['counts']['group_paths'], $case . ': a root not scanned, and the old directory at the group\'s path, each a finding of its kind' );
 			$this->assertStringContainsString( $warning, implode( "\n", array_merge( $resolved['warnings'], $state['warnings'] ) ), $case );
 		}
 	}
@@ -298,10 +413,10 @@ final class FileScanStepTest extends JobTestCase {
 			'mu-plugins' => $content . '/uploads/mu',
 		);
 		$resolved = ScanRoots::resolve( array( 'uploads', 'mu-plugins' ), '', $overrides );
-		$this->assertSame( array( 'wp-content/uploads', 'wp-content/uploads/mu' ), array_column( $resolved['roots'], 'prefix' ) );
+		$this->assertSame( array( 'wp-content/uploads', 'wp-content/mu-plugins' ), array_column( $resolved['roots'], 'prefix' ), 'each group under its own name, wherever its directory is' );
 		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 		sort( $lines );
-		$this->assertSame( array( 'wp-content/uploads/mu/m.php', 'wp-content/uploads/photo.jpg' ), $lines, 'each file once, nothing refused' );
+		$this->assertSame( array( 'wp-content/mu-plugins/m.php', 'wp-content/uploads/photo.jpg' ), $lines, 'each file once, nothing refused' );
 		$this->assertSame( 0, $state['counts']['unreadable'] );
 	}
 
@@ -323,11 +438,16 @@ final class FileScanStepTest extends JobTestCase {
 		$this->assertSame( array( 'plugins', 'other-content' ), array_column( $resolved['roots'], 'group' ), 'uploads is the content directory, mu-plugins the plugins directory: each is backed up once' );
 		$this->assertContains( 'The "uploads" directory is the same directory as the "other-content" directory and is backed up as part of it.', $resolved['warnings'] );
 		$this->assertContains( 'The "mu-plugins" directory is the same directory as the "plugins" directory and is backed up as part of it.', $resolved['warnings'] );
-		list( $lines ) = $this->scan_roots( $resolved['roots'] );
+		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 		$this->assertSame( array_values( array_unique( $lines ) ), $lines, 'no archive path twice' );
 		$this->assertContains( 'wp-content/plugins/p/p.php', $lines, 'the control: the plugins are backed up' );
 		$this->assertContains( 'wp-content/index.php', $lines );
-		$this->assertContains( 'wp-content/uploads/top.txt', $lines );
+		// The directory named "uploads" in the content directory is not the uploads group's (that is the content
+		// directory itself), and its archive path would be read as the group's: left out, and said.
+		$this->assertFileExists( $content . '/uploads/top.txt', 'the control: the directory has a file' );
+		$this->assertNotContains( 'wp-content/uploads/top.txt', $lines );
+		$this->assertSame( array( 'wp-content/uploads' ), $state['lists']['group_paths'] );
+		$this->assertContains( 'wp-content/uploads in the content directory is not in the backup: in a backup that path is the "uploads" group\'s, and this site has that group\'s directory in another place.', $state['warnings'] );
 	}
 
 	public function test_a_group_that_leads_to_another_groups_directory_is_backed_up_once(): void {
@@ -369,13 +489,13 @@ final class FileScanStepTest extends JobTestCase {
 		$resolved = ScanRoots::resolve( array( 'plugins', 'themes', 'mu-plugins' ), '', $overrides );
 		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 		sort( $lines );
-		$this->assertSame( array( 'wp-content/plugins/bundle/mu/m.php', 'wp-content/plugins/p.php', 'wp-content/themes/b.css' ), $lines, 'each file once, each under the path of the group that backs it up' );
+		$this->assertSame( array( 'wp-content/mu-plugins/m.php', 'wp-content/plugins/p.php', 'wp-content/themes/b.css' ), $lines, 'each file once, each under the path of the group that backs it up' );
 		$this->assertSame( 0, $state['counts']['unreadable'] );
 	}
 
-	public function test_two_directories_with_one_archive_path_are_not_both_backed_up(): void {
-		// uploads is kept outside the site (archived as wp-content/uploads), and mu-plugins is configured as the
-		// old wp-content/uploads directory: two directories, one archive path.
+	public function test_a_group_in_the_directory_named_after_another_is_backed_up_under_its_own_name(): void {
+		// uploads is kept outside the site, and mu-plugins is configured as the old wp-content/uploads directory:
+		// each is archived under its own group's path, whatever its directory is called.
 		$content   = $this->site . '/wp-content';
 		$elsewhere = $this->root . '/srv-uploads';
 		mkdir( $elsewhere, 0755 );
@@ -387,11 +507,12 @@ final class FileScanStepTest extends JobTestCase {
 			'mu-plugins' => $content . '/uploads',
 		);
 		$resolved = ScanRoots::resolve( array( 'uploads', 'mu-plugins' ), '', $overrides );
-		$this->assertSame( array( 'wp-content/uploads', 'wp-content/uploads' ), array_column( $resolved['roots'], 'prefix' ), 'the control: both have one archive path' );
+		$this->assertSame( array( 'wp-content/uploads', 'wp-content/mu-plugins' ), array_column( $resolved['roots'], 'prefix' ) );
 		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
-		$this->assertSame( array( 'wp-content/uploads/new.jpg' ), $lines );
-		$this->assertSame( 1, $state['counts']['unreadable'], 'the one not backed up is a finding the pre-flight asks about' );
-		$this->assertContains( 'The "mu-plugins" content directory was not scanned: another content group is backed up under the same path (wp-content/uploads).', $state['warnings'] );
+		$this->assertContains( 'wp-content/mu-plugins/top.txt', $lines, 'what is in the old wp-content/uploads directory is the must-use plugins\'' );
+		$this->assertSame( array( 'wp-content/uploads/new.jpg' ), array_values( preg_grep( '#\Awp-content/uploads/#', $lines ) ), 'and the uploads are the ones kept elsewhere, nothing of the other directory under their path' );
+		$this->assertSame( array(), array_values( preg_grep( '#\Awp-content/(?:uploads|mu-plugins)/#', $lines, PREG_GREP_INVERT ) ) );
+		$this->assertSame( 0, $state['counts']['unreadable'] );
 	}
 
 	public function test_a_group_left_out_by_the_user_stays_out_of_the_content_directory(): void {
@@ -439,15 +560,15 @@ final class FileScanStepTest extends JobTestCase {
 	}
 
 	public function test_a_refused_link_does_not_take_its_path_from_a_group_that_can_be_backed_up(): void {
-		// plugins is configured as wp-content/themes and is a link to the site (refused); themes is kept elsewhere,
-		// so it is archived as wp-content/themes too.
+		// plugins is configured as wp-content/themes and is a link to the site (refused); themes is kept elsewhere
+		// and archived as wp-content/themes, its own group's path.
 		$content = $this->site . '/wp-content';
 		$themes  = $this->root . '/srv-themes';
 		mkdir( $themes . '/t', 0755, true );
 		file_put_contents( $themes . '/t/style.css', 't' );
 		$this->assertTrue( symlink( $this->site, $content . '/themes' ) );
 		$resolved = ScanRoots::resolve( array( 'plugins', 'themes' ), '', array( 'abspath' => $this->site, 'content' => $content, 'plugins' => $content . '/themes', 'themes' => $themes ) );
-		$this->assertSame( array( 'wp-content/themes', 'wp-content/themes' ), array_column( $resolved['roots'], 'prefix' ), 'the control: one archive path' );
+		$this->assertSame( array( 'wp-content/plugins', 'wp-content/themes' ), array_column( $resolved['roots'], 'prefix' ) );
 		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 		$this->assertSame( array( 'wp-content/themes/t/style.css' ), $lines );
 		$this->assertSame( 1, $state['counts']['unreadable'], 'only the refused link' );
@@ -481,10 +602,11 @@ final class FileScanStepTest extends JobTestCase {
 		$this->assertFileExists( $content . '/uploads/top.txt', 'the control: the old directory has files at the same archive paths' );
 		$resolved = ScanRoots::resolve( array( 'uploads', 'other-content' ), '', $overrides );
 		$this->assertSame( array( 'wp-content/uploads', 'wp-content' ), array_column( $resolved['roots'], 'prefix' ) );
-		$this->assertContains( 'The directory wp-content/uploads in the "other-content" directory was not backed up: the "uploads" group, backed up under that path, is in another place on this site.', $resolved['warnings'] );
 		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 		$this->assertSame( array( 'wp-content/uploads/2026/new.jpg', 'wp-content/index.php' ), $lines, 'each archive path once, from the directory the site uses' );
-		$this->assertSame( array( 'wp-content/uploads' ), $state['lists']['unreadable'], 'the old directory is a finding the pre-flight asks about' );
+		$this->assertSame( array( 'wp-content/uploads' ), $state['lists']['group_paths'], 'the old directory is a finding the pre-flight asks about' );
+		$this->assertSame( array(), $state['lists']['unreadable'], 'and not one of the entries that could not be read' );
+		$this->assertContains( 'wp-content/uploads in the content directory is not in the backup: in a backup that path is the "uploads" group\'s, and this site has that group\'s directory in another place.', $state['warnings'] );
 
 		// The control: with uploads where WordPress keeps it by default, nothing is left out and nothing is said.
 		$plain = ScanRoots::resolve( array( 'uploads', 'other-content' ), '', array_merge( $overrides, array( 'uploads' => $content . '/uploads' ) ) );
@@ -515,10 +637,9 @@ final class FileScanStepTest extends JobTestCase {
 				$this->assertContains( rtrim( str_replace( '\\', '/', WP_PLUGIN_DIR ), '/' ), $root['also_skip'], 'the other groups are not scanned twice' );
 			}
 		}
-		// A Bedrock-like layout: the content directory outside ABSPATH is presented as wp-content/.
-		$this->assertSame( 'wp-content/plugins', ScanRoots::prefix( 'plugins', '/srv/web/app/plugins', '/srv/web/wp', '/srv/web/app' ) );
-		$this->assertSame( 'wp-content', ScanRoots::prefix( 'other-content', '/srv/web/app', '/srv/web/wp', '/srv/web/app' ) );
-		$this->assertSame( 'wp-content/uploads', ScanRoots::prefix( 'uploads', '/mnt/media', '/srv/web/wp', '/srv/web/app' ), 'outside both: the group name' );
-		$this->assertSame( 'wp-content/themes', ScanRoots::prefix( 'themes', '/srv/web/wp/wp-content/themes', '/srv/web/wp', '/srv/web/wp/wp-content' ), 'the standard layout is relative to ABSPATH' );
+		// Whatever the directories are called and wherever they are: each group under its own name.
+		$this->assertSame( 'wp-content/plugins', ScanRoots::prefix( 'plugins' ) );
+		$this->assertSame( 'wp-content/mu-plugins', ScanRoots::prefix( 'mu-plugins' ) );
+		$this->assertSame( 'wp-content', ScanRoots::prefix( 'other-content' ) );
 	}
 }

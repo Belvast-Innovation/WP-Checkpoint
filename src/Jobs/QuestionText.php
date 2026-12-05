@@ -74,7 +74,10 @@ final class QuestionText {
 			$id     = (string) $question['id'];
 			$kind   = (string) ( $question['kind'] ?? '' );
 			$listed = 'unreadable' === $id && isset( $findings['unreadable']['listed'] ) ? array_slice( array_filter( (array) $findings['unreadable']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();
-			$shown  = array();
+			if ( ReviewStep::GROUP_PATHS === $id && isset( $findings['group_paths']['listed'] ) ) {
+				$listed = array_slice( array_filter( (array) $findings['group_paths']['listed'], 'is_string' ), 0, self::MAX_LISTED );
+			}
+			$shown = array();
 			if ( isset( self::TABLE_QUESTIONS[ $kind ] ) && self::lists( $id, $kind, $tables ) ) {
 				$shown  = $tables;
 				$listed = array_slice( array_filter( (array) $tables[ self::TABLE_QUESTIONS[ $kind ] ], 'is_string' ), 0, self::MAX_LISTED );
@@ -415,6 +418,15 @@ final class QuestionText {
 			$listed = isset( $findings['unreadable']['listed'] ) ? array_slice( array_filter( (array) $findings['unreadable']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();
 			return sprintf( '%d files cannot be read and would not be in the backup%s. Continue without them, or stop?', $count, array() === $listed ? '' : ' (for example ' . implode( ', ', $listed ) . ')' );
 		}
+		if ( ReviewStep::GROUP_PATHS === $id ) {
+			$listed = isset( $findings['group_paths']['listed'] ) ? array_slice( array_filter( (array) $findings['group_paths']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();
+			return ReviewStep::group_paths_text(
+				array(
+					'count'  => $count,
+					'listed' => array_values( $listed ),
+				)
+			) . ' Continue without, or stop?';
+		}
 		if ( 1 === preg_match( '/\Alarge_dir_(\d+)\z/', $id, $m ) && isset( $findings['heavy'][ (int) $m[1] ]['p'], $findings['heavy'][ (int) $m[1] ]['bytes'] ) && is_scalar( $findings['heavy'][ (int) $m[1] ]['p'] ) ) {
 			$dir = $findings['heavy'][ (int) $m[1] ];
 			return sprintf( 'Directory %s holds %d MB (development files, not usually needed to restore the site). Include it, or leave it out?', (string) $dir['p'], (int) ( (int) $dir['bytes'] / 1048576 ) );
@@ -474,12 +486,39 @@ final class QuestionText {
 				$text .= ' ' . sprintf(
 					/* translators: %d: number of content directories */
 					_n(
-						'Of %d of them the backup holds no file although it did not find the directory empty when it was made (it could not read it, its files were left out, or it was backed up as part of another directory): the backup does not say what it held, and replacing it does not bring that back.',
-						'Of %d of them the backup holds no file although it did not find the directories empty when it was made (it could not read them, their files were left out, or they were backed up as part of another directory): the backup does not say what they held, and replacing them does not bring that back.',
+						'Of %d of them the backup holds no file and does not say what the directory held when it was made (it could not be read, its files were left out, or it was backed up as part of another directory): replacing it does not bring that back.',
+						'Of %d of them the backup holds no file and does not say what the directories held when it was made (they could not be read, their files were left out, or they were backed up as part of another directory): replacing them does not bring that back.',
 						(int) $states['unread'],
 						'wp-checkpoint'
 					),
 					(int) $states['unread']
+				);
+			}
+			$left_out = (int) ( $states['not-archived'] ?? 0 );
+			if ( $left_out > 0 ) {
+				$text .= ' ' . sprintf(
+					/* translators: %d: number of content directories */
+					_n(
+						'Of %d of them the backup holds no file although the directory was read and was not empty when the backup was made: its files were left out of the backup (by an exclusion, or when the backup was reviewed), could not be read, or it held only directories. Replacing it does not bring back what it held.',
+						'Of %d of them the backup holds no file although the directories were read and were not empty when the backup was made: their files were left out of the backup (by an exclusion, or when the backup was reviewed), could not be read, or they held only directories. Replacing them does not bring back what they held.',
+						$left_out,
+						'wp-checkpoint'
+					),
+					$left_out
+				);
+			}
+			// A state this version does not know (a backup made by a later one): it is not known to say "empty".
+			$unknown = array_sum( array_diff_key( $states, array_flip( \WPCheckpoint\Archive\Manifest::GROUP_STATES ) ) );
+			if ( $unknown > 0 ) {
+				$text .= ' ' . sprintf(
+					/* translators: %d: number of content directories */
+					_n(
+						'Of %d of them the backup says something this version of WP Checkpoint does not understand (it was made by a later version): whether the directory was empty when the backup was made is not known here.',
+						'Of %d of them the backup says something this version of WP Checkpoint does not understand (it was made by a later version): whether the directories were empty when the backup was made is not known here.',
+						$unknown,
+						'wp-checkpoint'
+					),
+					$unknown
 				);
 			}
 			if ( $lost > 0 ) {

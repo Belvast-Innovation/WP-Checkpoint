@@ -151,6 +151,11 @@ final class ExportJobTest extends JobTestCase {
 		$this->assertSame( home_url(), $manifest->site()['home_url'] );
 		$this->assertSame( is_multisite(), $manifest->site()['multisite'] );
 		$this->assertGreaterThanOrEqual( 2, $manifest->files_summary()['count'] );
+		// The registered job resolves the site's own directories: its manifest says the layout and where each group was.
+		$this->assertTrue( $manifest->canonical_layout() );
+		$sources = $manifest->group_sources_declared();
+		$this->assertSame( array( 'uploads' ), array_keys( $sources ), 'the group this export backs up' );
+		$this->assertSame( realpath( wp_get_upload_dir()['basedir'] ), realpath( $sources['uploads'] ), 'where the site has its uploads' );
 
 		// Porcelain: the base name and nothing else on standard output.
 		list( $code, $id ) = $this->run_export(

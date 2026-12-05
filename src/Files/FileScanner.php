@@ -57,6 +57,12 @@ final class FileScanner {
 	const SKIP    = 'skip';
 	const COLLIDE = 'collide';
 
+	/**
+	 * The finding (a counter and a list of the summary) for the entries left out as COLLIDE: an entry of the content
+	 * directory at the archive path of a content group whose directory it is not.
+	 */
+	const GROUP_PATHS = 'group_paths';
+
 	const MAX_LISTED = 50;
 
 	/**
@@ -70,7 +76,7 @@ final class FileScanner {
 
 	/**
 	 * Roots: group, path (absolute), prefix (archive path, no trailing slash), skip (absolute paths not to enter,
-	 * nor to lead into), also (absolute paths not to enter only), collide (not to enter, listed as unreadable),
+	 * nor to lead into), also (absolute paths not to enter only), collide (not to enter, listed as GROUP_PATHS),
 	 * hold (what a root that is a link must not lead to or above: Links::root_verdict()), refuse (why the root is
 	 * not scanned at all, '' when it is): see ScanRoots::resolve().
 	 *
@@ -129,9 +135,9 @@ final class FileScanner {
 	private $root_base;
 
 	/**
-	 * Per root: the skipped directories ('skip' and 'also' as SKIP, 'collide' as COLLIDE) by comparison key
-	 * (Links::key(): the real path, or
-	 * the spelling when it does not resolve).
+	 * Per root: the skipped directories by comparison key. 'skip' and 'also' as SKIP, by Links::key() (the real
+	 * path, or the spelling when it does not resolve); 'collide' as COLLIDE, by the real path of the directory the
+	 * entry is in and the entry's own name (never where a link of that name leads).
 	 *
 	 * @var array<int, array<string, string>>
 	 */
@@ -174,7 +180,7 @@ final class FileScanner {
 				'also'    => isset( $root['also_skip'] ) ? array_map( 'strval', (array) $root['also_skip'] ) : array(),
 				'hold'    => isset( $root['hold'] ) ? array_map( 'strval', (array) $root['hold'] ) : array(),
 				'refuse'  => isset( $root['refuse'] ) ? (string) $root['refuse'] : '',
-				// Left out, and listed with the unreadable entries (ScanRoots: a directory at another group's path).
+				// Left out, and listed as GROUP_PATHS (ScanRoots: an entry at another group's path).
 				'collide' => isset( $root['collide'] ) ? array_map( 'strval', (array) $root['collide'] ) : array(),
 			);
 		}
@@ -186,7 +192,12 @@ final class FileScanner {
 				$this->skip_keys[ $i ][ Links::key( $dir ) ] = self::SKIP;
 			}
 			foreach ( $root['collide'] as $dir ) {
-				$this->skip_keys[ $i ][ Links::key( $dir ) ] = self::COLLIDE;
+				// The entry of that name itself, not where a link of that name leads (a link is never entered, and
+				// the directory it leads to is not at the group's path): its directory's real path and its name.
+				$key = Links::key( Links::key( dirname( $dir ) ) . '/' . basename( $dir ), false );
+				if ( ! isset( $this->skip_keys[ $i ][ $key ] ) ) {
+					$this->skip_keys[ $i ][ $key ] = self::COLLIDE;
+				}
 			}
 		}
 		$this->exclusions = $exclusions;
@@ -225,12 +236,14 @@ final class FileScanner {
 				'invalid_patterns' => 0,
 				'heavy'            => 0,
 				'undecided'        => 0,
+				self::GROUP_PATHS  => 0,
 			),
 			'lists'    => array(
-				'unreadable'  => array(),
-				'too_large'   => array(),
-				'over_volume' => array(),
-				'heavy'       => array(),
+				'unreadable'      => array(),
+				self::GROUP_PATHS => array(),
+				'too_large'       => array(),
+				'over_volume'     => array(),
+				'heavy'           => array(),
 			),
 			'warnings' => array(),
 			'limits'   => array(),
@@ -372,9 +385,9 @@ final class FileScanner {
 	}
 
 	/**
-	 * Whether an entry is one of the directories its root skips, and why (SKIP, COLLIDE; '' when not): by real
-	 * path. Links below a root are never followed, so the root's real path and the entry's relative path are the
-	 * entry's real path.
+	 * Whether an entry is one of the directories its root skips, and why (SKIP, COLLIDE; '' when not): by the keys
+	 * of the constructor. Links below a root are never followed, so the root's real path and the entry's relative
+	 * path are the entry's real path.
 	 *
 	 * @param array<string, mixed>                                                                                                                  $state State.
 	 * @param array{group: string, path: string, prefix: string, skip: string[], also: string[], hold: string[], collide: string[], refuse: string} $root  Root.
@@ -496,7 +509,9 @@ final class FileScanner {
 		}
 		$skipped = $this->skipped( $state, $root, $rel, $abs );
 		if ( self::COLLIDE === $skipped ) {
-			$this->record( $state, 'unreadable', $p );
+			// A finding of its own, with what it is: nothing here could not be read.
+			$this->record( $state, self::GROUP_PATHS, $p );
+			$this->warn( $state, self::GROUP_PATHS, sprintf( '%1$s in the content directory is not in the backup: in a backup that path is the "%2$s" group\'s, and this site has that group\'s directory in another place.', $p, strtolower( basename( $p ) ) ), true );
 			return null;
 		}
 		if ( '' !== $skipped || $this->exclusions->excludes( $p ) ) {
@@ -614,12 +629,14 @@ final class FileScanner {
 	 * Count a listed finding and keep the first MAX_LISTED paths.
 	 *
 	 * @param array<string, mixed> $state State (updated).
-	 * @param string               $kind  'unreadable', 'too_large' or 'over_volume'.
+	 * @param string               $kind  'unreadable', 'too_large', 'over_volume' or GROUP_PATHS.
 	 * @param string               $p     Archive path.
 	 * @return void
 	 */
 	private function record( array &$state, string $kind, string $p ): void {
-		++$state['counts'][ $kind ];
+		// A scan a version before this finding began has no place for it in its state yet.
+		$state['counts'][ $kind ] = (int) ( $state['counts'][ $kind ] ?? 0 ) + 1;
+		$state['lists'][ $kind ]  = isset( $state['lists'][ $kind ] ) && is_array( $state['lists'][ $kind ] ) ? $state['lists'][ $kind ] : array();
 		if ( count( $state['lists'][ $kind ] ) < self::MAX_LISTED ) {
 			$state['lists'][ $kind ][] = $p;
 		}

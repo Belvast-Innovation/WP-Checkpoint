@@ -71,10 +71,21 @@ final class Manifest {
 	 * What a backup knows of a content group it names (files.groups.<group>.state): its directory was read (the
 	 * count is what it held); it was not there; it was not read. The writer's names are Files\ScanRoots's.
 	 */
-	const GROUP_LISTED = 'listed';
-	const GROUP_ABSENT = 'absent';
-	const GROUP_UNREAD = 'unread';
-	const GROUP_STATES = array( self::GROUP_LISTED, self::GROUP_ABSENT, self::GROUP_UNREAD );
+	const GROUP_LISTED       = 'listed';
+	const GROUP_ABSENT       = 'absent';
+	const GROUP_UNREAD       = 'unread';
+	const GROUP_NOT_ARCHIVED = 'not-archived';
+	/**
+	 * The states this version knows. A manifest may name another (a later version's): it is read as "whether the
+	 * group was empty is not known", never refused, so that a state added later does not make an archive unreadable.
+	 */
+	const GROUP_STATES = array( self::GROUP_LISTED, self::GROUP_ABSENT, self::GROUP_UNREAD, self::GROUP_NOT_ARCHIVED );
+
+	/**
+	 * The files.layout of an archive whose file paths are canonical: a named group's files under "wp-content/<group>",
+	 * the rest of the content directory under "wp-content", whatever the directories were called on the site.
+	 */
+	const LAYOUT_CANONICAL = 'canonical';
 
 	const INTEGER                        = 'integer';
 	const INTEGER_TOO_LARGE_FOR_PLATFORM = 'too_large_for_platform';
@@ -253,6 +264,10 @@ final class Manifest {
 			'count' => self::int_field( $files, 'count', 'files', 0, self::MAX_BYTES ),
 			'bytes' => self::int_field( $files, 'bytes', 'files', 0, self::MAX_BYTES ),
 		);
+		if ( array_key_exists( 'layout', $files ) ) {
+			// Absent: an archive written before the paths were canonical. Present, it is the one layout there is.
+			$out['files']['layout'] = self::enum_field( $files, 'layout', 'files', array( self::LAYOUT_CANONICAL ) );
+		}
 		if ( array_key_exists( 'groups', $files ) && self::groups_have_states( $files['groups'] ) ) {
 			// The counts of no group (a backup without files) say nothing and are not kept: written out again they
 			// would be an empty list, which is not the object this reads.
@@ -442,7 +457,7 @@ final class Manifest {
 	 * @param array<string, mixed> $groups The decoded object.
 	 * @param string[]             $names  contents.files.
 	 * @param int                  $total  files.count.
-	 * @return array<string, array{count: int, state: string}> In the order of contents.files.
+	 * @return array<string, array{count: int, state: string, source?: string}> In the order of contents.files.
 	 * @throws ManifestError When the object is not as described.
 	 */
 	private static function group_counts( array $groups, array $names, int $total ): array {
@@ -467,21 +482,60 @@ final class Manifest {
 			}
 			$group = get_object_vars( $groups[ $name ] );
 			$count = self::int_field( $group, 'count', $field, 0, self::MAX_BYTES );
-			// What the backup knows of the group: only "listed" says what it held, so only a listed group has files.
-			$state = self::enum_field( $group, 'state', $field, self::GROUP_STATES );
-			if ( $count > 0 && self::GROUP_LISTED !== $state ) {
+			// What the backup knows of the group. A state this version does not know is kept as it is (see
+			// GROUP_STATES); of the ones it knows only "listed" says what the group held, so only that has files.
+			$state = self::string_field( $group, 'state', $field );
+			if ( 1 !== preg_match( '/\A[a-z][a-z0-9-]{0,31}\z/', $state ) ) {
+				throw new ManifestError( self::path( $field, 'state' ), 'Not the name of a state.' );
+			}
+			if ( $count > 0 && self::GROUP_LISTED !== $state && in_array( $state, self::GROUP_STATES, true ) ) {
 				throw new ManifestError( self::path( $field, 'count' ), 'A content group whose directory was not read has no files.' );
 			}
 			$out[ $name ] = array(
 				'count' => $count,
 				'state' => $state,
 			);
-			$sum         += $count;
+			if ( array_key_exists( 'source', $group ) ) {
+				// Where the group's directory was on the site the backup was made on: for people to read, never
+				// used to place a file. Untrusted all the same: a canonical absolute path or the manifest is refused.
+				$source = self::string_field( $group, 'source', $field );
+				if ( ! self::is_canonical_dir( $source ) ) {
+					throw new ManifestError( self::path( $field, 'source' ), 'Not a canonical absolute path.' );
+				}
+				$out[ $name ]['source'] = $source;
+			}
+			$sum += $count;
 		}
 		if ( $sum !== $total ) {
 			throw new ManifestError( 'files.groups', 'The counts of the content groups do not add up to files.count.' );
 		}
 		return $out;
+	}
+
+	/**
+	 * Whether a string is a canonical absolute directory path as this format writes them: from the root ("/…", or a
+	 * drive "C:/…"), forward slashes only, no empty, "." or ".." segment, no control character, no trailing slash.
+	 *
+	 * @param string $path Path.
+	 * @return bool
+	 */
+	public static function is_canonical_dir( string $path ): bool {
+		if ( strlen( $path ) > self::MAX_STRING || false !== strpos( $path, '\\' ) || 1 === preg_match( '/[\x00-\x1f\x7f]/', $path ) ) {
+			return false;
+		}
+		if ( 1 !== preg_match( '#\A(?:[A-Za-z]:)?/#', $path, $root ) ) {
+			return false;
+		}
+		$rest = substr( $path, strlen( $root[0] ) );
+		if ( '' === $rest ) {
+			return true; // The root itself.
+		}
+		foreach ( explode( '/', $rest ) as $segment ) {
+			if ( '' === $segment || '.' === $segment || '..' === $segment ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -511,8 +565,8 @@ final class Manifest {
 	}
 
 	/**
-	 * What the manifest knows of each content group (GROUP_LISTED, GROUP_ABSENT, GROUP_UNREAD), or null when it
-	 * declares no counts.
+	 * What the manifest knows of each content group (one of GROUP_STATES, or a state this version does not know),
+	 * or null when it declares no counts.
 	 *
 	 * @return array<string, string>|null
 	 */
@@ -523,6 +577,34 @@ final class Manifest {
 		$out = array();
 		foreach ( $this->data['files']['groups'] as $name => $group ) {
 			$out[ (string) $name ] = (string) $group['state'];
+		}
+		return $out;
+	}
+
+	/**
+	 * Whether the archive's file paths are canonical (files.layout): each named group's files under
+	 * "wp-content/<group>", whatever its directory was called on the site the backup was made on. False for an
+	 * archive written before they were.
+	 *
+	 * @return bool
+	 */
+	public function canonical_layout(): bool {
+		return isset( $this->data['files']['layout'] ) && self::LAYOUT_CANONICAL === $this->data['files']['layout'];
+	}
+
+	/**
+	 * Where each content group's directory was on the site the backup was made on, for the groups the manifest
+	 * says it of. For people to read: nothing is placed by it, and nothing in the plugin shows it yet (a site path:
+	 * whatever comes to show it masks it).
+	 *
+	 * @return array<string, string>
+	 */
+	public function group_sources_declared(): array {
+		$out = array();
+		foreach ( isset( $this->data['files']['groups'] ) ? $this->data['files']['groups'] : array() as $name => $group ) {
+			if ( isset( $group['source'] ) ) {
+				$out[ (string) $name ] = (string) $group['source'];
+			}
 		}
 		return $out;
 	}

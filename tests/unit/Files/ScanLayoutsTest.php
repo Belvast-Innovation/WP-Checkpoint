@@ -100,6 +100,18 @@ final class ScanLayoutsTest extends TestCase {
 				},
 				null,
 			),
+			'a group archived under the name its directory has' => array(
+				'I6: read back as another file',
+				static function ( array $roots ): array {
+					foreach ( $roots as $i => $root ) {
+						if ( 'other-content' !== $root['group'] ) {
+							$roots[ $i ]['prefix'] = 'wp-content/' . basename( (string) $root['path'] );
+						}
+					}
+					return $roots;
+				},
+				null,
+			),
 			'the storage not skipped'                           => array(
 				'I3: storage listed',
 				static function ( array $roots ): array {
@@ -149,19 +161,6 @@ final class ScanLayoutsTest extends TestCase {
 					foreach ( $roots as $root ) {
 						if ( 0 === strpos( $p, $root['prefix'] . '/' ) && ( null === $best || strlen( $root['prefix'] ) < strlen( $best['prefix'] ) ) ) {
 							$best = $root;
-						}
-					}
-					return null === $best ? null : $best['path'] . substr( $p, strlen( $best['prefix'] ) );
-				},
-			),
-			'the refused root takes a shared path at pack time' => array(
-				'I4: packed from another file',
-				null,
-				static function ( array $roots, array $ids, string $p, string $abspath ): ?string {
-					$best = null;
-					foreach ( $roots as $root ) {
-						if ( 0 === strpos( $p, $root['prefix'] . '/' ) && ( null === $best || strlen( $root['prefix'] ) > strlen( $best['prefix'] ) ) ) {
-							$best = $root; // The first of equal prefixes, refused or not.
 						}
 					}
 					return null === $best ? null : $best['path'] . substr( $p, strlen( $best['prefix'] ) );

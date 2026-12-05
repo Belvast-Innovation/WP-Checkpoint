@@ -8,6 +8,7 @@ use WPCheckpoint\Files\FileScanner;
 use WPCheckpoint\Files\Links;
 use WPCheckpoint\Files\ScanRoots;
 use WPCheckpoint\Jobs\PackStep;
+use WPCheckpoint\Restore\StagingLayout;
 
 /**
  * Generated site layouts for the content-root rules (ScanRoots, FileScanner, PackStep), and the invariants every
@@ -17,13 +18,18 @@ use WPCheckpoint\Jobs\PackStep;
  * - I2: every file a chosen group holds (its directory, a link at the group's place followed once, never a link
  *   below it; the deepest group directory holding a file owns it) is listed, or its absence is explained by a
  *   finding the pre-flight asks about: a root reported as not scanned that holds it, or a directory left out for
- *   its archive path and listed as unreadable;
+ *   its archive path and listed as such (FileScanner::GROUP_PATHS);
  * - I3: nothing of a group not chosen and nothing of the plugin's storage is listed;
  * - I4: the pack step's choice of root (PackStep::judged() and line_root()) reads every listed line from the file
  *   the scan read;
- * - I5: the scan ends, and asks about nothing needlessly: every entry listed as unreadable is a directory left out
- *   for its archive path (the layouts have no unreadable files and no names an archive cannot hold), and a root
+ * - I5: the scan ends, and asks about nothing needlessly: every entry listed as left out for its archive path is
+ *   one, nothing is listed as unreadable (the layouts have no unreadable files and no names an archive cannot
+ *   hold), and a root
  *   refused for sharing an archive path shares it with a root that is scanned.
+ * - I6: the archive paths are canonical: a restore reads every listed line, by its path alone (StagingLayout::map()
+ *   of a site with every group at its default place), into the group whose root the scan read it from, at the
+ *   file's path inside that root. Whatever the site calls a group's directory and wherever it has it, the group's
+ *   files come back as the group's.
  *
  * Layouts come from a seed (mt_rand is the same generator on every PHP version since 7.1), so a failing layout
  * is reproduced by its seed. POSIX only: they are made of symbolic links.
@@ -383,7 +389,7 @@ final class Layouts {
 		foreach ( $roots as $root ) {
 			foreach ( isset( $root['collide'] ) ? (array) $root['collide'] : array() as $dir ) {
 				$p = $root['prefix'] . '/' . substr( (string) $dir, strlen( (string) $root['path'] ) + 1 );
-				if ( in_array( $p, (array) $state['lists']['unreadable'], true ) && false !== realpath( (string) $dir ) ) {
+				if ( in_array( $p, (array) $state['lists']['group_paths'], true ) && false !== realpath( (string) $dir ) ) {
 					$collided[] = (string) realpath( (string) $dir );
 				}
 			}
@@ -406,7 +412,7 @@ final class Layouts {
 			}
 		}
 
-		// I5: the scan ended, and every unreadable entry is a directory left out for its archive path.
+		// I5: the scan ended, every entry listed as left out for its archive path is one, and none as unreadable.
 		if ( empty( $state['done'] ) ) {
 			$out[] = 'I5: the scan did not end';
 		}
@@ -416,10 +422,13 @@ final class Layouts {
 				$collide_paths[] = $root['prefix'] . '/' . substr( (string) $dir, strlen( (string) $root['path'] ) + 1 );
 			}
 		}
-		foreach ( (array) $state['lists']['unreadable'] as $p ) {
+		foreach ( (array) $state['lists']['group_paths'] as $p ) {
 			if ( ! in_array( $p, $collide_paths, true ) ) {
 				$out[] = 'I5: asked about needlessly: ' . $p;
 			}
+		}
+		foreach ( (array) $state['lists']['unreadable'] as $p ) {
+			$out[] = 'I5: called unreadable: ' . $p; // The layouts have nothing that cannot be read.
 		}
 		// Each directory at most once: never more directories entered than the chosen groups really hold.
 		$dirs = array();
@@ -462,6 +471,26 @@ final class Layouts {
 			$source = $pick( $roots, $ids, $line['p'], (string) $layout['abspath'] );
 			if ( null === $source || realpath( $source ) !== realpath( $line['abs'] ) ) {
 				$out[] = 'I4: packed from another file: ' . $line['p'];
+			}
+		}
+
+		// I6: a restore reads every listed line back into the group it was read from, at the file's path in that
+		// group's directory; by the path alone, as a site with every group at its default place reads it.
+		$target = array( 'other-content' => '/restored/wp-content' );
+		foreach ( self::GROUPS as $group ) {
+			$target[ $group ] = '/restored/wp-content/' . $group;
+		}
+		$reader = new StagingLayout( $target, 'aaaaaaaaaaaa', 1, str_repeat( 'a', 32 ) );
+		$from   = array();
+		foreach ( $roots as $root ) {
+			$from[ (string) $root['group'] ] = (string) $root['path'];
+		}
+		foreach ( $lines as $line ) {
+			$to = $reader->map( $line['p'] );
+			if ( null === $to ) {
+				$out[] = 'I6: a restore finds no group for: ' . $line['p'];
+			} elseif ( ! isset( $from[ $to['group'] ] ) || false === realpath( $from[ $to['group'] ] . '/' . $to['relative'] ) || realpath( $from[ $to['group'] ] . '/' . $to['relative'] ) !== realpath( $line['abs'] ) ) {
+				$out[] = 'I6: read back as another file: ' . $line['p'] . ' (group ' . $to['group'] . ')';
 			}
 		}
 		return array_values( array_unique( $out ) );

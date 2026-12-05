@@ -37,6 +37,24 @@ final class ExportCommandOptionsTest extends TestCase {
 		$this->assertSame( array( 'contents' => array( 'database' => false ) ), ExportCommand::options( array( 'files-only' => true ) ) );
 	}
 
+	public function test_the_flag_for_entries_at_a_group_path_decides_that_question_alone_with_or_without_yes(): void {
+		$this->assertSame( 'fail', ExportOptions::normalize( ExportCommand::options( array( 'yes' => true ) ) )['policy']['group_paths'], 'the control: a run nobody attends stops at one' );
+		$this->assertSame(
+			array_merge( ExportOptions::UNATTENDED, array( 'group_paths' => 'continue' ) ),
+			ExportOptions::normalize( ExportCommand::options( array( 'yes' => true, 'skip-at-group-paths' => true ) ) )['policy']
+		);
+		$this->assertSame(
+			array(
+				'unreadable'  => 'ask',
+				'oversize'    => 'ask',
+				'large_dirs'  => 'ask',
+				'group_paths' => 'continue',
+			),
+			ExportOptions::normalize( ExportCommand::options( array( 'skip-at-group-paths' => true ) ) )['policy'],
+			'the other questions are still asked'
+		);
+	}
+
 	public function test_database_only_and_files_only_together_are_refused(): void {
 		$this->expectException( \InvalidArgumentException::class );
 		$this->expectExceptionMessage( 'Choose either --database-only or --files-only, not both.' );

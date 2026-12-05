@@ -59,6 +59,13 @@ final class FileScanStep implements Step {
 	private $unscanned = array();
 
 	/**
+	 * Where this site has each group to back up, group => directory (ScanRoots::resolve()'s "sources").
+	 *
+	 * @var array<string, string>
+	 */
+	private $sources = array();
+
+	/**
 	 * Whether roots and exclusions come from plan.json in the work
 	 * directory (the export job) instead of the constructor (tests).
 	 *
@@ -90,9 +97,11 @@ final class FileScanStep implements Step {
 	 * @param int                                                                             $chunk_bytes   Content chunk size (bounds the largest indexable file).
 	 * @param callable|null                                                                   $clean         Text cleaner for where a root that is a link leads; null: not shown.
 	 * @param array<string, string>                                                           $unscanned     The groups ScanRoots::resolve() gave no root, with what is known of each (its "states").
+	 * @param array<string, string>                                                           $sources       Where the site has each group (its "sources").
 	 */
-	public function __construct( array $roots, Exclusions $exclusions, array $root_warnings = array(), int $chunk_bytes = Manifest::DEFAULT_CHUNK, $clean = null, array $unscanned = array() ) {
+	public function __construct( array $roots, Exclusions $exclusions, array $root_warnings = array(), int $chunk_bytes = Manifest::DEFAULT_CHUNK, $clean = null, array $unscanned = array(), array $sources = array() ) {
 		$this->unscanned     = $unscanned;
+		$this->sources       = $sources;
 		$this->roots         = $roots;
 		$this->exclusions    = $exclusions;
 		$this->root_warnings = $root_warnings;
@@ -140,10 +149,17 @@ final class FileScanStep implements Step {
 			$this->roots         = $resolved['roots'];
 			$this->root_warnings = $resolved['warnings'];
 			$this->unscanned     = $resolved['states'];
+			$this->sources       = $resolved['sources'];
 			$this->exclusions    = new Exclusions( isset( $plan['exclusions'] ) && is_array( $plan['exclusions'] ) ? array_map( 'strval', $plan['exclusions'] ) : array() );
 		}
-		$cursor  = $context->cursor();
-		$state   = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ? $cursor['scan'] : FileScanner::initial_state();
+		$cursor = $context->cursor();
+		// A scan started here gives its paths the layout of ScanRoots::prefix(), and says so from its first
+		// checkpoint on. One a version before that began has lines under that version's paths, and the roots
+		// resolved now have other prefixes: it is not gone on with.
+		if ( $this->from_plan && array() !== $this->roots && isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ) {
+			self::require_layout( $cursor['scan']['layout'] ?? null );
+		}
+		$state   = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ? $cursor['scan'] : FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT );
 		$length  = isset( $cursor['bytes'] ) ? (int) $cursor['bytes'] : 0;
 		$options = array( 'abspath' => defined( 'ABSPATH' ) ? (string) ABSPATH : '' );
 		if ( null !== $this->clean ) {
@@ -196,6 +212,22 @@ final class FileScanStep implements Step {
 		$this->write_summary( $context->work_path() . DIRECTORY_SEPARATOR . self::SUMMARY, $state );
 		$this->log_summary( $context, $state );
 		return StepResult::done( $this->message( $state ) );
+	}
+
+	/**
+	 * Stop an export whose scan a version before the canonical paths began: its files index has paths under the
+	 * prefixes of that version, which the roots of this one do not have, so a file would be left out or read from
+	 * another directory. Called where the roots are resolved now (the scan and the pack step of an export), when
+	 * the backup has files to list: one of the database alone has no path to mix.
+	 *
+	 * @param mixed $layout What the scan's state or summary says of its layout.
+	 * @return void
+	 * @throws WorkLost When it is not the layout of ScanRoots::prefix(): final, a retry would go on from the same files.
+	 */
+	public static function require_layout( $layout ): void {
+		if ( ScanRoots::LAYOUT !== $layout ) {
+			throw new WorkLost( 'This backup was started by an earlier version of WP Checkpoint, which listed the files under other paths than this version reads them by. It cannot be continued: start the backup again.' );
+		}
 	}
 
 	/**
@@ -266,6 +298,9 @@ final class FileScanStep implements Step {
 			// What is known of each group the backup was to hold: the scanner's word for the ones with a root, the
 			// resolver's for the ones without.
 			'group_states'            => ( isset( $state['group_states'] ) && is_array( $state['group_states'] ) ? $state['group_states'] : array() ) + $this->unscanned,
+			// The layout of the paths, when the whole scan was made with it; where the site has each group.
+			'layout'                  => isset( $state['layout'] ) && is_string( $state['layout'] ) ? $state['layout'] : '',
+			'group_sources'           => $this->sources,
 			'exclusions'              => $this->exclusions->globs(),
 		);
 		$json = wp_json_encode( $summary, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
