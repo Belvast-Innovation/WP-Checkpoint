@@ -18,6 +18,7 @@ use WPCheckpoint\Restore\Loader;
 use WPCheckpoint\Restore\Maintenance;
 use WPCheckpoint\Restore\SelfCheck;
 use WPCheckpoint\Restore\Queries;
+use WPCheckpoint\Restore\SameData;
 use WPCheckpoint\Restore\OtherEntries;
 use WPCheckpoint\Restore\RestoreFiles;
 use WPCheckpoint\Restore\SiteChanged;
@@ -343,7 +344,8 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 
 	/**
 	 * Injected parts (tests): "at" function( string $point ): void (a crash seam), "abspath" (the directory of the
-	 * maintenance file), "sleep" function( int $seconds ): void, "packet" (max_allowed_packet in place of the
+	 * maintenance file), "sleep" function( int $seconds ): void, "pause_ms" function( int
+	 * $milliseconds ): void (between the reads of SameData::prove()), "packet" (max_allowed_packet in place of the
 	 * server's), "now" function(): int, "flush" function(): void (in place of the cache flush), "plugin" (this
 	 * plugin's file relative to the plugins directory), "rows" (rows counted per unit), "site_dirs" function():
 	 * array (group => directory), "random" function(): string (hex for the names of what is moved out of the
@@ -765,6 +767,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 */
 	private function start( JobContext $context, Queries $db ): array {
 		$this->cli_only( 'start' );
+		// Once more before the site is entered (the platform check proved it before anything was made): the swap renames
+		// over this connection, and the row that says so is written through $wpdb.
+		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 		$work = $context->work_path();
 		try {
 			$file = ExportPlan::read( $work, RestoreFiles::SWAP_PLAN );

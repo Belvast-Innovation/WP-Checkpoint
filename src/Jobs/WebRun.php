@@ -8,6 +8,8 @@
 namespace WPCheckpoint\Jobs;
 
 use WPCheckpoint\Restore\ImportSession;
+use WPCheckpoint\Restore\SameData;
+use WPCheckpoint\Restore\StatementFailed;
 use WPCheckpoint\Standalone\Credentials;
 use WPCheckpoint\Support\Redactor;
 use WPCheckpoint\Support\Report;
@@ -200,12 +202,17 @@ final class WebRun {
 		} catch ( NotHere $e ) {
 			throw $e; // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- rethrown unchanged: the Runner's, never this run's to swallow.
 		} catch ( \Throwable $e ) {
+			if ( $e instanceof StatementFailed && SameData::NO_SUCH_TABLE === (int) $e->getCode() ) {
+				$this->note( 'The database this run connects to (the one wp-config.php names) has no jobs table: it may not be the database WordPress uses here (a database drop-in, wp-content/db.php, can send WordPress elsewhere). Nothing was taken on and nothing was written.' );
+				return new TickResult( TickResult::UNAVAILABLE, -1, null, 'The database could not be used: it has no jobs table.' );
+			}
 			return $this->unavailable( 0, 'the jobs could not be read', $e );
 		} finally {
 			$session->close();
 		}
 		if ( 0 === $id ) {
-			$this->note( 'No job holds the site with this maintenance file; nothing was done (wp wpcheckpoint job list says which restore put it up).' );
+			// The row is written by WordPress, through $wpdb; this run reads with wp-config.php's settings.
+			$this->note( 'No job holds the site with this maintenance file in the database this run connects to (the one wp-config.php names): it may not be the database WordPress uses here (a database drop-in, wp-content/db.php, can send WordPress elsewhere). Nothing was taken on and nothing was written (wp wpcheckpoint job list says which restore put the file up).' );
 			return new TickResult( TickResult::MISSING, -1, null, 'No job holds the site with this maintenance file.' );
 		}
 		if ( $id < 0 ) {
