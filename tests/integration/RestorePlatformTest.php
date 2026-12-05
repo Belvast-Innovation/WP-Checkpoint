@@ -110,4 +110,96 @@ final class RestorePlatformTest extends RestoreTestCase {
 		$this->assertTrue( $made['work'], 'its work directory' );
 		$this->assertNotSame( array(), $made['tables'], 'its temporary tables' );
 	}
+
+	/**
+	 * A restore whose platform check waits as the test says between the reads of its proof.
+	 */
+	private function restore_pausing( string $base, callable $pause ): Job {
+		$type = 'restore_pausing_' . bin2hex( random_bytes( 2 ) );
+		$this->register( $type, self::restore_steps_with( new RestorePlatformStep( null, null, null, $pause ) ) );
+		return Plugin::instance()->jobs()->create( $type, self::$admin_id, array(), array( 'base' => $base ) );
+	}
+
+	public function test_a_connection_that_does_not_read_what_wordpress_wrote_is_refused_before_anything_is_made(): void {
+		global $wpdb;
+		$base  = $this->backup( self::site_tables(), null, null, array( 'files' => array( 'wp-content/uploads/a.txt' => 'a' ) ) );
+		$waits = array();
+		$job   = $this->restore_pausing(
+			$base,
+			static function ( int $milliseconds ) use ( &$waits ): void {
+				$waits[] = $milliseconds;
+			}
+		);
+		// What the ticks write through $wpdb stays in the test's open transaction: the restore's own connection, made
+		// with wp-config.php's settings, does not read it (as when a database drop-in sends WordPress elsewhere).
+		$runner = Plugin::instance()->runner();
+		for ( $i = 0; $i < 30; $i++ ) {
+			$now = Plugin::instance()->jobs()->find( $job->id );
+			if ( ! in_array( $now->status, array( Job::QUEUED, Job::RUNNING ), true ) ) {
+				break;
+			}
+			$runner->tick( $job->id, microtime( true ) );
+		}
+		$wpdb->query( 'COMMIT' );
+		$now = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame(
+			array(
+				'work'   => false,
+				'tables' => array(),
+				'site'   => 0,
+			),
+			self::made( $now ),
+			'nothing of the restore was made (the job is ' . $now->status . ' at ' . $now->step . ' after ' . $i . ' ticks: ' . $now->last_error . ')'
+		);
+		$this->assertSame( array(), (array) $wpdb->get_col( $wpdb->prepare( 'SELECT job_id FROM `' . $wpdb->base_prefix . \WPCheckpoint\Restore\SwapPlan::TABLE . '` WHERE job_id = %d', $job->id ) ), 'no row of a plan' );
+		$this->assertSame( Job::FAILED, $now->status );
+		$this->assertSame( RestorePlatformStep::ID, $now->step );
+		$this->assertSame( \WPCheckpoint\Restore\SameData::REFUSAL, (string) $now->last_error );
+		$this->assertSame( Job::FAILURE_FINAL, $now->failure_kind, 'retrying cannot change it' );
+		$this->assertSame( \WPCheckpoint\Restore\SameData::WAITS_MS, $waits, 'after every read, in one tick' );
+		$this->assertSame( 1, $i, 'one tick' );
+
+		// The control: the same restore, its ticks' writes read by the other connection, goes past the check without a
+		// wait, and the same observation sees what it made.
+		$waits = array();
+		$job   = $this->run_restore(
+			$this->restore_pausing(
+				$base,
+				static function ( int $milliseconds ) use ( &$waits ): void {
+					$waits[] = $milliseconds;
+				}
+			)
+		);
+		$this->assertSame( Job::COMPLETED, $job->status, (string) $job->last_error );
+		$this->assertSame( array(), $waits, 'read at once' );
+		$made = self::made( $job );
+		$this->assertTrue( $made['work'], 'its work directory' );
+		$this->assertNotSame( array(), $made['tables'], 'its temporary tables' );
+	}
+
+	public function test_a_connection_that_reads_it_late_goes_on(): void {
+		global $wpdb;
+		$base  = $this->backup( self::site_tables(), null, null, array( 'files' => array( 'wp-content/uploads/a.txt' => 'a' ) ) );
+		$waits = array();
+		// What WordPress wrote arrives at the other connection during the second wait.
+		$job = $this->restore_pausing(
+			$base,
+			static function ( int $milliseconds ) use ( &$waits, $wpdb ): void {
+				$waits[] = $milliseconds;
+				if ( 2 === count( $waits ) ) {
+					$wpdb->query( 'COMMIT' );
+					$wpdb->query( 'SET autocommit = 1' );
+				}
+			}
+		);
+		try {
+			Plugin::instance()->runner()->tick( $job->id, microtime( true ) );
+		} finally {
+			$wpdb->query( 'SET autocommit = 0' );
+		}
+		$this->assertSame( array_slice( \WPCheckpoint\Restore\SameData::WAITS_MS, 0, 2 ), $waits, 'read at the third read' );
+		$job = $this->run_restore( $job );
+		$this->assertSame( Job::COMPLETED, $job->status, (string) $job->last_error );
+		$this->assertSame( array_slice( \WPCheckpoint\Restore\SameData::WAITS_MS, 0, 2 ), $waits, 'and not asked again' );
+	}
 }
