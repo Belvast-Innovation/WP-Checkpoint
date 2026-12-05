@@ -76,8 +76,8 @@ final class SameData {
 				$wait = self::WAITS_MS[ $read - 2 ];
 				if ( is_callable( $pause ) ) {
 					call_user_func( $pause, $wait );
-				} else {
-					usleep( $wait * 1000 );
+				} elseif ( function_exists( 'usleep' ) ) {
+					usleep( $wait * 1000 ); // A host that took usleep() away reads again without the wait.
 				}
 			}
 			try {

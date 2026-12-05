@@ -195,7 +195,7 @@ final class SameDataSwapTest extends SwapTestCase {
 		list( $result, $notes ) = $this->run_by_mark( str_repeat( 'ab', 16 ), Credentials::from_wordpress() );
 		$this->assertSame( TickResult::MISSING, $result->status, $result->message );
 		$this->assertCount( 1, $notes );
-		$this->assertStringContainsString( 'No job holds the site with this maintenance file in the database this run connects to (the one wp-config.php names): it may not be the database WordPress uses here', $notes[0] );
+		$this->assertStringContainsString( 'No job holds the site with this maintenance file in the database this run connects to (the one wp-config.php names): the restore that put the file up may have ended, or this may not be the database WordPress uses here', $notes[0] );
 		$this->assertStringContainsString( 'Nothing was taken on and nothing was written', $notes[0] );
 		$this->assertSame( $held, $rows(), 'no row and nothing of the site changed' );
 

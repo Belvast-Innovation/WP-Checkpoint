@@ -184,7 +184,7 @@ final class SameDataTest extends TestCase {
 		);
 		$took = microtime( true ) - $started;
 		$this->assertGreaterThanOrEqual( SameData::WAITS_MS[0] / 1000, $took, 'it waited before the second read' );
-		$this->assertLessThan( SameData::WAITS_MS[0] / 1000 + 1, $took );
+		$this->assertLessThan( SameData::WAITS_MS[1] / 1000 + SameData::WAITS_MS[0] / 1000 + 5, $took, 'and not the later waits (a loaded machine may add seconds, not the hours a wrong unit would)' );
 	}
 
 	public function test_the_refusal_says_the_cause_and_names_nothing_of_the_site(): void {

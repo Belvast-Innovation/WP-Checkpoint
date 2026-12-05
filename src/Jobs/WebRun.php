@@ -212,7 +212,7 @@ final class WebRun {
 		}
 		if ( 0 === $id ) {
 			// The row is written by WordPress, through $wpdb; this run reads with wp-config.php's settings.
-			$this->note( 'No job holds the site with this maintenance file in the database this run connects to (the one wp-config.php names): it may not be the database WordPress uses here (a database drop-in, wp-content/db.php, can send WordPress elsewhere). Nothing was taken on and nothing was written (wp wpcheckpoint job list says which restore put the file up).' );
+			$this->note( 'No job holds the site with this maintenance file in the database this run connects to (the one wp-config.php names): the restore that put the file up may have ended, or this may not be the database WordPress uses here (a database drop-in, wp-content/db.php, can send WordPress elsewhere). Nothing was taken on and nothing was written (wp wpcheckpoint job list says which restore put the file up).' );
 			return new TickResult( TickResult::MISSING, -1, null, 'No job holds the site with this maintenance file.' );
 		}
 		if ( $id < 0 ) {

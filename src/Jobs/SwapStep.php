@@ -767,8 +767,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 */
 	private function start( JobContext $context, Queries $db ): array {
 		$this->cli_only( 'start' );
-		// Once more before the site is entered (the platform check proved it before anything was made): the swap renames
-		// over this connection, and the row that says so is written through $wpdb.
+		// Once more where the swap starts, before the site is entered (the platform check proved it before anything was
+		// made): the swap renames over this connection, and the row that says so is written through $wpdb. Proved here
+		// only: not again by the ticks of this swap after its first, nor by an undo or a redo later.
 		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 		$work = $context->work_path();
 		try {

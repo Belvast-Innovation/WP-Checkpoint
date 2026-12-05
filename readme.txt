@@ -30,7 +30,7 @@ On every page but two. While a restore swaps the site in, WP Checkpoint puts up 
 
 = Can I restore on a site with a database drop-in (wp-content/db.php)? =
 
-Yes, when WordPress still uses the database that `wp-config.php` names. A restore makes and renames its tables over a database connection of its own, opened with the settings of `wp-config.php`, while WordPress itself may be sent elsewhere by a drop-in. So before a restore makes anything, and once more before it changes the site, it checks that its own connection reads what WordPress has just written. If it does not, the restore is refused and nothing is changed. A drop-in that only looks at the queries, such as a debugging plugin's, makes no difference. Two setups this check cannot tell, and on which you should not restore: a drop-in that keeps some of the site's tables in another database, and a `wp-config.php` that names a writable replica while the drop-in writes to the primary.
+Yes, when WordPress still uses the database that `wp-config.php` names. A restore makes and renames its tables over a database connection of its own, opened with the settings of `wp-config.php`, while WordPress itself may be sent elsewhere by a drop-in. So before a restore makes anything, and once more before it changes the site, it checks that its own connection reads what WordPress has just written. If it does not, the restore is refused and the site is not changed. A drop-in that only looks at the queries, such as a debugging plugin's, makes no difference. Two setups this check cannot tell, and on which you should not restore: a drop-in that keeps some of the site's tables in another database, and a `wp-config.php` that names a writable replica while the drop-in writes to the primary.
 
 == Changelog ==
 

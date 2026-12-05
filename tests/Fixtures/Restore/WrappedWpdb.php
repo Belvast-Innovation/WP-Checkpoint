@@ -51,6 +51,8 @@ final class WrappedWpdb extends \wpdb {
 				foreach ( get_object_vars( $from ) as $name => $value ) {
 					$to->$name = $value;
 				}
+				// The last statement's result stays the original's alone: two objects would each free it.
+				$to->result = null;
 			},
 			null,
 			\wpdb::class
