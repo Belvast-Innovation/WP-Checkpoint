@@ -34,6 +34,22 @@ final class PutBackEvidence {
 	const INTEGERS = array( 'site_state', 'finished_at', 'takeovers', 'cron_deferrals', 'cancel_requested', 'locked_until', 'committed_at' );
 
 	/**
+	 * The select list that gives every value a put-back writes over as its bytes (HEX(), no character set conversion
+	 * by the connection) and whether it is NULL, in the order of FILES then COLUMNS: what two connections that read
+	 * the same row give the same of, whatever their character sets (PutBack::read_back()).
+	 *
+	 * @return string
+	 */
+	public static function bytes_select(): string {
+		$select = array();
+		foreach ( array_merge( self::FILES, self::COLUMNS ) as $column ) {
+			$select[] = "HEX({$column})";
+			$select[] = "{$column} IS NULL";
+		}
+		return implode( ', ', $select );
+	}
+
+	/**
 	 * The manifest's name, and the directory's name: job-<id>-putback-<YmdHis>-<8 hex>.
 	 */
 	const MANIFEST = 'row.json';

@@ -152,7 +152,7 @@ final class SameDataSwapTest extends SwapTestCase {
 			$this->assertSame( Job::SITE_SWAPPED, $now->site_state, $when );
 			$this->assertSame( $restored, $this->site(), $when . ': the restored site stays as it is' );
 			$this->assertSame( $seams, count( $this->seams ), $when . ': the undo passed none of its seams' );
-			$this->assertSame( sprintf( 'Restore job %1$d stopped partway through and holds the site: no job can start until it has ended (a backup now would capture a half restored site). Resolve it with: wp wpcheckpoint job retry %1$d, then wp wpcheckpoint job run %1$d Or, to keep the restored site instead of undoing it: wp wpcheckpoint job cancel %1$d', $job->id ), $this->held_reason(), $when . ': what a new job is told' );
+			$this->assertSame( sprintf( 'Restore job %1$d stopped partway through and holds the site: no job can start until it has ended (a backup now would capture a half restored site). Resolve it with: wp wpcheckpoint job retry %1$d, then wp wpcheckpoint job run %1$d. Or, to keep the restored site instead of undoing it: wp wpcheckpoint job cancel %1$d', $job->id ), $this->held_reason(), $when . ': what a new job is told' );
 		}
 
 		$this->assertNotNull( $this->actions()->retry( $job->id ) );
@@ -227,6 +227,27 @@ final class SameDataSwapTest extends SwapTestCase {
 		$now = Plugin::instance()->jobs()->find( $job->id );
 		$this->assertSame( Job::UNDONE, $now->status, 'undone again: ' . $now->last_error );
 		$this->assertSame( $before, $this->site(), 'the site as the undo left it' );
+	}
+
+	public function test_a_redo_whose_time_ran_out_is_given_up_without_the_proof(): void {
+		list( $job, $before ) = $this->restored();
+		$told                 = $this->actions()->undo( $job->id, '' );
+		$this->assertTrue( $this->actions()->undo( $job->id, $told['code'] )['ok'] );
+		$undone = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $undone->status, $undone->last_error . ' ' . $undone->progress_message );
+		$told = $this->actions()->redo( $job->id, '' );
+		$this->assertTrue( $this->actions()->redo( $job->id, $told['code'] )['ok'] );
+		// The time a redo can be made in runs out before a run takes it up (the swap's clock).
+		$this->clock_offset = Undo::WINDOW_SECONDS + 3600;
+		$this->proof_waits  = array();
+		$this->unread_tick( $job );
+		$now = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( Job::UNDONE, $now->status, 'given up, undone as before: ' . $now->last_error );
+		$this->assertStringContainsString( 'and that time ran out', $now->progress_message . ' ' . $now->last_error );
+		$this->assertSame( array(), $this->proof_waits, 'the proof was not asked' );
+		$this->assertSame( $before, $this->site() );
+		// A failed redo does not hold the site: nothing is told to a new job.
+		$this->assertSame( '', $this->held_reason() );
 	}
 
 	public function test_an_undo_whose_time_ran_out_is_given_up_without_the_proof(): void {

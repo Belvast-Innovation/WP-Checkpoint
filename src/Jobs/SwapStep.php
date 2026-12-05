@@ -2802,6 +2802,11 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			// otherwise wait on).
 			throw $this->give_up_redo( $context, $cursor, __( 'It was cancelled.', 'wp-checkpoint' ) );
 		}
+		if ( ! Redo::within_window( self::redo_at( $cursor ), $this->now() ) ) {
+			// Before the proof: giving the redo up needs nothing of the restore's own connection (redo_check() says why
+			// without asking it anything).
+			throw $this->give_up_redo( $context, $cursor, $this->redo_check( $context, $db, $cursor ) );
+		}
 		// Before the redo changes anything, as where a swap starts. Not read fails the job where it is (the site stays as
 		// the undo left it), for a retry that comes back here; it does not give the redo up. A redo that waits (for
 		// someone else's maintenance file) proves it again in every tick until it starts.

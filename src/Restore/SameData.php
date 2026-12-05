@@ -40,7 +40,8 @@ defined( 'ABSPATH' ) || exit;
  * What it does not find: a drop-in that sends some tables elsewhere and the jobs table not; and settings in
  * wp-config.php that name a writable replica of the database the drop-in writes to (the token arrives there by
  * replication). The way back (the restore's connection writes, $wpdb confirms with a write) would find the second and
- * is not made.
+ * is not made. A put-back's own proof (PutBack::read_back()) finds less still: it compares the job's row as it is,
+ * which a stale copy of the database holds the same.
  *
  * Pure PHP.
  */

@@ -148,11 +148,12 @@ final class PutBack {
 		}
 		try {
 			$committed = Job::SITE_SWAPPED === $job->site_state;
-			if ( $committed && ! $this->read_back( $db, $id, $raw ) ) {
+			$read      = $committed ? $this->read_back( $db, $id ) : 'same';
+			if ( 'same' !== $read ) {
 				// A committed swap is put back from a state the site can stay in: not over a connection that does not
 				// read the job's row as WordPress does (Restore\SameData). A swap half made is put back all the same. The
 				// first thing asked over the connection.
-				$out['why'] = self::NOT_READ_BACK;
+				$out['why'] = 'differs' === $read ? self::NOT_READ_BACK : self::READ_BACK_UNKNOWN;
 				return $out;
 			}
 			$plan = $this->plan( $job, $db );
@@ -183,51 +184,47 @@ final class PutBack {
 	const NOT_READ_BACK = 'The restore\'s own database connection (made with the settings of wp-config.php) does not read this job\'s row as WordPress reads it. The most likely causes: a database drop-in (wp-content/db.php) sends WordPress to another database than the one wp-config.php names, or the database\'s replication is behind. Nothing was changed. Run the command again: if replication was behind, it goes on. If it says this every time, the drop-in is the likely cause, and the site cannot be put back from here while WordPress is sent to another database.';
 
 	/**
-	 * Whether the restore's own connection reads the job's row as WordPress just read it ($raw, through $wpdb): every
-	 * value a put-back writes over (PutBackEvidence), the JSON columns byte for byte. The proof a put-back of a
-	 * committed swap makes before it claims the job, with nothing written: it has no run's lock token to read back
-	 * (Restore\SameData::prove()), and what it compares was written through $wpdb, the row's random maintenance mark
-	 * among it (the cursor's). A row that changed between the two reads, or cannot be read, is not read back either: the
-	 * command says so and is run again.
-	 *
-	 * @param Queries              $db  The restore's own connection.
-	 * @param int                  $id  Job id.
-	 * @param array<string, mixed> $raw The row as read through $wpdb (JobRepository::put_back_raw()).
-	 * @return bool
+	 * What the command says when whether the two read the same could not be told (a read failed).
 	 */
-	private function read_back( Queries $db, int $id, array $raw ): bool {
-		$select = array();
-		foreach ( PutBackEvidence::FILES as $column ) {
-			$select[] = "HEX({$column})";
-			$select[] = "{$column} IS NULL";
-		}
-		foreach ( PutBackEvidence::COLUMNS as $column ) {
-			$select[] = $column;
+	const READ_BACK_UNKNOWN = 'Whether the restore\'s own database connection (made with the settings of wp-config.php) reads this job\'s row as WordPress reads it could not be checked: the row could not be read. Nothing was changed. Run the command again.';
+
+	/**
+	 * Whether the restore's own connection reads the job's row as WordPress reads it now: every value a put-back
+	 * writes over (PutBackEvidence), as its bytes on both sides (HEX(): the two connections may use different
+	 * character sets). The proof a put-back of a committed swap makes before it claims the job, with nothing written:
+	 * it has no run's lock token to read back (Restore\SameData::prove()), and what it compares was written through
+	 * $wpdb, the row's random maintenance mark among it (the cursor's). It proves less than the token does: the same
+	 * row as it is, not a value just written (a stale copy of the database that holds the very same row reads the
+	 * same). A row that changed between the two reads does not read the same either: the command says so and is run
+	 * again.
+	 *
+	 * @param Queries $db The restore's own connection.
+	 * @param int     $id Job id.
+	 * @return string 'same', 'differs', or 'unknown' when one of the two reads failed.
+	 */
+	private function read_back( Queries $db, int $id ): string {
+		$ours = $this->repository->put_back_bytes( $id );
+		if ( null === $ours ) {
+			return 'unknown';
 		}
 		try {
-			$rows = $db->rows( 'SELECT ' . implode( ', ', $select ) . ' FROM ' . \WPCheckpoint\Database\SqlWriter::identifier( $this->repository->jobs_table() ) . ' WHERE id = ?', array( (string) $id ) );
+			$rows = $db->rows( 'SELECT ' . PutBackEvidence::bytes_select() . ' FROM ' . \WPCheckpoint\Database\SqlWriter::identifier( $this->repository->jobs_table() ) . ' WHERE id = ?', array( (string) $id ) );
+		} catch ( \WPCheckpoint\Restore\StatementFailed $e ) {
+			// Refused: no such table there (or none this connection may read) is not the row WordPress reads.
+			return \WPCheckpoint\Restore\SameData::NO_SUCH_TABLE === (int) $e->getCode() ? 'differs' : 'unknown';
 		} catch ( \RuntimeException $e ) {
-			return false;
+			return 'unknown';
 		}
 		if ( 1 !== count( $rows ) ) {
-			return false;
+			return 'differs';
 		}
-		$i = 0;
-		foreach ( PutBackEvidence::FILES as $column ) {
-			$seen = '1' === (string) $rows[0][ $i + 1 ] ? null : (string) hex2bin( (string) $rows[0][ $i ] );
-			$i   += 2;
-			if ( ! array_key_exists( $column, $raw ) || $seen !== $raw[ $column ] ) {
-				return false;
-			}
-		}
-		foreach ( PutBackEvidence::COLUMNS as $column ) {
-			$seen = $rows[0][ $i ];
-			++$i;
-			if ( ! array_key_exists( $column, $raw ) || ( null === $seen ) !== ( null === $raw[ $column ] ) || (string) $seen !== (string) $raw[ $column ] ) {
-				return false;
-			}
-		}
-		return true;
+		$theirs = array_map(
+			static function ( $value ) {
+				return null === $value ? null : (string) $value;
+			},
+			array_values( $rows[0] )
+		);
+		return $theirs === $ours ? 'same' : 'differs';
 	}
 
 	/**

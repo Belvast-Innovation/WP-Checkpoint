@@ -35,7 +35,7 @@ final class SiteEntriesTest extends TestCase {
 		'run>roll_back#1'           => 'a swap half made (enter, dirs, carry): a failure here would leave the site half swapped and held',
 		'run>roll_back#2'           => 'a swap half made (rename, not committed): the same',
 		'run>roll_back#3'           => 'a rollback under way (rollback): the same',
-		'run>roll_back#4'           => 'a direction recorded (reverse): the site may be half put back; the entries that record it prove it',
+		'run>roll_back#4'           => 'a direction recorded (reverse): the site may be half put back',
 		'put_back_here>roll_back#1' => 'a run without WordPress: its one connection reads the job row and renames the tables',
 		'put_back_here>reverse#1'   => 'a run without WordPress: the same',
 		'put_back_here>roll_back#2' => 'a run without WordPress: the same',
@@ -45,7 +45,7 @@ final class SiteEntriesTest extends TestCase {
 		'start_undo>roll_back#1'    => self::PROVES,
 		'redo>swap#1'               => self::PROVES,
 		'reverse>roll_back#1'       => 'reverse() is entered by after() and put_back_here(), whose calls of it are in this table',
-		'after>reverse#1'           => 'the restored site failed its check with the maintenance file still held, in the swap\'s own run: nothing of it was served, and leaving it held on a failure here would be worse',
+		'after>reverse#1'           => 'the restored site failed its check with the maintenance file still held (in the swap\'s own run, or one that took it up there): nothing of it was served, and leaving it held on a failure here would be worse',
 		'after>reverse#2'           => 'the same, where the check could not tell and the policy says undo',
 		'after>reverse#3'           => self::PROVES,
 	);
@@ -238,7 +238,8 @@ final class SiteEntriesTest extends TestCase {
 		// The assessment: a committed swap's row is read back before it says yes.
 		$gate = self::source( 'Jobs/PutBack.php' );
 		$this->assertSame( 1, preg_match( '/function assess\(.*?\n\t}\n/s', $gate, $found ) );
-		$read = strpos( $found[0], 'if ( $committed && ! $this->read_back( $db, $id, $raw ) ) {' );
+		$read = strpos( $found[0], '$committed ? $this->read_back( $db, $id ) : \'same\';' );
+		$this->assertNotFalse( strpos( $found[0], "if ( 'same' !== \$read ) {" ), 'and nothing but the same goes on' );
 		$this->assertNotFalse( $read, 'a committed swap is read back' );
 		$this->assertSame( 1, preg_match( '/\$out\[\'ok\'\]\s*=\s*true;/', $found[0], $yes, PREG_OFFSET_CAPTURE ) );
 		$this->assertLessThan( $yes[0][1], $read, 'before the assessment says yes' );

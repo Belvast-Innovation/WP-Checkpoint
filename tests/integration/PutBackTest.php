@@ -1269,7 +1269,8 @@ final class PutBackTest extends SwapTestCase {
 			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET progress_message = %s WHERE id = %d", 'written where the other connection does not read', $job->id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the jobs table.
 			$seen = $row();
 			$this->assertSame( 'written where the other connection does not read', $seen['progress_message'], 'the control: WordPress reads its write' );
-			// The same each time, without the code and with it (the check made again under the start lock), nothing changed.
+			// The same each time, without the code and with it, nothing changed (the command assesses before it compares
+			// the code, and once more under the start lock before its claim: SiteEntriesTest holds the second to its place).
 			foreach ( array( '', $code, '' ) as $round => $confirm ) {
 				$said = Plugin::instance()->job_actions()->put_back( $job->id, $confirm );
 				$this->assertFalse( $said['ok'], "round {$round}" );
@@ -1295,6 +1296,61 @@ final class PutBackTest extends SwapTestCase {
 		$this->assertSame( Job::UNDONE, $done->status, $done->last_error . ' ' . $done->progress_message );
 		$this->assertGreaterThan( $seams, count( $this->seams ), 'the control: a put-back that goes on passes seams' );
 		$this->assertSame( $before, $this->site(), 'the site as it was before the restore' );
+	}
+
+	public function test_a_row_that_cannot_be_read_back_is_told_apart_from_one_that_reads_differently(): void {
+		list( $job ) = $this->committed();
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		$row = function () use ( $job ): array {
+			global $wpdb;
+			$wpdb->query( 'COMMIT' );
+			return (array) $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . \WPCheckpoint\Support\Schema::jobs_table() . ' WHERE id = %d', $job->id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the jobs table.
+		};
+		$seen = $row();
+		$with = function ( \Throwable $e ) use ( $job ): array {
+			$queries = new class( $e ) implements \WPCheckpoint\Restore\Queries {
+				private $e;
+				public function __construct( \Throwable $e ) {
+					$this->e = $e;
+				}
+				public function run( string $sql ): int {
+					throw new \LogicException( 'nothing is run before the row is read back: ' . $sql );
+				}
+				public function rows( string $sql, array $params = array() ): array {
+					throw $this->e;
+				}
+				public function write( string $sql, array $params ): int {
+					throw new \LogicException( 'nothing is written: ' . $sql );
+				}
+			};
+			Plugin::instance()->job_actions()->put_back_gate(
+				new PutBack(
+					Plugin::instance()->jobs(),
+					array(
+						'abspath'       => $this->abspath,
+						'restore_types' => array( $this->type ),
+						'connect'       => static function () use ( $queries ) {
+							return $queries;
+						},
+					)
+				)
+			);
+			return Plugin::instance()->job_actions()->put_back( $job->id, '' );
+		};
+		// The read failed (the connection lost): not known, said as that.
+		$said = $with( new \WPCheckpoint\Jobs\TransientFailure( 'The database is busy or the connection was lost (2006)', 2006 ) );
+		$this->assertFalse( $said['ok'] );
+		$this->assertSame( PutBack::READ_BACK_UNKNOWN, $said['message'] );
+		// Refused for another reason than the table not being there: not known either.
+		$said = $with( new \WPCheckpoint\Restore\StatementFailed( 'denied', 1142 ) );
+		$this->assertSame( PutBack::READ_BACK_UNKNOWN, $said['message'] );
+		// No jobs table in the database the connection reads: not the row WordPress reads.
+		$said = $with( new \WPCheckpoint\Restore\StatementFailed( 'no such table', 1146 ) );
+		$this->assertSame( PutBack::NOT_READ_BACK, $said['message'] );
+		$this->assertSame( $seen, $row(), 'nothing changed' );
+		// The control: with a connection of its own the command reads the row back and goes on.
+		$told = $this->actions()->put_back( $job->id, '' );
+		$this->assertTrue( $told['ok'], $told['message'] );
 	}
 
 	public function test_a_swap_half_made_is_put_back_whatever_the_restores_connection_reads_of_the_row(): void {
