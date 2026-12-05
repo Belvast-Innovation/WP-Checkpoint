@@ -769,7 +769,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		$this->cli_only( 'start' );
 		// Once more where the swap starts, before the site is entered (the platform check proved it before anything was
 		// made): the swap renames over this connection, and the row that says so is written through $wpdb. Proved here
-		// only: not again by the ticks of this swap after its first, nor by an undo or a redo later.
+		// (and where an undo and a redo start), not again by the later ticks of the same swap.
 		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 		$work = $context->work_path();
 		try {
@@ -2404,6 +2404,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	private function start_undo( JobContext $context, Queries $db, array $cursor ): StepResult {
 		$this->cli_only( 'start_undo' );
 		$job = $context->job();
+		// Before the undo changes anything, as where a swap starts: it renames over this connection, days later maybe.
+		// Not read fails the job where it is (the restored site stays), for a retry that comes back here.
+		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 		if ( ! self::within_window( $job->committed_at, $this->now() ) ) {
 			return $this->give_up_undo( $context, $cursor, 'The time a restore can be undone in ran out before the undo changed the site: the restored site stays', __( 'The time this restore could be undone in ran out before the undo changed the site: the restored site stays.', 'wp-checkpoint' ) );
 		}
@@ -2792,6 +2795,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			// otherwise wait on).
 			throw $this->give_up_redo( $context, $cursor, __( 'It was cancelled.', 'wp-checkpoint' ) );
 		}
+		// Before the redo changes anything, as where a swap starts. Not read fails the job where it is (the site stays as
+		// the undo left it), for a retry that comes back here; it does not give the redo up.
+		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 		$why = $this->redo_check( $context, $db, $cursor );
 		if ( '' !== $why ) {
 			throw $this->give_up_redo( $context, $cursor, $why );

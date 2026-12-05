@@ -120,18 +120,16 @@ final class RestorePlatformTest extends RestoreTestCase {
 		return Plugin::instance()->jobs()->create( $type, self::$admin_id, array(), array( 'base' => $base ) );
 	}
 
-	public function test_a_connection_that_does_not_read_what_wordpress_wrote_is_refused_before_anything_is_made(): void {
+	/**
+	 * Ticks whose writes through $wpdb stay in the test's open transaction until they are over: the restore's own
+	 * connection, made with wp-config.php's settings, does not read them (as when a database drop-in sends WordPress
+	 * elsewhere, or a replica is behind). Until the job is no longer queued or running.
+	 *
+	 * @return array{0: Job, 1: int} The job, and the ticks made.
+	 */
+	private function unread_ticks( Job $job ): array {
 		global $wpdb;
-		$base  = $this->backup( self::site_tables(), null, null, array( 'files' => array( 'wp-content/uploads/a.txt' => 'a' ) ) );
-		$waits = array();
-		$job   = $this->restore_pausing(
-			$base,
-			static function ( int $milliseconds ) use ( &$waits ): void {
-				$waits[] = $milliseconds;
-			}
-		);
-		// What the ticks write through $wpdb stays in the test's open transaction: the restore's own connection, made
-		// with wp-config.php's settings, does not read it (as when a database drop-in sends WordPress elsewhere).
+		$wpdb->query( 'COMMIT' );
 		$runner = Plugin::instance()->runner();
 		for ( $i = 0; $i < 30; $i++ ) {
 			$now = Plugin::instance()->jobs()->find( $job->id );
@@ -141,37 +139,49 @@ final class RestorePlatformTest extends RestoreTestCase {
 			$runner->tick( $job->id, microtime( true ) );
 		}
 		$wpdb->query( 'COMMIT' );
-		$now = Plugin::instance()->jobs()->find( $job->id );
-		$this->assertSame(
-			array(
-				'work'   => false,
-				'tables' => array(),
-				'site'   => 0,
-			),
-			self::made( $now ),
-			'nothing of the restore was made (the job is ' . $now->status . ' at ' . $now->step . ' after ' . $i . ' ticks: ' . $now->last_error . ')'
-		);
-		$this->assertSame( array(), (array) $wpdb->get_col( $wpdb->prepare( 'SELECT job_id FROM `' . $wpdb->base_prefix . \WPCheckpoint\Restore\SwapPlan::TABLE . '` WHERE job_id = %d', $job->id ) ), 'no row of a plan' );
-		$this->assertSame( Job::FAILED, $now->status );
-		$this->assertSame( 'Step "' . RestorePlatformStep::ID . '": NotSameData: ' . \WPCheckpoint\Restore\SameData::REFUSAL, (string) $now->last_error );
-		$this->assertSame( Job::FAILURE_FINAL, $now->failure_kind, 'retrying cannot change it' );
-		$this->assertSame( \WPCheckpoint\Restore\SameData::WAITS_MS, $waits, 'after every read, in one tick' );
-		$this->assertSame( 1, $i, 'one tick' );
+		return array( Plugin::instance()->jobs()->find( $job->id ), $i );
+	}
 
-		// The control: the same restore, its ticks' writes read by the other connection, goes past the check without a
-		// wait, and the same observation sees what it made.
+	public function test_a_connection_that_does_not_read_what_wordpress_wrote_fails_before_anything_is_made_each_time_and_a_retry_that_reads_it_goes_on(): void {
+		global $wpdb;
+		$base  = $this->backup( self::site_tables(), null, null, array( 'files' => array( 'wp-content/uploads/a.txt' => 'a' ) ) );
 		$waits = array();
-		$job   = $this->run_restore(
-			$this->restore_pausing(
-				$base,
-				static function ( int $milliseconds ) use ( &$waits ): void {
-					$waits[] = $milliseconds;
-				}
-			)
+		$job   = $this->restore_pausing(
+			$base,
+			static function ( int $milliseconds ) use ( &$waits ): void {
+				$waits[] = $milliseconds;
+			}
 		);
-		$this->assertSame( Job::COMPLETED, $job->status, (string) $job->last_error );
+		$nothing = array(
+			'work'   => false,
+			'tables' => array(),
+			'site'   => 0,
+		);
+		$failure = 'Step "' . RestorePlatformStep::ID . '": NotSameData: ' . \WPCheckpoint\Restore\SameData::REFUSAL;
+		// Not read, twice: the same failure each time, one a person can retry, and nothing made.
+		foreach ( array( 'the first time', 'retried, not read again' ) as $round => $when ) {
+			if ( $round > 0 ) {
+				$this->assertNotNull( Plugin::instance()->job_actions()->retry( $job->id ), $when );
+			}
+			$waits            = array();
+			list( $now, $i ) = $this->unread_ticks( $job );
+			$this->assertSame( $nothing, self::made( $now ), $when . ': nothing of the restore was made (the job is ' . $now->status . ' at ' . $now->step . ' after ' . $i . ' ticks: ' . $now->last_error . ')' );
+			$this->assertSame( array(), (array) $wpdb->get_col( $wpdb->prepare( 'SELECT job_id FROM `' . $wpdb->base_prefix . \WPCheckpoint\Restore\SwapPlan::TABLE . '` WHERE job_id = %d', $job->id ) ), $when . ': no row of a plan' );
+			$this->assertSame( Job::FAILED, $now->status, $when );
+			$this->assertSame( $failure, (string) $now->last_error, $when );
+			$this->assertSame( '', (string) $now->failure_kind, $when . ': not read in a given time is no proof, it is not final' );
+			$this->assertTrue( $now->can_retry(), $when );
+			$this->assertSame( \WPCheckpoint\Restore\SameData::WAITS_MS, $waits, $when . ': after every read, in one tick' );
+			$this->assertSame( 1, $i, $when . ': one tick' );
+		}
+
+		// Retried and read: the restore goes on from the check, without a wait, and the same observation sees what it made.
+		$this->assertNotNull( Plugin::instance()->job_actions()->retry( $job->id ) );
+		$waits = array();
+		$done  = $this->run_restore( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
 		$this->assertSame( array(), $waits, 'read at once' );
-		$made = self::made( $job );
+		$made = self::made( $done );
 		$this->assertTrue( $made['work'], 'its work directory' );
 		$this->assertNotSame( array(), $made['tables'], 'its temporary tables' );
 	}

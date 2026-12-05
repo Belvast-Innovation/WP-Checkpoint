@@ -3,6 +3,9 @@
 namespace WPCheckpoint\Tests\Integration;
 
 use WPCheckpoint\Jobs\Job;
+use WPCheckpoint\Jobs\PutBack;
+use WPCheckpoint\Jobs\Redo;
+use WPCheckpoint\Jobs\Undo;
 use WPCheckpoint\Jobs\Runner;
 use WPCheckpoint\Jobs\SwapStep;
 use WPCheckpoint\Jobs\TickResult;
@@ -18,8 +21,9 @@ use WPCheckpoint\Tests\Fixtures\Restore\WrappedWpdb;
 /**
  * The two connections of a restore (the job row through $wpdb, the tables over the restore's own, made with
  * wp-config.php's settings) and the proof that they reach the same data (Restore\SameData), at the swap: under a
- * $wpdb a database drop-in wrapped, the restore and a visitor's put-back go as ever; a swap whose connection does not
- * read what WordPress wrote is refused before the site is entered; one that reads it late goes on; and what a run
+ * $wpdb a database drop-in wrapped, the restore and a visitor's put-back go as ever; a swap, an undo and a redo whose
+ * connection does not read what WordPress wrote fail before they change the site, each time the same, and go on once
+ * a retry reads it; a swap that reads it late goes on; and what a run
  * without WordPress says when the database it connects to has no job of the maintenance file's mark.
  *
  * "Does not read what WordPress wrote" is made without a second database: the tick's writes through $wpdb stay in
@@ -32,7 +36,28 @@ final class SameDataSwapTest extends SwapTestCase {
 
 	public function tear_down(): void {
 		WrappedWpdb::take_away();
+		$actions = Plugin::instance()->job_actions();
+		$actions->put_back_gate( new PutBack( Plugin::instance()->jobs() ) );
+		$actions->undo_gate( new Undo( Plugin::instance()->jobs() ) );
+		$actions->redo_gate( new Redo( Plugin::instance()->jobs() ) );
 		parent::tear_down();
+	}
+
+	/**
+	 * The job actions, with the undo's, the redo's and the put-back's checks for the test's site.
+	 *
+	 * @return \WPCheckpoint\Jobs\JobActions
+	 */
+	private function actions() {
+		$actions = Plugin::instance()->job_actions();
+		$parts   = array(
+			'abspath'       => $this->abspath,
+			'restore_types' => array( $this->type ),
+		);
+		$actions->undo_gate( new Undo( Plugin::instance()->jobs(), $parts ) );
+		$actions->redo_gate( $this->redo_checks() );
+		$actions->put_back_gate( new PutBack( Plugin::instance()->jobs(), $parts ) );
+		return $actions;
 	}
 
 	/**
@@ -89,7 +114,19 @@ final class SameDataSwapTest extends SwapTestCase {
 		$this->assertSame( $wrapped, $GLOBALS['wpdb'], 'still wrapped at the end' );
 	}
 
-	public function test_a_swap_whose_connection_does_not_read_what_wordpress_wrote_is_refused_before_the_site_is_entered(): void {
+	/**
+	 * The job failed as a proof that did not read the token fails it: what was seen, for a retry, after every read.
+	 */
+	private function assertNotRead( Job $now, string $when ): void {
+		$this->assertSame( Job::FAILED, $now->status, $when );
+		$this->assertSame( 'Step "' . SwapStep::ID . '": NotSameData: ' . SameData::REFUSAL, (string) $now->last_error, $when );
+		$this->assertSame( '', (string) $now->failure_kind, $when . ': not read in a given time is no proof, it is not final' );
+		$this->assertTrue( $now->can_retry(), $when );
+		$this->assertSame( SameData::WAITS_MS, $this->waits, $when . ': after every read, in one tick' );
+		$this->assertSame( array(), $this->maintenance_files(), $when );
+	}
+
+	public function test_a_swap_whose_connection_does_not_read_what_wordpress_wrote_fails_before_the_site_is_entered_each_time_and_a_retry_that_reads_it_goes_on(): void {
 		$this->swap_parts['pause_ms'] = function ( int $milliseconds ): void {
 			$this->waits[] = $milliseconds;
 		};
@@ -98,27 +135,102 @@ final class SameDataSwapTest extends SwapTestCase {
 		$before = $this->site();
 		$seams  = count( $this->seams );
 
-		$result = $this->unread_tick( $job );
-		$now    = Plugin::instance()->jobs()->find( $job->id );
-		$this->assertSame( Job::FAILED, $now->status, $result->status . ': ' . $result->message );
-		$this->assertSame( 'Step "' . SwapStep::ID . '": NotSameData: ' . SameData::REFUSAL, (string) $now->last_error );
-		$this->assertSame( Job::FAILURE_FINAL, $now->failure_kind, 'retrying cannot change it' );
-		$this->assertSame( SameData::WAITS_MS, $this->waits, 'after every read' );
-		$this->assertSame( Job::SITE_UNTOUCHED, $now->site_state );
-		$this->assertSame( '', (string) $now->site_mark, 'no mark was made for a maintenance file' );
-		$this->assertSame( $before, $this->site(), 'the site is as it was' );
-		$this->assertSame( array(), $this->maintenance_files() );
-		$this->assertSame( $seams, count( $this->seams ), 'the swap passed none of its seams' );
+		foreach ( array( 'the first time', 'retried, not read again' ) as $round => $when ) {
+			if ( $round > 0 ) {
+				$this->assertNotNull( $this->actions()->retry( $job->id ), $when );
+			}
+			$this->waits = array();
+			$this->unread_tick( $job );
+			$now = Plugin::instance()->jobs()->find( $job->id );
+			$this->assertNotRead( $now, $when );
+			$this->assertSame( SwapStep::ID, $now->step, $when . ': where a retry comes back to' );
+			$this->assertSame( Job::SITE_UNTOUCHED, $now->site_state, $when );
+			$this->assertSame( '', (string) $now->site_mark, $when . ': no mark was made for a maintenance file' );
+			$this->assertSame( $before, $this->site(), $when . ': the site is as it was' );
+			$this->assertSame( $seams, count( $this->seams ), $when . ': the swap passed none of its seams' );
+		}
 
-		// The control: the same swap, its tick's writes read by the other connection, enters the site and ends.
-		$this->tear_down_swap();
-		$this->set_up_swap();
+		// Retried and read: the swap enters the site and ends, without a wait.
+		$this->assertNotNull( $this->actions()->retry( $job->id ) );
 		$this->waits = array();
-		$job         = $this->at_swap();
-		$before      = $this->site();
-		$done        = $this->cli_run( $job );
+		$done        = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
 		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
 		$this->assertContains( 'entered', $this->seams );
+		$this->assertSame( array(), $this->waits, 'read at once' );
+		$this->assertRestored( $before );
+	}
+
+	public function test_an_undo_whose_connection_does_not_read_it_fails_before_it_changes_the_site_and_a_retry_that_reads_it_undoes(): void {
+		$this->swap_parts['pause_ms'] = function ( int $milliseconds ): void {
+			$this->waits[] = $milliseconds;
+		};
+		$this->register_type();
+		$before = $this->site();
+		$job    = $this->cli_run( $this->at_swap() );
+		$this->assertSame( Job::COMPLETED, $job->status, (string) $job->last_error );
+		$this->assertSame( array(), $this->waits, 'the control: the swap read it at once' );
+		$restored = $this->site();
+		$this->assertNotSame( $before, $restored, 'the control: restored' );
+		$told = $this->actions()->undo( $job->id, '' );
+		$this->assertTrue( $told['ok'], $told['message'] );
+		$this->assertTrue( $this->actions()->undo( $job->id, $told['code'] )['ok'] );
+
+		foreach ( array( 'the first time', 'retried, not read again' ) as $round => $when ) {
+			if ( $round > 0 ) {
+				$this->assertNotNull( $this->actions()->retry( $job->id ), $when );
+			}
+			$this->waits = array();
+			$this->unread_tick( $job );
+			$now = Plugin::instance()->jobs()->find( $job->id );
+			$this->assertNotRead( $now, $when );
+			$this->assertSame( 'undo', $now->cursor['phase'] ?? '', $when . ': where a retry comes back to' );
+			$this->assertSame( Job::SITE_SWAPPED, $now->site_state, $when );
+			$this->assertSame( $restored, $this->site(), $when . ': the restored site stays as it is' );
+		}
+
+		$this->assertNotNull( $this->actions()->retry( $job->id ) );
+		$this->waits = array();
+		$done        = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $done->status, $done->last_error . ' ' . $done->progress_message );
+		$this->assertSame( array(), $this->waits, 'read at once' );
+		$this->assertSame( $before, $this->site(), 'undone: the site as it was before the restore' );
+	}
+
+	public function test_a_redo_whose_connection_does_not_read_it_fails_before_it_changes_the_site_and_a_retry_that_reads_it_swaps_back_in(): void {
+		$this->swap_parts['pause_ms'] = function ( int $milliseconds ): void {
+			$this->waits[] = $milliseconds;
+		};
+		$this->register_type();
+		$before = $this->site();
+		$job    = $this->cli_run( $this->at_swap() );
+		$this->assertSame( Job::COMPLETED, $job->status, (string) $job->last_error );
+		$told = $this->actions()->undo( $job->id, '' );
+		$this->assertTrue( $told['ok'], $told['message'] );
+		$this->assertTrue( $this->actions()->undo( $job->id, $told['code'] )['ok'] );
+		$undone = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $undone->status, $undone->last_error . ' ' . $undone->progress_message );
+		$this->assertSame( $before, $this->site(), 'the control: undone' );
+		$told = $this->actions()->redo( $job->id, '' );
+		$this->assertTrue( $told['ok'], $told['message'] );
+		$this->assertTrue( $this->actions()->redo( $job->id, $told['code'] )['ok'] );
+
+		foreach ( array( 'the first time', 'retried, not read again' ) as $round => $when ) {
+			if ( $round > 0 ) {
+				$this->assertNotNull( $this->actions()->retry( $job->id ), $when );
+			}
+			$this->waits = array();
+			$this->unread_tick( $job );
+			$now = Plugin::instance()->jobs()->find( $job->id );
+			$this->assertNotRead( $now, $when );
+			$this->assertSame( 'redo', $now->cursor['phase'] ?? '', $when . ': where a retry comes back to, not given up' );
+			$this->assertSame( Job::SITE_UNTOUCHED, $now->site_state, $when );
+			$this->assertSame( $before, $this->site(), $when . ': the site stays as the undo left it' );
+		}
+
+		$this->assertNotNull( $this->actions()->retry( $job->id ) );
+		$this->waits = array();
+		$done        = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::COMPLETED, $done->status, $done->last_error . ' ' . $done->progress_message );
 		$this->assertSame( array(), $this->waits, 'read at once' );
 		$this->assertRestored( $before );
 	}

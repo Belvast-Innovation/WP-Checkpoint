@@ -124,7 +124,7 @@ final class SameDataTest extends TestCase {
 		$this->assertSame( 0, $done['confirmed'] );
 	}
 
-	public function test_a_token_never_read_while_the_run_holds_the_job_is_a_final_refusal_after_every_read(): void {
+	public function test_a_token_never_read_while_the_run_holds_the_job_fails_after_every_read(): void {
 		$done = self::prove( array( false ) );
 		$this->assertInstanceOf( NotSameData::class, $done['thrown'] );
 		$this->assertSame( SameData::REFUSAL, $done['thrown']->getMessage() );
@@ -187,9 +187,25 @@ final class SameDataTest extends TestCase {
 		$this->assertLessThan( SameData::WAITS_MS[1] / 1000 + SameData::WAITS_MS[0] / 1000 + 5, $took, 'and not the later waits (a loaded machine may add seconds, not the hours a wrong unit would)' );
 	}
 
-	public function test_the_refusal_says_the_cause_and_names_nothing_of_the_site(): void {
-		$this->assertStringContainsString( 'WordPress does not write to the database that wp-config.php names here', SameData::REFUSAL );
-		$this->assertStringContainsString( 'wp-content/db.php', SameData::REFUSAL );
-		$this->assertStringContainsString( 'nothing of the site was changed', SameData::REFUSAL );
+	public function test_the_failure_says_what_was_seen_the_likely_causes_and_what_to_do_and_no_more(): void {
+		// What was seen, with the seconds the waits come to.
+		$seconds = (int) ceil( array_sum( SameData::WAITS_MS ) / 1000 );
+		$this->assertStringContainsString( "did not read within {$seconds} seconds what WordPress had just written for this job", SameData::REFUSAL );
+		// The likely causes, both, as likely.
+		$this->assertStringContainsString( 'The most likely causes: a database drop-in (wp-content/db.php) sends WordPress to another database than the one wp-config.php names, or the database\'s replication was behind.', SameData::REFUSAL );
+		// What to do.
+		$this->assertStringContainsString( 'Retry:', SameData::REFUSAL );
+		$this->assertStringContainsString( 'Nothing was changed by this step.', SameData::REFUSAL );
+		// Not that the database is another one: that was not seen.
+		$this->assertStringNotContainsString( 'does not write to the database', SameData::REFUSAL );
+		$this->assertStringNotContainsString( 'is not the database', SameData::REFUSAL );
+		$this->assertStringContainsString( 'likely', SameData::REFUSAL, 'the control: the text is read' );
+	}
+
+	public function test_the_failure_is_not_one_the_runner_takes_for_final(): void {
+		$kind = new \ReflectionMethod( \WPCheckpoint\Jobs\Runner::class, 'failure_of' );
+		$kind->setAccessible( true );
+		$this->assertSame( '', $kind->invoke( null, new NotSameData( SameData::REFUSAL ) ), 'not read in a given time is no proof: it can be retried' );
+		$this->assertSame( \WPCheckpoint\Jobs\Job::FAILURE_FINAL, $kind->invoke( null, new \WPCheckpoint\Restore\PlatformUnsupported( 'x' ) ), 'the control: a final failure is told by the same reading' );
 	}
 }

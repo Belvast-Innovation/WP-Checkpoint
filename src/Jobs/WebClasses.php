@@ -102,7 +102,6 @@ final class WebClasses {
 		'WPCheckpoint\\Restore\\LinkedTargets',
 		'WPCheckpoint\\Restore\\Loader',
 		'WPCheckpoint\\Restore\\Maintenance',
-		'WPCheckpoint\\Restore\\NotSameData',
 		'WPCheckpoint\\Restore\\PlatformUnsupported',
 		'WPCheckpoint\\Restore\\PluginList',
 		'WPCheckpoint\\Restore\\Queries',

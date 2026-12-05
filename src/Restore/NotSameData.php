@@ -10,8 +10,9 @@ namespace WPCheckpoint\Restore;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * The job row WordPress wrote is not in the database the restore's own connection (wp-config.php's settings) reads
- * (SameData::prove()). A final failure: retrying cannot change where the site's database drop-in sends queries.
+ * The job row WordPress wrote was not read over the restore's own connection (wp-config.php's settings) in the time
+ * SameData::prove() gives it. Not a final failure (Runner::failure_of() does not know it): not read in a given time
+ * is no proof that it never will be, and a retry proves it again where it stopped.
  */
 final class NotSameData extends \RuntimeException {
 }

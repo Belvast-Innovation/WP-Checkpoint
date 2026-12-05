@@ -21,9 +21,13 @@ defined( 'ABSPATH' ) || exit;
  * data: the run's lock token, random and written through $wpdb when the run took the job, is read over the restore's
  * connection. Read: the same data, as far as this tells (below). Not read, READS times with WAITS_MS between them
  * (a cluster may give a read just after a write a moment late): the lease is confirmed through $wpdb, and when the
- * run still holds the job there, the row WordPress wrote is not in the database the restore's connection reads: a
- * final failure (NotSameData), nothing made. A read that fails for another reason than the table not being there
- * proves nothing either way: a TransientFailure, tried again.
+ * run still holds the job there, the job fails (NotSameData) with what was seen and what most likely causes it, and
+ * nothing is made or changed. Not read in that time is no proof that the data is another: the failure is one the
+ * person can retry (never a final one), and a retry comes back to the same place and proves it again. A read that
+ * fails for another reason than the table not being there proves nothing either way: a TransientFailure, tried again.
+ *
+ * Proved before anything is made (RestorePlatformStep), where a swap starts, and where an undo and a redo start
+ * (SwapStep); not again by the later ticks of the same swap.
  *
  * What it does not find: a drop-in that sends some tables elsewhere and the jobs table not; and settings in
  * wp-config.php that name a writable replica of the database the drop-in writes to (the token arrives there by
@@ -51,9 +55,10 @@ final class SameData {
 	const NO_SUCH_TABLE = 1146;
 
 	/**
-	 * What the job says when the two connections do not reach the same data.
+	 * What the job says when the token was not read: what was seen (the seconds are those of WAITS_MS, rounded up),
+	 * the likely causes, what to do. It does not say that the database is another one: that was not seen.
 	 */
-	const REFUSAL = 'WordPress does not write to the database that wp-config.php names here: the row WordPress wrote for this job cannot be read over a connection made with the settings of wp-config.php. A database drop-in (wp-content/db.php) that sends queries to another database does this. The restore cannot run on this site; nothing of the site was changed.';
+	const REFUSAL = 'The restore\'s own database connection (made with the settings of wp-config.php) did not read within 4 seconds what WordPress had just written for this job. The most likely causes: a database drop-in (wp-content/db.php) sends WordPress to another database than the one wp-config.php names, or the database\'s replication was behind. Nothing was changed by this step. Retry: if replication was behind, it goes on. If it stops here every time, the drop-in is the likely cause, and this cannot run on the site while WordPress is sent to another database.';
 
 	/**
 	 * Prove it, or throw.
@@ -66,7 +71,7 @@ final class SameData {
 	 * @param callable|null                                $pause   function( int $milliseconds ): void in place of usleep()
 	 *                                                              (tests).
 	 * @return void
-	 * @throws NotSameData When the token is not read and the run still holds the job.
+	 * @throws NotSameData When the token is not read and the run still holds the job (a failure that can be retried).
 	 * @throws TransientFailure When the read fails for another reason than the table not being there.
 	 * @throws LockLost From $confirm, unchanged: the run lost the job, which says nothing of the connections.
 	 */

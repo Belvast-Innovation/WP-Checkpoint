@@ -33,8 +33,9 @@ defined( 'ABSPATH' ) || exit;
  * the restore's own connection (wp-config.php's settings, the one every
  * later step makes, fills and renames tables over) reads what WordPress
  * writes through $wpdb (SameData::prove()). A site whose database drop-in
- * sends WordPress to another database is refused here, not after the whole
- * backup was imported into the database wp-config.php names.
+ * sends WordPress to another database stops here (a failure that can be
+ * retried, which proves it again), not after the whole backup was imported
+ * into the database wp-config.php names.
  */
 final class RestorePlatformStep implements Step {
 
@@ -100,8 +101,8 @@ final class RestorePlatformStep implements Step {
 	}
 
 	/**
-	 * Refuse on Windows, a jobs table that is not InnoDB, and a connection of the restore's own that does not read
-	 * what WordPress writes; otherwise done.
+	 * Refuse on Windows and a jobs table that is not InnoDB, fail (for a retry) when the restore's own connection does
+	 * not read what WordPress writes; otherwise done.
 	 *
 	 * @param JobContext $context Context.
 	 * @return StepResult
