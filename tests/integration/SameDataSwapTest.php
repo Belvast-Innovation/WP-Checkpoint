@@ -101,7 +101,7 @@ final class SameDataSwapTest extends SwapTestCase {
 		$result = $this->unread_tick( $job );
 		$now    = Plugin::instance()->jobs()->find( $job->id );
 		$this->assertSame( Job::FAILED, $now->status, $result->status . ': ' . $result->message );
-		$this->assertSame( SameData::REFUSAL, (string) $now->last_error );
+		$this->assertSame( 'Step "' . SwapStep::ID . '": NotSameData: ' . SameData::REFUSAL, (string) $now->last_error );
 		$this->assertSame( Job::FAILURE_FINAL, $now->failure_kind, 'retrying cannot change it' );
 		$this->assertSame( SameData::WAITS_MS, $this->waits, 'after every read' );
 		$this->assertSame( Job::SITE_UNTOUCHED, $now->site_state );

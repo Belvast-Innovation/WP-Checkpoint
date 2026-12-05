@@ -153,8 +153,7 @@ final class RestorePlatformTest extends RestoreTestCase {
 		);
 		$this->assertSame( array(), (array) $wpdb->get_col( $wpdb->prepare( 'SELECT job_id FROM `' . $wpdb->base_prefix . \WPCheckpoint\Restore\SwapPlan::TABLE . '` WHERE job_id = %d', $job->id ) ), 'no row of a plan' );
 		$this->assertSame( Job::FAILED, $now->status );
-		$this->assertSame( RestorePlatformStep::ID, $now->step );
-		$this->assertSame( \WPCheckpoint\Restore\SameData::REFUSAL, (string) $now->last_error );
+		$this->assertSame( 'Step "' . RestorePlatformStep::ID . '": NotSameData: ' . \WPCheckpoint\Restore\SameData::REFUSAL, (string) $now->last_error );
 		$this->assertSame( Job::FAILURE_FINAL, $now->failure_kind, 'retrying cannot change it' );
 		$this->assertSame( \WPCheckpoint\Restore\SameData::WAITS_MS, $waits, 'after every read, in one tick' );
 		$this->assertSame( 1, $i, 'one tick' );
