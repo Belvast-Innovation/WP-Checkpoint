@@ -283,7 +283,9 @@ final class LoaderRealSiteTest extends WP_UnitTestCase {
 		// The code as it is: one request, counted once, said once.
 		$began = microtime( true );
 		$once  = $this->cached_request( $prepend );
-		$this->assertGreaterThanOrEqual( 6.0, microtime( true ) - $began, 'the request hung past its window: ' . $once['said'] );
+		// Nine tenths of the six seconds slept, still past the window of five: a sleep may be measured a little short of
+		// what was asked, and the bound is there for a request that did not hang at all, not for the error of a timer.
+		$this->assertGreaterThanOrEqual( 5.4, microtime( true ) - $began, 'the request hung past its window: ' . $once['said'] );
 		$this->assertSame( 1, $ran(), 'it was let through to the drop-in, once: ' . $once['said'] );
 		$this->assertSame( 1, $visitor->flush()['n'], 'one request, counted once: ' . self::runtime_log() );
 		$this->assertSame( 1, substr_count( self::runtime_log(), 'a request was let through to flush it (try ' ), 'and said once: ' . self::runtime_log() );
@@ -305,7 +307,7 @@ final class LoaderRealSiteTest extends WP_UnitTestCase {
 		RealAbspath::write( Maintenance::FILE, RealAbspath::fixture( $without ) );
 		$began = microtime( true );
 		$twice = $this->cached_request( $prepend );
-		$this->assertGreaterThanOrEqual( 6.0, microtime( true ) - $began, 'the control: the request hung past its window: ' . $twice['said'] );
+		$this->assertGreaterThanOrEqual( 5.4, microtime( true ) - $began, 'the control: the request hung past its window: ' . $twice['said'] ); // Nine tenths, as above.
 		$this->assertSame( 2, $ran(), 'the control: one request, let through to the drop-in once more: ' . $twice['said'] );
 		$this->assertSame( 2, $visitor->flush()['n'], 'the control: without the check the one request is counted twice: ' . self::runtime_log() );
 		$this->assertSame( 1, substr_count( self::runtime_log(), '(try 2)' ), self::runtime_log() );
