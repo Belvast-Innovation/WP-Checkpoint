@@ -1206,4 +1206,172 @@ final class PutBackTest extends SwapTestCase {
 		$delete->invoke( Plugin::instance()->jobs(), $ended );
 		$this->assertDirectoryDoesNotExist( $dir, 'gone with the row\'s files' );
 	}
+
+	/**
+	 * A connection of the restore's own that reads the database as it was when this was called, until it commits: a
+	 * transaction with a snapshot, held open (as a replica that is behind reads, or a database WordPress no longer
+	 * writes to). The put-back's checks are given it instead of a connection of their own.
+	 *
+	 * @return \WPCheckpoint\Restore\ImportSession
+	 */
+	private function connection_behind(): \WPCheckpoint\Restore\ImportSession {
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		$session = \WPCheckpoint\Restore\ImportSession::open( \WPCheckpoint\Standalone\Credentials::from_wordpress() );
+		$session->run( 'START TRANSACTION WITH CONSISTENT SNAPSHOT' );
+		$queries = new class( $session ) implements \WPCheckpoint\Restore\Queries {
+			private $session;
+			public function __construct( \WPCheckpoint\Restore\ImportSession $session ) {
+				$this->session = $session;
+			}
+			public function run( string $sql ): int {
+				return $this->session->run( $sql );
+			}
+			public function rows( string $sql, array $params = array() ): array {
+				return $this->session->rows( $sql, $params );
+			}
+			public function write( string $sql, array $params ): int {
+				return $this->session->write( $sql, $params );
+			}
+		};
+		Plugin::instance()->job_actions()->put_back_gate(
+			new PutBack(
+				Plugin::instance()->jobs(),
+				array(
+					'abspath'       => $this->abspath,
+					'restore_types' => array( $this->type ),
+					'connect'       => static function () use ( $queries ) {
+						return $queries;
+					},
+				)
+			)
+		);
+		return $session;
+	}
+
+	public function test_a_committed_swap_is_not_put_back_while_the_restores_connection_does_not_read_the_row_as_wordpress_does_and_is_once_it_does(): void {
+		global $wpdb;
+		list( $job, $before ) = $this->committed();
+		$restored             = $this->site();
+		$seams                = count( $this->seams );
+		$table                = \WPCheckpoint\Support\Schema::jobs_table();
+		$row                  = function () use ( $wpdb, $table, $job ): array {
+			$wpdb->query( 'COMMIT' );
+			return (array) $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $job->id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the jobs table.
+		};
+		// The control: read back, the command gives its code and changes nothing.
+		$told = $this->actions()->put_back( $job->id, '' );
+		$this->assertTrue( $told['ok'], $told['message'] );
+		$code = $told['code'];
+
+		// The restore's own connection reads the row as it was; WordPress writes to it since.
+		$behind = $this->connection_behind();
+		try {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET progress_message = %s WHERE id = %d", 'written where the other connection does not read', $job->id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the jobs table.
+			$seen = $row();
+			$this->assertSame( 'written where the other connection does not read', $seen['progress_message'], 'the control: WordPress reads its write' );
+			// The same each time, without the code and with it, nothing changed (the command assesses before it compares
+			// the code, and once more under the start lock before its claim: SiteEntriesTest holds the second to its place).
+			foreach ( array( '', $code, '' ) as $round => $confirm ) {
+				$said = Plugin::instance()->job_actions()->put_back( $job->id, $confirm );
+				$this->assertFalse( $said['ok'], "round {$round}" );
+				$this->assertFalse( $said['confirmed'], "round {$round}" );
+				$this->assertSame( PutBack::NOT_READ_BACK, $said['message'], "round {$round}" );
+				$this->assertSame( $seen, $row(), "round {$round}: the row is as it was" );
+				$this->assertSame( $restored, $this->site(), "round {$round}: the restored site stays as it is" );
+				$this->assertSame( $seams, count( $this->seams ), "round {$round}: none of the swap's seams was passed" );
+			}
+			// Read back once the connection reads what WordPress wrote: the same command, the same connection, goes on.
+			$behind->run( 'COMMIT' );
+			$told = Plugin::instance()->job_actions()->put_back( $job->id, '' );
+			$this->assertTrue( $told['ok'], $told['message'] );
+			$this->assertTrue( Plugin::instance()->job_actions()->put_back( $job->id, $told['code'] )['ok'] );
+		} finally {
+			$behind->close();
+		}
+		$this->assertStringContainsString( 'does not read this job\'s row as WordPress reads it', PutBack::NOT_READ_BACK );
+		$this->assertStringContainsString( 'The most likely causes: a database drop-in (wp-content/db.php) sends WordPress to another database than the one wp-config.php names, or the database\'s replication is behind.', PutBack::NOT_READ_BACK );
+		$this->assertStringContainsString( 'Nothing was changed. Run the command again', PutBack::NOT_READ_BACK );
+		$this->actions(); // The checks with a connection of their own again.
+		list( $done ) = $this->run_out( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $done->status, $done->last_error . ' ' . $done->progress_message );
+		$this->assertGreaterThan( $seams, count( $this->seams ), 'the control: a put-back that goes on passes seams' );
+		$this->assertSame( $before, $this->site(), 'the site as it was before the restore' );
+	}
+
+	public function test_a_row_that_cannot_be_read_back_is_told_apart_from_one_that_reads_differently(): void {
+		list( $job ) = $this->committed();
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		$row = function () use ( $job ): array {
+			global $wpdb;
+			$wpdb->query( 'COMMIT' );
+			return (array) $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . \WPCheckpoint\Support\Schema::jobs_table() . ' WHERE id = %d', $job->id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the jobs table.
+		};
+		$seen = $row();
+		$with = function ( \Throwable $e ) use ( $job ): array {
+			$queries = new class( $e ) implements \WPCheckpoint\Restore\Queries {
+				private $e;
+				public function __construct( \Throwable $e ) {
+					$this->e = $e;
+				}
+				public function run( string $sql ): int {
+					throw new \LogicException( 'nothing is run before the row is read back: ' . $sql );
+				}
+				public function rows( string $sql, array $params = array() ): array {
+					throw $this->e;
+				}
+				public function write( string $sql, array $params ): int {
+					throw new \LogicException( 'nothing is written: ' . $sql );
+				}
+			};
+			Plugin::instance()->job_actions()->put_back_gate(
+				new PutBack(
+					Plugin::instance()->jobs(),
+					array(
+						'abspath'       => $this->abspath,
+						'restore_types' => array( $this->type ),
+						'connect'       => static function () use ( $queries ) {
+							return $queries;
+						},
+					)
+				)
+			);
+			return Plugin::instance()->job_actions()->put_back( $job->id, '' );
+		};
+		// The read failed (the connection lost): not known, said as that.
+		$said = $with( new \WPCheckpoint\Jobs\TransientFailure( 'The database is busy or the connection was lost (2006)', 2006 ) );
+		$this->assertFalse( $said['ok'] );
+		$this->assertSame( PutBack::READ_BACK_UNKNOWN, $said['message'] );
+		// Refused for another reason than the table not being there: not known either.
+		$said = $with( new \WPCheckpoint\Restore\StatementFailed( 'denied', 1142 ) );
+		$this->assertSame( PutBack::READ_BACK_UNKNOWN, $said['message'] );
+		// No jobs table in the database the connection reads: not the row WordPress reads.
+		$said = $with( new \WPCheckpoint\Restore\StatementFailed( 'no such table', 1146 ) );
+		$this->assertSame( PutBack::NOT_READ_BACK, $said['message'] );
+		$this->assertSame( $seen, $row(), 'nothing changed' );
+		// The control: with a connection of its own the command reads the row back and goes on.
+		$told = $this->actions()->put_back( $job->id, '' );
+		$this->assertTrue( $told['ok'], $told['message'] );
+	}
+
+	public function test_a_swap_half_made_is_put_back_whatever_the_restores_connection_reads_of_the_row(): void {
+		global $wpdb;
+		list( $job, $before ) = $this->half();
+		$table                = \WPCheckpoint\Support\Schema::jobs_table();
+		// The same difference as above: a swap half made is put back all the same (leaving it half made is worse).
+		$behind = $this->connection_behind();
+		try {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET progress_message = %s WHERE id = %d", 'written where the other connection does not read', $job->id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the jobs table.
+			$wpdb->query( 'COMMIT' );
+			$told = Plugin::instance()->job_actions()->put_back( $job->id, '' );
+			$this->assertTrue( $told['ok'], $told['message'] );
+			$this->assertTrue( Plugin::instance()->job_actions()->put_back( $job->id, $told['code'] )['ok'] );
+		} finally {
+			$behind->close();
+		}
+		$this->actions();
+		$wpdb->query( 'COMMIT' );
+		list( $done ) = $this->run_out( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::CANCELLED, $done->status, $done->last_error . ' ' . $done->progress_message );
+		$this->assertSame( $before, $this->site(), 'the site as it was before the restore' );
+	}
 }

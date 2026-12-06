@@ -28,6 +28,10 @@ Do not run WP-CLI on the site while a restore swaps it in: from the moment the s
 
 On every page but two. While a restore swaps the site in, WP Checkpoint puts up WordPress's maintenance page, which visitors get instead of the site until the restore ends. WordPress itself does not show that page on two of its own pages: `wp-activate.php` (where new users of a network activate their account) and `wp-admin/upgrade.php` (the database update page). WordPress treats both as part of installing and skips its maintenance check for them, so they still answer while the restore holds the site.
 
+= Can I restore on a site with a database drop-in (wp-content/db.php)? =
+
+Yes, when WordPress still uses the database that `wp-config.php` names. A restore makes and renames its tables over a database connection of its own, opened with the settings of `wp-config.php`, while WordPress itself may be sent elsewhere by a drop-in. So before a restore makes anything, and each time a restore, an undo or a redo is about to change the site, it checks that its own connection reads what WordPress has just written. If it does not within a few seconds, it stops there with the site not changed, and says so; it can be retried (a database replica that was behind for a moment is read on the retry). A drop-in that only looks at the queries, such as a debugging plugin's, makes no difference. Two setups this check cannot tell, and on which you should not restore: a drop-in that keeps some of the site's tables in another database, and a `wp-config.php` that names a writable replica while the drop-in writes to the primary.
+
 == Changelog ==
 
 = 0.1.0 =

@@ -106,6 +106,7 @@ final class WebClasses {
 		'WPCheckpoint\\Restore\\PluginList',
 		'WPCheckpoint\\Restore\\Queries',
 		'WPCheckpoint\\Restore\\Refused',
+		'WPCheckpoint\\Restore\\SameData',
 		'WPCheckpoint\\Restore\\SiteChanged',
 		'WPCheckpoint\\Restore\\SiteCheck',
 		'WPCheckpoint\\Restore\\StagingLayout',
