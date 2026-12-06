@@ -552,6 +552,9 @@ final class UndoTest extends SwapTestCase {
 		$thrown                 = false;
 		$this->swap_parts['at'] = function ( string $point ) use ( &$thrown ): void {
 			$this->seams[] = $point;
+			if ( isset( $this->at_seam[ $point ] ) ) {
+				call_user_func( $this->at_seam[ $point ] );
+			}
 			if ( 'carry_back_locked' === $point && ! $thrown ) {
 				$thrown = true;
 				throw new \RuntimeException( 'Table is marked as crashed and should be repaired' );
