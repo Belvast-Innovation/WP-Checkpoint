@@ -455,7 +455,7 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->assertStringContainsString( 'The most likely causes: a database drop-in (wp-content/db.php) sends WordPress to another database than the one wp-config.php names, or the database\'s replication was behind.', $text );
 		$this->assertStringContainsString( 'or answer "keep": the restored site then stays and the restore is completed.', $text, 'the way out' );
 		$this->assertStringContainsString( 'The restored site could not be checked after the swap: the home page answered HTTP 404.', $text, 'and the question itself, as before' );
-		$this->assertStringNotContainsString( 'is not the database', $text, 'not said: it was not seen' );
+		$this->assertStringNotContainsString( 'is not the database', $text, 'not said: it was not seen (the text is read: the lines above)' );
 		return array( $now, $before, $restored );
 	}
 
@@ -501,6 +501,7 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
 		$this->assertRestored( $before );
 		$this->assertSame( array(), $this->maintenance_files() );
+		$this->assertContains( 'exited', $this->seams, 'the control: the seams of this run are recorded' );
 		$this->assertNotContains( 'table_back', $this->seams, 'nothing was put back' );
 	}
 

@@ -21,8 +21,15 @@ use PHPUnit\Framework\TestCase;
  * The proof stands right before the first change. swap(), which both a swap and a redo enter the site by (in the tick
  * that enters it, which may be a later one than where they started), is held to that by its own check (adjacent()):
  * its one proof is the statement before the write that records the site as entered (the first checkpoint() of the
- * method), and nothing that changes the site (CHANGES) is called before it. The other PROVES entries are held to the
- * order only.
+ * method), it is not inside a branch, and nothing that changes the site (CHANGES) is called before it. The other
+ * PROVES entries are held to the order only: they enter the site right after their proof, in the same tick, with no
+ * wait in between, so there is no later tick the proof could be stale in.
+ *
+ * What adjacent() does not see: a change made another way than "->name(" with a name of CHANGES (a plain rename(),
+ * mkdir() or unlink()), and whether the checkpoint() is the context's. Two things are before the proof on purpose:
+ * swap() makes the place for the site's own directories in the staging root (a directory of the restore's, not of the
+ * site), and ready(), before swap(), may take down the maintenance file an ended restore left (found through $wpdb,
+ * nothing of the restore's own connection).
  *
  * What the scan does not see: a call made another way than "$this->name(" (a callable, a variable method name), and
  * whether the proof's own arguments are the right ones. The order is the source's, not the execution's: a proof
@@ -221,9 +228,10 @@ final class SiteEntriesTest extends TestCase {
 	}
 
 	/**
-	 * What is wrong with a method that must prove it right before its first change: not exactly one proof in it; a
-	 * call of one of $changes (on any object: "->name(") before the proof; the first call of $first after the proof
-	 * not the very next statement (anything called, or any statement ended, between the proof's own statement and it).
+	 * What is wrong with a method that must prove it right before its first change: not exactly one proof in it; the
+	 * proof inside a block of the method (a branch could skip it); a call of one of $changes (on any object:
+	 * "->name(") before the proof; the first call of $first after the proof not the very next statement (anything
+	 * called, any statement ended, or any block closed, between the proof's own statement and it).
 	 *
 	 * @param string   $source  PHP source.
 	 * @param string   $method  The method.
@@ -287,6 +295,13 @@ final class SiteEntriesTest extends TestCase {
 		}
 		$wrong = array();
 		$proof = $proofs[0];
+		$level = 0;
+		for ( $i = 0; $i < $proof; $i++ ) {
+			$level += '{' === $plain[ $i ][0] ? 1 : ( '}' === $plain[ $i ][0] ? -1 : 0 );
+		}
+		if ( 0 !== $level ) {
+			$wrong[] = 'the proof is inside a block';
+		}
 		foreach ( $calls as $at => $name ) {
 			if ( $at < $proof && in_array( $name, $changes, true ) ) {
 				$wrong[] = 'before the proof: ' . $name;
@@ -317,7 +332,7 @@ final class SiteEntriesTest extends TestCase {
 			return $wrong;
 		}
 		for ( $i = $end + 1; $i < $change; $i++ ) {
-			if ( in_array( $plain[ $i ][0], array( '(', ';' ), true ) ) {
+			if ( in_array( $plain[ $i ][0], array( '(', ';', '}' ), true ) ) {
 				$wrong[] = 'something between the proof and ' . $first;
 				break;
 			}
@@ -364,6 +379,8 @@ final class SiteEntriesTest extends TestCase {
 		$this->assertSame( array( 'something between the proof and checkpoint' ), $check( $proof . $read . $enter ) );
 		// A statement that calls nothing between them.
 		$this->assertSame( array( 'something between the proof and checkpoint' ), $check( $proof . "\t\t\$a = 1;\n" . $enter ) );
+		// The proof inside a branch.
+		$this->assertSame( array( 'the proof is inside a block', 'something between the proof and checkpoint' ), $check( $read . "\t\tif ( \$redo > 0 ) {\n\t" . $proof . "\t\t}\n" . $enter ) );
 		// The proof after the first change.
 		$this->assertSame( array( 'before the proof: checkpoint', 'no checkpoint after the proof' ), $check( $enter . $proof ) );
 		// A change of another kind before the proof.

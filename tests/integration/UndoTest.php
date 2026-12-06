@@ -1683,7 +1683,8 @@ final class UndoTest extends SwapTestCase {
 		$this->assertSame( array( 'carry_unread_recorded', 'carry_asked' ), array_slice( $this->seams, $seams ), 'no seam but the asking recorded and the question asked: nothing put back' );
 		$text = QuestionText::for_job( $now, Plugin::instance()->directories(), 'strval' );
 		$this->assertStringContainsString( 'Your answer to put the site back could not be acted on, and it does not stand: the restore\'s own database connection (made with the settings of wp-config.php) did not read within 4 seconds what WordPress had just written for this job.', $text[0]['text'] );
-		$this->assertStringContainsString( 'or answer "keep" (what it does is said below).', $text[0]['text'], 'the way out' );
+		$this->assertStringContainsString( 'What "keep" does, and whether it can be answered from here, is said below.', $text[0]['text'], 'the way out' );
+		$this->assertStringContainsString( 'Or keep the restored site and give the undo', $text[0]['text'], 'which the question itself says' );
 		$this->assertStringContainsString( 'could not carry WP Checkpoint\'s own settings back', $text[0]['text'], 'and the question itself, as before' );
 		$this->assertNotSame( array(), $text[0]['listed'], 'with the rows listed, as before' );
 		return array( $now, $before, $after );
@@ -1726,6 +1727,7 @@ final class UndoTest extends SwapTestCase {
 		$kept = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
 		$this->assertSame( Job::COMPLETED, $kept->status, (string) $kept->last_error );
 		$this->assertSame( Job::SITE_SWAPPED, $kept->site_state );
+		$this->assertContains( 'undo_given_up', $this->seams, 'the control: the seams of this run are recorded' );
 		$this->assertNotContains( 'table_back', $this->seams, 'nothing was put back' );
 		$this->assertSame( $after, $this->site(), 'the restored site stays, its maintenance file down' );
 		$this->assertSame( array(), Plugin::instance()->jobs()->holding_site() );
