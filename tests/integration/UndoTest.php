@@ -1672,9 +1672,18 @@ final class UndoTest extends SwapTestCase {
 		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK ) );
 		$seams             = count( $this->seams );
 		$this->proof_waits = array();
+		// The row as a run that dies at the seam leaves it: read there, while the step runs.
+		$recorded                               = null;
+		$this->at_seam['carry_unread_recorded'] = static function () use ( $job, &$recorded ): void {
+			$recorded = Plugin::instance()->jobs()->find( $job->id );
+		};
 		$this->unread_tick( $job );
-		$now = Plugin::instance()->jobs()->find( $job->id );
+		$this->at_seam = array();
+		$now           = Plugin::instance()->jobs()->find( $job->id );
 		$this->assertAskedAgain( $now, SwapStep::CARRY_QUESTION, SwapStep::CARRY_UNREAD_KIND, 1, 'not read' );
+		$this->assertInstanceOf( Job::class, $recorded, 'the control: the row was read at the seam' );
+		$this->assertSame( array( Job::RUNNING, array() ), array( $recorded->status, $recorded->questions ), 'the control: read before the question was written' );
+		$this->assertSame( array( 1, $now->cursor['ask'] ), array( $recorded->cursor['unread'] ?? null, $recorded->cursor['ask'] ?? null ), 'the new asking is in the row before the question is: a run that dies between the two leaves an asking no answer was given to' );
 		$this->assertSame( 'carry_ask', $now->cursor['phase'] ?? '', 'where it is' );
 		$this->assertSame( array( SwapStep::PUT_BACK, RestoreJob::KEEP ), $now->questions[0]['choices'] ?? null, 'both answers, as before' );
 		$this->assertGreaterThan( 0, (int) ( $now->questions[0]['count'] ?? 0 ), 'with its rows, as before' );

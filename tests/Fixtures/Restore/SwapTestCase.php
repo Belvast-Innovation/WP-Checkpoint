@@ -77,6 +77,9 @@ abstract class SwapTestCase extends RestoreTestCase {
 	/** @var string[] What the swap step's crash seam saw, in order. */
 	protected $seams = array();
 
+	/** @var array<string, callable> What a test does at a seam of the swap, by the seam's name (the step is in the middle of its run). */
+	protected $at_seam = array();
+
 	/** @var Job|null The job of the test (for tear_down). */
 	protected $swap_job = null;
 
@@ -162,6 +165,7 @@ abstract class SwapTestCase extends RestoreTestCase {
 	protected function set_up_swap(): void {
 		global $wpdb;
 		$this->seams     = array();
+		$this->at_seam   = array();
 		$this->child_sql = array();
 		$this->sandbox   = Sandbox::make( 'swap' );
 		$content       = $this->sandbox . '/wp-content';
@@ -198,6 +202,9 @@ abstract class SwapTestCase extends RestoreTestCase {
 			'flush'     => static function (): void {},
 			'at'        => function ( string $point ): void {
 				$this->seams[] = $point;
+				if ( isset( $this->at_seam[ $point ] ) ) {
+					call_user_func( $this->at_seam[ $point ] );
+				}
 			},
 		);
 		$this->register_type();
