@@ -1348,6 +1348,25 @@ final class PutBackTest extends SwapTestCase {
 		$said = $with( new \WPCheckpoint\Restore\StatementFailed( 'no such table', 1146 ) );
 		$this->assertSame( PutBack::NOT_READ_BACK, $said['message'] );
 		$this->assertSame( $seen, $row(), 'nothing changed' );
+		// WordPress's own read of the row's bytes fails: not known either, and the other connection is not asked.
+		$hits = 0;
+		$fail = static function ( $sql ) use ( &$hits ) {
+			if ( is_string( $sql ) && false !== strpos( $sql, \WPCheckpoint\Jobs\PutBackEvidence::bytes_select() ) ) {
+				++$hits;
+				return 'SELECT no_such_column FROM ' . \WPCheckpoint\Support\Schema::jobs_table();
+			}
+			return $sql;
+		};
+		add_filter( 'query', $fail );
+		try {
+			$said = $with( new \LogicException( 'not asked once WordPress\'s own read failed' ) );
+		} finally {
+			remove_filter( 'query', $fail );
+		}
+		$this->assertGreaterThan( 0, $hits, 'the control: the read of the bytes through $wpdb was the one that failed' );
+		$this->assertFalse( $said['ok'] );
+		$this->assertSame( PutBack::READ_BACK_UNKNOWN, $said['message'] );
+		$this->assertSame( $seen, $row(), 'nothing changed' );
 		// The control: with a connection of its own the command reads the row back and goes on.
 		$told = $this->actions()->put_back( $job->id, '' );
 		$this->assertTrue( $told['ok'], $told['message'] );

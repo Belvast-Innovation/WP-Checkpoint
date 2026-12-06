@@ -769,10 +769,10 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 */
 	private function start( JobContext $context, Queries $db ): array {
 		$this->cli_only( 'start' );
-		// Once more where the swap starts, before the site is entered (the platform check proved it before anything was
-		// made): the swap renames over this connection, and the row that says so is written through $wpdb. Proved here
-		// (and by every other entry that changes the site from a state it can stay in, SameData), not again by the later
-		// ticks of the same swap.
+		// Once more where the swap starts (the platform check proved it before anything was made): the swap renames over
+		// this connection, and the row that says so is written through $wpdb. Here it stops a swap before the work of its
+		// judging and counting; the proof that counts is the one right before the first change of the site (swap()), in
+		// the tick that enters it, which may be a later one (a wait for someone else's maintenance file, a retry).
 		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 		$work = $context->work_path();
 		try {
@@ -1065,6 +1065,11 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			'mark'    => $cursor['mark'],
 		) + self::redo_keys( $cursor ) + array_intersect_key( $cursor, array( 'carry' => true ) );
 		$cursor = array( 'phase' => 'enter' ) + $base;
+		// Right before the first change of the site (the write that records it as entered, then the maintenance file):
+		// where the swap started (start()), or the redo (redo()), may be a wait or a failure and days ago. Not read fails
+		// the job where it is, nothing changed, for a retry that comes back here. The ticks after this one do not prove it
+		// again: the site is entered then.
+		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null, $redo > 0 ? sprintf( SameData::CANCEL_REDO, $context->job()->id ) : '' );
 		try {
 			$context->checkpoint( $cursor, 20, __( 'Swapping in the restored site', 'wp-checkpoint' ) );
 		} catch ( RedoCancelled $e ) {
@@ -2802,16 +2807,18 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			// otherwise wait on).
 			throw $this->give_up_redo( $context, $cursor, __( 'It was cancelled.', 'wp-checkpoint' ) );
 		}
-		if ( ! Redo::within_window( self::redo_at( $cursor ), $this->now() ) ) {
+		$now = $this->now(); // Read once: the guard and redo_check() must say the same of the window.
+		if ( ! Redo::within_window( self::redo_at( $cursor ), $now ) ) {
 			// Before the proof: giving the redo up needs nothing of the restore's own connection (redo_check() says why
 			// without asking it anything).
-			throw $this->give_up_redo( $context, $cursor, $this->redo_check( $context, $db, $cursor ) );
+			throw $this->give_up_redo( $context, $cursor, $this->redo_check( $context, $db, $cursor, $now ) );
 		}
-		// Before the redo changes anything, as where a swap starts. Not read fails the job where it is (the site stays as
-		// the undo left it), for a retry that comes back here; it does not give the redo up. A redo that waits (for
-		// someone else's maintenance file) proves it again in every tick until it starts.
+		// Before the redo's own checks read anything over this connection, as where a swap starts, in every tick of a redo
+		// that waits (for someone else's maintenance file). Not read fails the job where it is (the site stays as the undo
+		// left it), for a retry that comes back here; it does not give the redo up. The proof right before the first
+		// change of the site is swap()'s, in the tick that enters it.
 		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null, sprintf( SameData::CANCEL_REDO, $context->job()->id ) );
-		$why = $this->redo_check( $context, $db, $cursor );
+		$why = $this->redo_check( $context, $db, $cursor, $now );
 		if ( '' !== $why ) {
 			throw $this->give_up_redo( $context, $cursor, $why );
 		}
@@ -2840,12 +2847,13 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * @param JobContext           $context Context.
 	 * @param Queries              $db      Connection.
 	 * @param array<string, mixed> $cursor  Cursor ("redo", "redo_ask").
+	 * @param int                  $now     The time, as the caller read it.
 	 * @return string
 	 */
-	private function redo_check( JobContext $context, Queries $db, array $cursor ): string {
+	private function redo_check( JobContext $context, Queries $db, array $cursor, int $now ): string {
 		$this->cli_only( 'redo_check' );
 		$at = self::redo_at( $cursor );
-		if ( ! Redo::within_window( $at, $this->now() ) ) {
+		if ( ! Redo::within_window( $at, $now ) ) {
 			/* translators: 1: days, 2: date and time of the undo (UTC) */
 			return sprintf( __( 'a redo can be made for %1$d days after the undo (%2$s UTC), and that time ran out.', 'wp-checkpoint' ), (int) ( Undo::WINDOW_SECONDS / 86400 ), gmdate( 'Y-m-d H:i', $at ) );
 		}

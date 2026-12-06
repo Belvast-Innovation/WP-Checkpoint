@@ -27,12 +27,14 @@ defined( 'ABSPATH' ) || exit;
  * fails for another reason than the table not being there proves nothing either way: a TransientFailure, tried again.
  *
  * Proved before anything is made (RestorePlatformStep), and by every entry that changes the site from a state it
- * can stay in (SwapStep: where a swap starts, an undo starts, a redo starts or waits to start, an undo answered after
- * the restored site was let out, a put-back answered after a carry failed; wp wpcheckpoint job put-back of a
- * committed swap proves it its own way before it claims the job, PutBack::read_back()). Not by the later ticks of a
- * swap that started, and never by a rollback of a swap half made: a failure there would leave the site half swapped
- * and held, which is worse than going on over the connection the swap was made on. The entries and which of the two
- * each is are a table (tests/unit/Jobs/SiteEntriesTest.php).
+ * can stay in, right before its first change (SwapStep: a swap or a redo in the tick that enters the site, before the
+ * write that records it as entered; an undo where it starts; an undo answered after the restored site was let out; a
+ * put-back answered after a carry failed; wp wpcheckpoint job put-back of a committed swap proves it its own way
+ * before it claims the job, PutBack::read_back()). Where a swap starts and in every tick of a redo before it enters it
+ * is proved too, earlier: that stops them before their own checks' work, and is not the proof that counts when the
+ * entering tick is a later one. Not by the ticks after the site is entered, and never by a rollback of a swap half
+ * made: a failure there would leave the site half swapped and held, which is worse than going on over the connection
+ * the swap was made on. The entries and which of the two each is are a table (tests/unit/Jobs/SiteEntriesTest.php).
  *
  * On a host that took usleep() away the reads are made without the waits: a read a moment late is then not waited
  * for, and the seconds the failure names were not waited.
