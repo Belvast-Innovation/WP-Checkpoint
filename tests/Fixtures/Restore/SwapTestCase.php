@@ -501,6 +501,57 @@ abstract class SwapTestCase extends RestoreTestCase {
 	}
 
 	/**
+	 * The job asks its question again after its answer could not be acted on (the proof did not read the token): not
+	 * failed, asked as the kind that says so, a new asking recorded with the count, after every read, no maintenance
+	 * file up.
+	 *
+	 * @param Job    $now   The job.
+	 * @param string $id    The question.
+	 * @param string $kind  The kind it is asked again as.
+	 * @param int    $times How often it was asked again by now.
+	 * @param string $when  For the messages.
+	 * @return void
+	 */
+	protected function assertAskedAgain( Job $now, string $id, string $kind, int $times, string $when ): void {
+		$this->assertSame( Job::PAUSED, $now->status, $when . ': not failed: ' . $now->last_error );
+		$this->assertTrue( $now->awaiting_answer(), $when );
+		$this->assertSame( '', (string) $now->last_error, $when );
+		$this->assertSame( array( $id ), array_column( $now->questions, 'id' ), $when );
+		$this->assertSame( $kind, $now->questions[0]['kind'] ?? '', $when . ': asked as the kind that says the answer could not be acted on' );
+		$this->assertSame( $times, $now->cursor['unread'] ?? null, $when . ': counted' );
+		$this->assertSame( 1, preg_match( '/\A[0-9a-f]+\.' . $times . '\z/', (string) ( $now->cursor['ask'] ?? '' ) ), $when . ': a new asking recorded: ' . wp_json_encode( $now->cursor ) );
+		$this->assertNotSame( (string) $now->cursor['ask'], (string) ( $now->options[ \WPCheckpoint\Jobs\JobRepository::ANSWERED ][ $id ] ?? '' ), $when . ': the answer that was given was not given to this asking' );
+		$this->assertSame( \WPCheckpoint\Restore\SameData::WAITS_MS, $this->proof_waits, $when . ': after every read, in one tick' );
+		$this->assertSame( array(), $this->maintenance_files(), $when . ': no maintenance file' );
+	}
+
+	/**
+	 * The row as a run leaves it that died after it recorded the new asking and before the question was written (the
+	 * two are separate writes): the question taken off a job that asks, the job running under a lease that ran out.
+	 *
+	 * @param Job $job A job that asks.
+	 * @return void
+	 */
+	protected function question_not_written( Job $job ): void {
+		global $wpdb;
+		$wpdb->query( 'COMMIT' );
+		$this->assertTrue( Plugin::instance()->jobs()->find( $job->id )->awaiting_answer(), 'the control: it asks' );
+		$wpdb->update(
+			\WPCheckpoint\Support\Schema::jobs_table(),
+			array(
+				'status'         => Job::RUNNING,
+				'questions_json' => null,
+				'lock_token'     => 'dead',
+				'locked_until'   => time() - 10,
+			),
+			array( 'id' => $job->id )
+		);
+		$wpdb->query( 'COMMIT' );
+		$now = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( array( Job::RUNNING, array() ), array( $now->status, $now->questions ), 'the control: running, nothing asked' );
+	}
+
+	/**
 	 * One tick as WP-CLI drives it, in this process.
 	 *
 	 * @param Job $job Job.

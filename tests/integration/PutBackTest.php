@@ -1019,6 +1019,39 @@ final class PutBackTest extends SwapTestCase {
 		$this->assertSame( Job::UNDONE, $done->status, $done->last_error . ' ' . $done->progress_message );
 	}
 
+	public function test_a_put_backs_question_answered_put_back_that_cannot_be_proved_is_asked_again_and_keep_puts_the_job_back_as_it_was(): void {
+		list( $job, $raw, $before ) = $this->asked();
+		$restored                   = $this->site();
+		$this->proof_waits();
+		$this->retype( $job );
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK ) );
+		$seams             = count( $this->seams );
+		$this->proof_waits = array();
+		$this->unread_tick( $job );
+		$now = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertAskedAgain( $now, SwapStep::CARRY_QUESTION, SwapStep::CARRY_UNREAD_KIND, 1, 'not read' );
+		$this->assertTrue( SwapStep::putting_back( $now->cursor ), 'still the put-back\'s question' );
+		$this->assertSame( array( 'carry_unread_recorded', 'carry_asked' ), array_slice( $this->seams, $seams ), 'nothing put back' );
+		$this->assertSame( $restored, $this->site() );
+		$text = QuestionText::for_job( $now, Plugin::instance()->directories(), 'strval' );
+		$this->assertStringContainsString( 'Your answer to put the site back could not be acted on, and it does not stand', $text[0]['text'] );
+
+		// The way out it names: keep puts the job back as it was before the put-back.
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::CARRY_QUESTION => RestoreJob::KEEP ) );
+		$back = Plugin::instance()->jobs()->put_back_raw( $job->id );
+		$this->assertSame( array_replace( $raw, array( 'lock_token' => '', 'locked_until' => 0 ) ), $back, 'every column the claim wrote over is as it was before the put-back, but the lock' );
+		$kept = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( Job::SITE_SWAPPED, $kept->site_state );
+		$this->assertSame( $restored, $this->site(), 'the restored site in place' );
+
+		// And put back again, read this time: it ends undone.
+		$this->retype( $kept );
+		$this->claim( $kept );
+		list( $done ) = $this->run_out( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $done->status, $done->last_error . ' ' . $done->progress_message );
+		$this->assertSame( $before, $this->site() );
+	}
+
 	public function test_a_put_backs_question_answered_put_back_drops_the_plugins_state_and_ends_undone(): void {
 		list( $job, , $before ) = $this->asked();
 		// Answered long after the swap (an undo's question would be past its deadline and kept): put back all the same.

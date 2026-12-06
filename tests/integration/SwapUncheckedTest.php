@@ -422,7 +422,13 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->assertSame( 'another run', Plugin::instance()->jobs()->find( $job->id )->lock_token, 'the control: it was taken over' );
 	}
 
-	public function test_an_undo_answered_after_the_site_was_let_out_fails_before_it_changes_the_site_while_the_connection_does_not_read_and_goes_on_once_it_does(): void {
+	/**
+	 * A restored site that could not be checked, let out and asked about, answered "undo" in a tick whose writes the
+	 * restore's own connection does not read: asked again.
+	 *
+	 * @return array{0: Job, 1: array<string, mixed>, 2: array<string, mixed>} The job as asked again, the site before the restore, the site restored.
+	 */
+	private function undo_not_read(): array {
 		$before = $this->site();
 		$job    = $this->at_swap();
 		$this->asked( $job );
@@ -434,29 +440,94 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->proof_waits();
 		$this->retype( $job );
 		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'undo' ) );
-		$seams = count( $this->seams );
+		$seams             = count( $this->seams );
+		$this->proof_waits = array();
+		$this->unread_tick( $job );
+		$now = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertAskedAgain( $now, SwapStep::UNVERIFIED_QUESTION, SwapStep::UNVERIFIED_UNREAD_KIND, 1, 'not read' );
+		$this->assertSame( array( 'committed', 'ask' ), array( $now->cursor['phase'] ?? '', $now->cursor['post'] ?? '' ), 'where it is' );
+		$this->assertSame( array( 'keep', 'undo' ), $now->questions[0]['choices'] ?? null, 'both answers, as before' );
+		$this->assertSame( Job::SITE_SWAPPED, $now->site_state );
+		$this->assertSame( $restored, $this->site(), 'the restored site stays as it is' );
+		$this->assertSame( array( 'unverified_unread_recorded', 'asked' ), array_slice( $this->seams, $seams ), 'no seam but the asking recorded and the question asked: nothing of the undo' );
+		$text = QuestionText::for_job( $now, Plugin::instance()->directories(), array( Plugin::instance()->job_presenter(), 'clean' ) )[0]['text'] ?? '';
+		$this->assertStringContainsString( 'Your answer to undo could not be acted on, and it does not stand: the restore\'s own database connection (made with the settings of wp-config.php) did not read within 4 seconds what WordPress had just written for this job.', $text );
+		$this->assertStringContainsString( 'The most likely causes: a database drop-in (wp-content/db.php) sends WordPress to another database than the one wp-config.php names, or the database\'s replication was behind.', $text );
+		$this->assertStringContainsString( 'or answer "keep": the restored site then stays and the restore is completed.', $text, 'the way out' );
+		$this->assertStringContainsString( 'The restored site could not be checked after the swap: the home page answered HTTP 404.', $text, 'and the question itself, as before' );
+		$this->assertStringNotContainsString( 'is not the database', $text, 'not said: it was not seen' );
+		return array( $now, $before, $restored );
+	}
 
-		foreach ( array( 'the first time', 'retried, not read again' ) as $round => $when ) {
-			if ( $round > 0 ) {
-				$this->assertNotNull( Plugin::instance()->job_actions()->retry( $job->id ), $when );
-			}
-			$this->proof_waits = array();
-			$this->unread_tick( $job );
-			$now = Plugin::instance()->jobs()->find( $job->id );
-			$this->assertNotReadBack( $now, $when );
-			$this->assertSame( array( 'committed', 'ask' ), array( $now->cursor['phase'] ?? '', $now->cursor['post'] ?? '' ), $when . ': where a retry comes back to' );
-			$this->assertSame( 'undo', $now->options['answers'][ SwapStep::UNVERIFIED_QUESTION ] ?? null, $when . ': the answer is kept' );
-			$this->assertSame( Job::SITE_SWAPPED, $now->site_state, $when );
-			$this->assertSame( $restored, $this->site(), $when . ': the restored site stays as it is' );
-			$this->assertSame( $seams, count( $this->seams ), $when . ': it passed none of the swap\'s seams' );
-		}
+	public function test_an_undo_answered_after_the_site_was_let_out_that_cannot_be_proved_is_asked_again_and_keep_completes_the_restore(): void {
+		list( $job, $before, $restored ) = $this->undo_not_read();
+		$first                           = (string) $job->cursor['ask'];
+		$this->assertSame( 'undo', $job->options['answers'][ SwapStep::UNVERIFIED_QUESTION ] ?? null, 'the control: the answer is still in the options, and does not stand' );
 
-		$this->assertNotNull( Plugin::instance()->job_actions()->retry( $job->id ) );
+		// A run that died between recording the asking and writing the question: the next one, which reads, asks; it does
+		// not take the answer that was given before.
+		$this->question_not_written( $job );
+		$seams             = count( $this->seams );
+		$this->proof_waits = array();
+		$again             = $this->through( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::PAUSED, $again->status, (string) $again->last_error );
+		$this->assertSame( SwapStep::UNVERIFIED_UNREAD_KIND, $again->questions[0]['kind'] ?? '', 'asked, as the same kind' );
+		$this->assertSame( $first, (string) $again->cursor['ask'], 'the same asking: nothing new was recorded' );
+		$this->assertSame( array( 'asked' ), array_slice( $this->seams, $seams ), 'asked, and nothing undone' );
+		$this->assertSame( $restored, $this->site() );
+
+		// Answered "undo" again, not read again: a new asking, and neither answer stands.
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'undo' ) );
+		$this->assertSame( $first, Plugin::instance()->jobs()->find( $job->id )->options[ \WPCheckpoint\Jobs\JobRepository::ANSWERED ][ SwapStep::UNVERIFIED_QUESTION ] ?? null, 'the control: this answer was given to the first asking' );
+		$this->proof_waits = array();
+		$this->unread_tick( $job );
+		$twice = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertAskedAgain( $twice, SwapStep::UNVERIFIED_QUESTION, SwapStep::UNVERIFIED_UNREAD_KIND, 2, 'not read a second time' );
+		$second = (string) $twice->cursor['ask'];
+		$this->assertNotSame( $first, $second, 'a new asking each time' );
+		$this->assertSame( $restored, $this->site() );
+		$this->question_not_written( $twice );
+		$seams             = count( $this->seams );
+		$this->proof_waits = array();
+		$again             = $this->through( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::PAUSED, $again->status, 'neither of the two answers to undo is taken: ' . $again->last_error );
+		$this->assertSame( $second, (string) $again->cursor['ask'] );
+		$this->assertSame( array( 'asked' ), array_slice( $this->seams, $seams ) );
+		$this->assertSame( $restored, $this->site(), 'nothing undone' );
+
+		// Answered "keep": the restore is completed, the restored site in place.
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'keep' ) );
+		$done = $this->through( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
+		$this->assertRestored( $before );
+		$this->assertSame( array(), $this->maintenance_files() );
+		$this->assertNotContains( 'table_back', $this->seams, 'nothing was put back' );
+	}
+
+	public function test_an_undo_asked_again_and_answered_undo_is_made_once_the_connection_reads(): void {
+		list( $job, $before ) = $this->undo_not_read();
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'undo' ) );
+		$seams             = count( $this->seams );
 		$this->proof_waits = array();
 		$done              = $this->through( Plugin::instance()->jobs()->find( $job->id ) );
 		$this->assertUndone( $done );
 		$this->assertSame( array(), $this->proof_waits, 'read at once' );
-		$this->assertGreaterThan( $seams, count( $this->seams ), 'the control: an undo that goes on passes seams' );
+		$this->assertContains( 'table_back', array_slice( $this->seams, $seams ), 'the control: an undo that goes on passes seams' );
 		$this->assertSame( $before, $this->site(), 'the site as it was' );
+	}
+
+	public function test_an_undo_asked_again_and_not_answered_for_seven_days_keeps_the_site(): void {
+		global $wpdb;
+		list( $job, $before ) = $this->undo_not_read();
+		$wpdb->update( \WPCheckpoint\Jobs\JobRepository::table(), array( 'updated_at' => time() - 8 * 86400 ), array( 'id' => $job->id ) );
+		$wpdb->query( 'COMMIT' );
+		Plugin::instance()->jobs()->reap();
+		$kept = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( array(), $kept->questions, 'answered' );
+		$this->assertSame( 'keep', $kept->options['answers'][ SwapStep::UNVERIFIED_QUESTION ] ?? null );
+		$this->assertSame( (string) $job->cursor['ask'], $kept->options[ \WPCheckpoint\Jobs\JobRepository::ANSWERED ][ SwapStep::UNVERIFIED_QUESTION ] ?? null, 'given to the asking that stands' );
+		$done = $this->through( $kept );
+		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
+		$this->assertRestored( $before );
 	}
 }

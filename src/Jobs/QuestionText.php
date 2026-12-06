@@ -43,6 +43,21 @@ final class QuestionText {
 	);
 
 	/**
+	 * What a question says first when it is asked again because its answer could not be acted on
+	 * (SwapStep::UNREAD_KINDS): what was seen, the likely causes, what each answer does now. It does not say that the
+	 * database is another one: that was not seen (Restore\SameData).
+	 *
+	 * @param string $kind SwapStep::UNVERIFIED_UNREAD_KIND or SwapStep::CARRY_UNREAD_KIND.
+	 * @return string
+	 */
+	public static function unread( string $kind ): string {
+		if ( SwapStep::UNVERIFIED_UNREAD_KIND === $kind ) {
+			return __( 'Your answer to undo could not be acted on, and it does not stand: the restore\'s own database connection (made with the settings of wp-config.php) did not read within 4 seconds what WordPress had just written for this job. The most likely causes: a database drop-in (wp-content/db.php) sends WordPress to another database than the one wp-config.php names, or the database\'s replication was behind. Nothing was changed. Answer "undo" again to try it once more (if replication was behind, it goes on), or answer "keep": the restored site then stays and the restore is completed.', 'wp-checkpoint' );
+		}
+		return __( 'Your answer to put the site back could not be acted on, and it does not stand: the restore\'s own database connection (made with the settings of wp-config.php) did not read within 4 seconds what WordPress had just written for this job. The most likely causes: a database drop-in (wp-content/db.php) sends WordPress to another database than the one wp-config.php names, or the database\'s replication was behind. Nothing was changed. Answer "put_back" again to try it once more (if replication was behind, it goes on), or answer "keep" (what it does is said below).', 'wp-checkpoint' );
+	}
+
+	/**
 	 * The job's questions in words.
 	 *
 	 * @param Job         $job         Paused job.
@@ -72,7 +87,8 @@ final class QuestionText {
 		$out = array();
 		foreach ( $job->questions as $question ) {
 			$id     = (string) $question['id'];
-			$kind   = (string) ( $question['kind'] ?? '' );
+			$asked  = (string) ( $question['kind'] ?? '' );
+			$kind   = SwapStep::UNREAD_KINDS[ $asked ] ?? $asked; // Asked again: the question it is asked again for, and why.
 			$listed = 'unreadable' === $id && isset( $findings['unreadable']['listed'] ) ? array_slice( array_filter( (array) $findings['unreadable']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();
 			if ( ReviewStep::GROUP_PATHS === $id && isset( $findings['group_paths']['listed'] ) ) {
 				$listed = array_slice( array_filter( (array) $findings['group_paths']['listed'], 'is_string' ), 0, self::MAX_LISTED );
@@ -122,6 +138,9 @@ final class QuestionText {
 					break;
 				default:
 					$text = self::describe( $id, $question, $findings, $shown );
+			}
+			if ( isset( SwapStep::UNREAD_KINDS[ $asked ] ) ) {
+				$text = self::unread( $asked ) . ' ' . $text;
 			}
 			$out[] = array(
 				'id'      => $id,

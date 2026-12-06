@@ -2311,8 +2311,9 @@ final class JobRepository implements RunnerRepository {
 			// Swapped back in from here (SwapStep): what the swap and the undo were answered is asked anew by the redo.
 			$options = self::without_answers( $options, SwapStep::REDO_FORGETS );
 		}
-		if ( in_array( $phase, array( 'undone_ask', 'redo_ask' ), true ) && is_string( $job->cursor['ask'] ?? null ) ) {
-			// Which asking these answers were given to: the step takes them for that asking only (SwapStep::answered()).
+		if ( in_array( $phase, array( 'undone_ask', 'redo_ask', 'carry_ask', 'committed' ), true ) && is_string( $job->cursor['ask'] ?? null ) ) {
+			// Which asking these answers were given to: the step takes them for that asking only (SwapStep::answered(),
+			// and SwapStep::given() for a question asked again after its answer could not be acted on).
 			foreach ( array_keys( $answers ) as $id ) {
 				$options[ self::ANSWERED ][ $id ] = $job->cursor['ask'];
 			}
