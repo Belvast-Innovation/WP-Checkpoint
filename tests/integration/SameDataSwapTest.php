@@ -126,6 +126,47 @@ final class SameDataSwapTest extends SwapTestCase {
 		$this->assertRestored( $before );
 	}
 
+	public function test_a_swap_that_waited_proves_it_again_in_the_tick_that_enters_the_site_right_before_its_first_change(): void {
+		$this->proof_waits();
+		$this->register_type();
+		$job    = $this->at_swap();
+		$before = $this->site();
+		// Where it starts the swap reads it at once, then waits for someone else's maintenance file.
+		file_put_contents( $this->abspath . '/.maintenance', "<?php \$upgrading = time();\n" );
+		$result = $this->cli_tick( $job );
+		$this->assertSame( TickResult::WAITING, $result->status, $result->message );
+		$waiting = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( 'ready', $waiting->cursor['phase'] ?? '', 'the control: started, judged, counted, and waiting to enter' );
+		$this->assertSame( array(), $this->proof_waits, 'the control: where it started, it read at once' );
+		$this->remove_maintenance();
+		$this->assertSame( $before, $this->site(), 'the control: the other file gone, the site as it was' );
+		$seams = count( $this->seams );
+
+		// The tick that would enter the site does not read it: failed before the first change, each time.
+		foreach ( array( 'the first time', 'retried, not read again' ) as $round => $when ) {
+			if ( $round > 0 ) {
+				$this->assertNotNull( $this->actions()->retry( $job->id ), $when );
+			}
+			$this->proof_waits = array();
+			$this->unread_tick( $job );
+			$now = Plugin::instance()->jobs()->find( $job->id );
+			$this->assertNotReadBack( $now, $when );
+			$this->assertSame( 'ready', $now->cursor['phase'] ?? '', $when . ': where a retry comes back to, the site not recorded as entered' );
+			$this->assertSame( Job::SITE_UNTOUCHED, $now->site_state, $when );
+			$this->assertSame( $before, $this->site(), $when . ': the site is as it was' );
+			$this->assertSame( $seams, count( $this->seams ), $when . ': the swap passed none of its seams' );
+		}
+
+		// Retried and read: it enters the site and ends.
+		$this->assertNotNull( $this->actions()->retry( $job->id ) );
+		$this->proof_waits = array();
+		$done              = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
+		$this->assertContains( 'entered', $this->seams, 'the control: a swap that enters passes that seam' );
+		$this->assertSame( array(), $this->proof_waits, 'read at once' );
+		$this->assertRestored( $before );
+	}
+
 	public function test_an_undo_whose_connection_does_not_read_it_fails_before_it_changes_the_site_and_a_retry_that_reads_it_undoes(): void {
 		$this->proof_waits();
 		$this->register_type();
@@ -237,7 +278,12 @@ final class SameDataSwapTest extends SwapTestCase {
 		$this->assertSame( Job::UNDONE, $undone->status, $undone->last_error . ' ' . $undone->progress_message );
 		$told = $this->actions()->redo( $job->id, '' );
 		$this->assertTrue( $this->actions()->redo( $job->id, $told['code'] )['ok'] );
-		// The time a redo can be made in runs out before a run takes it up (the swap's clock).
+		// The control, within its time: the same tick asks the proof, which fails it (the waits are recorded).
+		$this->proof_waits = array();
+		$this->unread_tick( $job );
+		$this->assertNotReadBack( Plugin::instance()->jobs()->find( $job->id ), 'within its time', sprintf( SameData::CANCEL_REDO, $job->id ) );
+		$this->assertNotNull( $this->actions()->retry( $job->id ) );
+		// The time a redo can be made in runs out before a run takes it up again (the swap's clock).
 		$this->clock_offset = Undo::WINDOW_SECONDS + 3600;
 		$this->proof_waits  = array();
 		$this->unread_tick( $job );
@@ -246,8 +292,6 @@ final class SameDataSwapTest extends SwapTestCase {
 		$this->assertStringContainsString( 'and that time ran out', $now->progress_message . ' ' . $now->last_error );
 		$this->assertSame( array(), $this->proof_waits, 'the proof was not asked' );
 		$this->assertSame( $before, $this->site() );
-		// A failed redo does not hold the site: nothing is told to a new job.
-		$this->assertSame( '', $this->held_reason() );
 	}
 
 	public function test_an_undo_whose_time_ran_out_is_given_up_without_the_proof(): void {
@@ -255,7 +299,12 @@ final class SameDataSwapTest extends SwapTestCase {
 		list( $job, , $restored ) = $this->restored();
 		$told                     = $this->actions()->undo( $job->id, '' );
 		$this->assertTrue( $this->actions()->undo( $job->id, $told['code'] )['ok'] );
-		// The time it can be undone in runs out before a run takes the undo up.
+		// The control, within its time: the same tick asks the proof, which fails it (the waits are recorded).
+		$this->proof_waits = array();
+		$this->unread_tick( $job );
+		$this->assertNotReadBack( Plugin::instance()->jobs()->find( $job->id ), 'within its time', sprintf( SameData::CANCEL_UNDO, $job->id ) );
+		$this->assertNotNull( $this->actions()->retry( $job->id ) );
+		// The time it can be undone in runs out before a run takes the undo up again.
 		$wpdb->update( Schema::jobs_table(), array( 'committed_at' => time() - Undo::WINDOW_SECONDS - 60 ), array( 'id' => $job->id ) );
 		$this->proof_waits = array();
 		// A tick the restore's own connection does not read: the proof would fail it (the tests above), and is not asked.
@@ -276,6 +325,10 @@ final class SameDataSwapTest extends SwapTestCase {
 		$told = $this->actions()->undo( $job->id, '' );
 		$this->assertTrue( $told['ok'], $told['message'] );
 		$this->assertTrue( $this->actions()->undo( $job->id, $told['code'] )['ok'] );
+		// The control of what a new job is told: an undo failed the same way holds the site, and is named.
+		$this->unread_tick( $job );
+		$this->assertStringContainsString( sprintf( 'Restore job %d stopped partway through and holds the site', $job->id ), $this->held_reason() );
+		$this->assertNotNull( $this->actions()->retry( $job->id ) );
 		$undone = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
 		$this->assertSame( Job::UNDONE, $undone->status, $undone->last_error . ' ' . $undone->progress_message );
 		$this->assertSame( $before, $this->site(), 'the control: undone' );
@@ -296,6 +349,7 @@ final class SameDataSwapTest extends SwapTestCase {
 			$this->assertSame( Job::SITE_UNTOUCHED, $now->site_state, $when );
 			$this->assertSame( $before, $this->site(), $when . ': the site stays as the undo left it' );
 			$this->assertSame( $seams, count( $this->seams ), $when . ': the redo passed none of its seams' );
+			$this->assertSame( '', $this->held_reason(), $when . ': a failed redo has not changed the site and does not hold it against a new job' );
 		}
 
 		$this->assertNotNull( $this->actions()->retry( $job->id ) );

@@ -18,6 +18,7 @@ use WPCheckpoint\Restore\Loader;
 use WPCheckpoint\Restore\Maintenance;
 use WPCheckpoint\Restore\SelfCheck;
 use WPCheckpoint\Restore\Queries;
+use WPCheckpoint\Restore\NotReadBack;
 use WPCheckpoint\Restore\SameData;
 use WPCheckpoint\Restore\OtherEntries;
 use WPCheckpoint\Restore\RestoreFiles;
@@ -251,6 +252,12 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	const UNVERIFIED_KIND     = 'restored_site_unchecked';
 
 	/**
+	 * The same question asked again after it was answered "undo" and the restore's own connection did not read what
+	 * WordPress had written (Restore\SameData): the undo could not be made, the answer does not stand (unread()).
+	 */
+	const UNVERIFIED_UNREAD_KIND = 'restored_site_unchecked_undo_unread';
+
+	/**
 	 * The question asked when this plugin's own state could not be carried back on an undo after the restored site was
 	 * let out (carry_back()), before anything was put back: put the site back without it (PUT_BACK: the rows listed in
 	 * RestoreFiles::CARRY_BACK are lost), or keep the restored site and give the undo up (RestoreJob::KEEP). No
@@ -259,6 +266,20 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	const CARRY_QUESTION = 'carry_back';
 	const CARRY_KIND     = 'carry_back_failed';
 	const PUT_BACK       = 'put_back';
+
+	/**
+	 * The same question asked again after it was answered "put back" and the restore's own connection did not read
+	 * what WordPress had written (Restore\SameData): the site could not be put back, the answer does not stand.
+	 */
+	const CARRY_UNREAD_KIND = 'carry_back_failed_put_back_unread';
+
+	/**
+	 * A question asked again after its answer could not be acted on (unread()) => the question it is asked again for.
+	 */
+	const UNREAD_KINDS = array(
+		self::UNVERIFIED_UNREAD_KIND => self::UNVERIFIED_KIND,
+		self::CARRY_UNREAD_KIND      => self::CARRY_KIND,
+	);
 
 	/**
 	 * The question asked when this plugin's own state could not be carried into the restored copy on a redo (wp
@@ -769,10 +790,10 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 */
 	private function start( JobContext $context, Queries $db ): array {
 		$this->cli_only( 'start' );
-		// Once more where the swap starts, before the site is entered (the platform check proved it before anything was
-		// made): the swap renames over this connection, and the row that says so is written through $wpdb. Proved here
-		// (and by every other entry that changes the site from a state it can stay in, SameData), not again by the later
-		// ticks of the same swap.
+		// Once more where the swap starts (the platform check proved it before anything was made): the swap renames over
+		// this connection, and the row that says so is written through $wpdb. Here it stops a swap before the work of its
+		// judging and counting; the proof that counts is the one right before the first change of the site (swap()), in
+		// the tick that enters it, which may be a later one (a wait for someone else's maintenance file, a retry).
 		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 		$work = $context->work_path();
 		try {
@@ -1065,6 +1086,11 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			'mark'    => $cursor['mark'],
 		) + self::redo_keys( $cursor ) + array_intersect_key( $cursor, array( 'carry' => true ) );
 		$cursor = array( 'phase' => 'enter' ) + $base;
+		// Right before the first change of the site (the write that records it as entered, then the maintenance file):
+		// where the swap started (start()), or the redo (redo()), may be a wait or a failure and days ago. Not read fails
+		// the job where it is, nothing changed, for a retry that comes back here. The ticks after this one do not prove it
+		// again: the site is entered then.
+		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null, $redo > 0 ? sprintf( SameData::CANCEL_REDO, $context->job()->id ) : '' );
 		try {
 			$context->checkpoint( $cursor, 20, __( 'Swapping in the restored site', 'wp-checkpoint' ) );
 		} catch ( RedoCancelled $e ) {
@@ -1982,12 +2008,18 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			$context,
 			$cursor,
 			array(
-				array(
-					'id'      => self::CARRY_QUESTION,
-					'kind'    => self::CARRY_KIND,
-					'count'   => null === $names ? 0 : count( $names ),
-					'file'    => RestoreFiles::CARRY_BACK,
-					'choices' => array( self::PUT_BACK, RestoreJob::KEEP ),
+				self::again(
+					$cursor,
+					array(
+						'id'      => self::CARRY_QUESTION,
+						'kind'    => self::CARRY_KIND,
+						'count'   => null === $names ? 0 : count( $names ),
+						'file'    => RestoreFiles::CARRY_BACK,
+						'choices' => array( self::PUT_BACK, RestoreJob::KEEP ),
+					),
+					array(
+						'kind' => self::CARRY_UNREAD_KIND,
+					)
 				),
 			),
 			__( 'Waiting for your decision on 1 question', 'wp-checkpoint' )
@@ -2008,7 +2040,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 */
 	private function carry_asked( JobContext $context, Queries $db, array $cursor ): StepResult {
 		$this->cli_only( 'carry_asked' );
-		$answer = $context->options()['answers'][ self::CARRY_QUESTION ] ?? null;
+		$answer = self::given( $context, $cursor, self::CARRY_QUESTION );
 		$at     = $context->job()->committed_at;
 		$why    = '';
 		if ( self::putting_back( $cursor ) ) {
@@ -2034,8 +2066,16 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		}
 		if ( self::PUT_BACK === $answer ) {
 			// The site is still as the swap left it (the carry comes before the first rename), maybe days after the swap:
-			// proved before the direction is recorded. Not read fails the job where it is, the answer kept, for a retry.
-			SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
+			// proved before the direction is recorded. Not read, the answer does not stand and the question is asked
+			// again, saying so (unread()): the other answer is the way out.
+			try {
+				SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
+			} catch ( NotReadBack $e ) {
+				$cursor = $this->unread( $context, $cursor, 88, 'carry_unread_recorded' );
+				$answer = null;
+			}
+		}
+		if ( self::PUT_BACK === $answer ) {
 			$cursor = array(
 				'phase'   => 'reverse',
 				'attempt' => $cursor['attempt'],
@@ -2802,16 +2842,18 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			// otherwise wait on).
 			throw $this->give_up_redo( $context, $cursor, __( 'It was cancelled.', 'wp-checkpoint' ) );
 		}
-		if ( ! Redo::within_window( self::redo_at( $cursor ), $this->now() ) ) {
+		$now = $this->now(); // Read once: the guard and redo_check() must say the same of the window.
+		if ( ! Redo::within_window( self::redo_at( $cursor ), $now ) ) {
 			// Before the proof: giving the redo up needs nothing of the restore's own connection (redo_check() says why
 			// without asking it anything).
-			throw $this->give_up_redo( $context, $cursor, $this->redo_check( $context, $db, $cursor ) );
+			throw $this->give_up_redo( $context, $cursor, $this->redo_check( $context, $db, $cursor, $now ) );
 		}
-		// Before the redo changes anything, as where a swap starts. Not read fails the job where it is (the site stays as
-		// the undo left it), for a retry that comes back here; it does not give the redo up. A redo that waits (for
-		// someone else's maintenance file) proves it again in every tick until it starts.
+		// Before the redo's own checks read anything over this connection, as where a swap starts, in every tick of a redo
+		// that waits (for someone else's maintenance file). Not read fails the job where it is (the site stays as the undo
+		// left it), for a retry that comes back here; it does not give the redo up. The proof right before the first
+		// change of the site is swap()'s, in the tick that enters it.
 		SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null, sprintf( SameData::CANCEL_REDO, $context->job()->id ) );
-		$why = $this->redo_check( $context, $db, $cursor );
+		$why = $this->redo_check( $context, $db, $cursor, $now );
 		if ( '' !== $why ) {
 			throw $this->give_up_redo( $context, $cursor, $why );
 		}
@@ -2840,12 +2882,13 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * @param JobContext           $context Context.
 	 * @param Queries              $db      Connection.
 	 * @param array<string, mixed> $cursor  Cursor ("redo", "redo_ask").
+	 * @param int                  $now     The time, as the caller read it.
 	 * @return string
 	 */
-	private function redo_check( JobContext $context, Queries $db, array $cursor ): string {
+	private function redo_check( JobContext $context, Queries $db, array $cursor, int $now ): string {
 		$this->cli_only( 'redo_check' );
 		$at = self::redo_at( $cursor );
-		if ( ! Redo::within_window( $at, $this->now() ) ) {
+		if ( ! Redo::within_window( $at, $now ) ) {
 			/* translators: 1: days, 2: date and time of the undo (UTC) */
 			return sprintf( __( 'a redo can be made for %1$d days after the undo (%2$s UTC), and that time ran out.', 'wp-checkpoint' ), (int) ( Undo::WINDOW_SECONDS / 86400 ), gmdate( 'Y-m-d H:i', $at ) );
 		}
@@ -2930,6 +2973,75 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		$cursor['carry'] = 'skip';
 		$context->checkpoint( $cursor, 5, __( 'Getting ready to swap the restored copy back in', 'wp-checkpoint' ) );
 		return $this->redo( $context, $db, $cursor );
+	}
+
+	/**
+	 * The answer to the question of a restored site that could not be checked, or of an undo's carry that failed: as the
+	 * options have it while the cursor records no asking of its own (the first asking, and every cursor written before
+	 * there was one); once it does ("ask": the question was asked again, unread()), only an answer given to that asking
+	 * (JobRepository::answer() records which asking an answer was given to, in its write). Null when there is none.
+	 *
+	 * @param JobContext           $context Context.
+	 * @param array<string, mixed> $cursor  Cursor ("committed" at "ask", "carry_ask").
+	 * @param string               $id      The question.
+	 * @return mixed
+	 */
+	private static function given( JobContext $context, array $cursor, string $id ) {
+		$options = $context->options();
+		$ask     = (string) ( $cursor['ask'] ?? '' );
+		if ( '' !== $ask && (string) ( $options[ JobRepository::ANSWERED ][ $id ] ?? '' ) !== $ask ) {
+			return null;
+		}
+		return $options['answers'][ $id ] ?? null;
+	}
+
+	/**
+	 * How often the cursor's question was asked again because its answer could not be acted on (unread()).
+	 *
+	 * @param array<string, mixed> $cursor Cursor.
+	 * @return int
+	 */
+	public static function unread_count( array $cursor ): int {
+		return max( 0, (int) ( $cursor['unread'] ?? 0 ) );
+	}
+
+	/**
+	 * A question as it is asked now: as it is, or, asked again because its answer could not be acted on (unread()), with
+	 * what that changes of it (its kind).
+	 *
+	 * @param array<string, mixed> $cursor   Cursor.
+	 * @param array<string, mixed> $question The question.
+	 * @param array<string, mixed> $again    What it is asked again with.
+	 * @return array<string, mixed>
+	 */
+	private static function again( array $cursor, array $question, array $again ): array {
+		return self::unread_count( $cursor ) > 0 ? array_replace( $question, $again ) : $question;
+	}
+
+	/**
+	 * An answer to undo, or to put the site back, that could not be acted on: the restore's own connection did not read
+	 * what WordPress had written (Restore\SameData), and nothing was changed. The job does not fail and the answer does
+	 * not stand: the cursor, where it is, records a new asking ("ask", never the one before: it carries the count) and
+	 * that the question is asked again for this ("unread", the count), in one write; the caller then asks the question
+	 * again, as its "unread" kind, which says what was seen and that the other answer is the way out.
+	 *
+	 * A run that dies before the write finds the answer standing and proves it again. One that dies after it, before
+	 * the question is written (the Runner's write), finds an asking no answer was given to, and asks.
+	 *
+	 * @param JobContext           $context Context.
+	 * @param array<string, mixed> $cursor  Cursor ("committed" at "ask", "carry_ask").
+	 * @param int                  $percent The progress to record.
+	 * @param string               $point   The seam after the write.
+	 * @return array<string, mixed> The cursor as recorded.
+	 */
+	private function unread( JobContext $context, array $cursor, int $percent, string $point ): array {
+		$count            = self::unread_count( $cursor ) + 1;
+		$cursor['unread'] = $count;
+		$cursor['ask']    = $this->random() . '.' . $count;
+		$context->checkpoint( $cursor, $percent, __( 'Waiting for your decision on 1 question', 'wp-checkpoint' ) );
+		$this->at( $point );
+		$context->logger()->warning( 'The answer could not be acted on: the restore\'s own database connection did not read what WordPress had just written for this job. Nothing was changed; the question is asked again', array( 'times' => $count ) );
+		return $cursor;
 	}
 
 	/**
@@ -3023,6 +3135,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * @return StepResult
 	 * @throws TransientFailure When the maintenance file cannot be taken down yet.
 	 * @throws \RuntimeException When the position is not one this version wrote (not FINAL: the job holds the site).
+	 * @throws NotReadBack When an undo no answer stands behind cannot be proved (a failure that can be retried).
 	 */
 	private function after( JobContext $context, Queries $db, array $cursor ): StepResult {
 		$this->cli_only( 'after' );
@@ -3142,7 +3255,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 					// cron mark written, the file taken down), and whether to keep it is asked before the end, unless the
 					// policy or an answer says it. Undone after it was let out: what was written on it since is gone (the question says so),
 					// and the file is held again before the first rename (reverse()).
-					$choice = $this->unverified_choice( $context, true );
+					$choice = $this->unverified_choice( $context, true, $cursor );
 					if ( RestoreJob::UNDO === $choice && Maintenance::OTHER === $this->maintenance( $cursor )->state() ) {
 						// The site is live: someone else's file (an update in progress, or one left by an update that
 						// stopped, or by an earlier restore) is waited out before the undo is recorded, so nothing is
@@ -3153,9 +3266,21 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 						}
 					}
 					if ( RestoreJob::UNDO === $choice ) {
-						// The restored site was let out, days ago maybe: proved before the direction is recorded. Not read
-						// fails the job where it is (the restored site stays, the answer kept), for a retry.
-						SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
+						// The restored site was let out, days ago maybe: proved before the direction is recorded. Not read,
+						// an answer does not stand and the question is asked again, saying so (unread()): "keep" is the way
+						// out. Not read with no answer behind the choice (a policy; the policy's undo is made before the
+						// site is let out, so this is not reached with one): the job fails where it is, for a retry.
+						try {
+							SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
+						} catch ( NotReadBack $e ) {
+							if ( RestoreJob::UNDO !== self::given( $context, $cursor, self::UNVERIFIED_QUESTION ) ) {
+								throw $e;
+							}
+							$cursor = $this->unread( $context, $cursor, 90, 'unverified_unread_recorded' );
+							$choice = 'ask';
+						}
+					}
+					if ( RestoreJob::UNDO === $choice ) {
 						$context->logger()->warning( 'The restored site could not be checked; the swap is undone as chosen' );
 						throw $this->reverse( $context, $db, $cursor, self::UNDONE, '', true );
 					}
@@ -3169,17 +3294,23 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 							$context,
 							$cursor,
 							array(
-								array(
-									'id'      => self::UNVERIFIED_QUESTION,
-									'kind'    => self::UNVERIFIED_KIND,
-									'choices' => array( RestoreJob::KEEP, RestoreJob::UNDO ),
+								self::again(
+									$cursor,
+									array(
+										'id'      => self::UNVERIFIED_QUESTION,
+										'kind'    => self::UNVERIFIED_KIND,
+										'choices' => array( RestoreJob::KEEP, RestoreJob::UNDO ),
+									),
+									array(
+										'kind' => self::UNVERIFIED_UNREAD_KIND,
+									)
 								),
 							),
 							__( 'Waiting for your decision on 1 question', 'wp-checkpoint' )
 						);
 					}
 					$context->logger()->warning( 'The restored site could not be checked; it is kept as chosen' );
-					unset( $cursor['unverified'] );
+					unset( $cursor['unverified'], $cursor['ask'], $cursor['unread'] );
 					$cursor['post'] = 'exit';
 					break;
 				case 'exit':
@@ -3701,14 +3832,16 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * What to do with a restored site that could not be checked: the answer to the question (when $answers), else the
 	 * restore policy ("keep", "undo", or "ask").
 	 *
-	 * @param JobContext $context Context.
-	 * @param bool       $answers Whether an answer counts.
+	 * @param JobContext           $context Context.
+	 * @param bool                 $answers Whether an answer counts.
+	 * @param array<string, mixed> $cursor  Cursor: an answer counts when it was given to the asking it records (given()).
 	 * @return string
 	 */
-	private function unverified_choice( JobContext $context, bool $answers ): string {
+	private function unverified_choice( JobContext $context, bool $answers, array $cursor = array() ): string {
 		$options = $context->options();
-		if ( $answers && isset( $options['answers'][ self::UNVERIFIED_QUESTION ] ) && is_string( $options['answers'][ self::UNVERIFIED_QUESTION ] ) ) {
-			return $options['answers'][ self::UNVERIFIED_QUESTION ];
+		$answer  = $answers ? self::given( $context, $cursor, self::UNVERIFIED_QUESTION ) : null;
+		if ( is_string( $answer ) ) {
+			return $answer;
 		}
 		try {
 			return (string) ( RestoreJob::options( $options )['policy'][ RestoreJob::UNVERIFIED ] ?? 'ask' );

@@ -210,7 +210,8 @@ final class PutBack {
 		try {
 			$rows = $db->rows( 'SELECT ' . PutBackEvidence::bytes_select() . ' FROM ' . \WPCheckpoint\Database\SqlWriter::identifier( $this->repository->jobs_table() ) . ' WHERE id = ?', array( (string) $id ) );
 		} catch ( \WPCheckpoint\Restore\StatementFailed $e ) {
-			// Refused: no such table there (or none this connection may read) is not the row WordPress reads.
+			// No jobs table in the database this connection reads: not the row WordPress reads. Refused for any other
+			// reason (no privilege on the table, say): not known.
 			return \WPCheckpoint\Restore\SameData::NO_SUCH_TABLE === (int) $e->getCode() ? 'differs' : 'unknown';
 		} catch ( \RuntimeException $e ) {
 			return 'unknown';
