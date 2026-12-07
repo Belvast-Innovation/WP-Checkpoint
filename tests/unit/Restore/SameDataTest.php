@@ -183,7 +183,9 @@ final class SameDataTest extends TestCase {
 			}
 		);
 		$took = microtime( true ) - $started;
-		$this->assertGreaterThanOrEqual( SameData::WAITS_MS[0] / 1000, $took, 'it waited before the second read' );
+		// The lower bound is nine tenths of the wait: what it guards against is a wrong unit (a thousand times off), not
+		// the error of a timer, and a sleep may be measured a little short of what was asked (0.1995 s for 0.2 s was seen).
+		$this->assertGreaterThanOrEqual( 0.9 * SameData::WAITS_MS[0] / 1000, $took, 'it waited before the second read' );
 		$this->assertLessThan( SameData::WAITS_MS[1] / 1000 + SameData::WAITS_MS[0] / 1000 + 5, $took, 'and not the later waits (a loaded machine may add seconds, not the hours a wrong unit would)' );
 	}
 
