@@ -1773,4 +1773,118 @@ final class UndoTest extends SwapTestCase {
 		$this->assertSame( Job::COMPLETED, $kept->status, (string) $kept->last_error );
 		$this->assertSame( $after, $this->site(), 'the restored site stays' );
 	}
+
+	/**
+	 * The job's row, every column, as the database has it.
+	 *
+	 * @param int $id Job id.
+	 * @return array<string, mixed>
+	 */
+	private function whole_row( int $id ): array {
+		global $wpdb;
+		$wpdb->query( 'COMMIT' );
+		return (array) $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . Schema::jobs_table() . ' WHERE id = %d', $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+	}
+
+	public function test_an_answer_left_in_the_options_is_not_taken_by_a_run_that_finds_the_carrys_question_not_written(): void {
+		list( $job, $before, $after ) = $this->asked_about_the_carry();
+		$ask                          = (string) ( $job->cursor['ask'] ?? '' );
+		$this->assertNotSame( '', $ask, 'the first asking records itself' );
+		$this->assertContains( 'carry_ask_recorded', $this->seams, 'the control: the seam between the two writes was passed' );
+		// An answer to put the site back, given to another asking, is in the options (as a put-back claimed over an
+		// asking leaves one); and the run died after it recorded this asking, before it wrote the question.
+		$options                           = $job->options;
+		$options['answers']                = array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK );
+		$options[ JobRepository::ANSWERED ] = array( SwapStep::CARRY_QUESTION => 'another asking' );
+		$this->set( $job->id, array( 'options_json' => wp_json_encode( $options ) ) );
+		$this->question_not_written( $job );
+		$seams = count( $this->seams );
+		$again = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::PAUSED, $again->status, 'asked, not put back on an answer given to another asking: ' . $again->last_error );
+		$this->assertSame( array( SwapStep::CARRY_QUESTION ), array_column( $again->questions, 'id' ) );
+		$this->assertSame( $ask, $again->cursor['ask'] ?? null, 'the same asking' );
+		$this->assertNotContains( 'table_back', array_slice( $this->seams, $seams ), 'nothing put back' );
+		$this->assertSame( $after, $this->site(), 'the restored site stays' );
+		// An answer given to this asking is taken.
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK ) );
+		$done = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $done->status, (string) $done->last_error );
+		$this->assertSame( $before, $this->site(), 'the site as it was before the restore' );
+	}
+
+	public function test_an_undo_asked_about_its_carry_before_every_asking_recorded_itself_is_asked_again_and_then_takes_the_answer(): void {
+		list( $job, $before, $after ) = $this->asked_about_the_carry();
+		// The row as an earlier version left it: asking, its cursor without an asking.
+		$cursor = $job->cursor;
+		$this->assertArrayHasKey( 'ask', $cursor, 'the control: there is one to take out' );
+		unset( $cursor['ask'] );
+		$this->set( $job->id, array( 'cursor_json' => wp_json_encode( $cursor ) ) );
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK ) );
+		$answered = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( SwapStep::PUT_BACK, $answered->options['answers'][ SwapStep::CARRY_QUESTION ] ?? null, 'the control: answered' );
+		$this->assertArrayNotHasKey( SwapStep::CARRY_QUESTION, (array) ( $answered->options[ JobRepository::ANSWERED ] ?? array() ), 'given to no asking: the cursor recorded none' );
+		$seams = count( $this->seams );
+		$again = $this->cli_run( $answered );
+		$this->assertSame( Job::PAUSED, $again->status, 'asked again rather than put back on an answer given to no asking: ' . $again->last_error );
+		$this->assertSame( SwapStep::CARRY_KIND, $again->questions[0]['kind'] ?? '', 'as the question it is' );
+		$this->assertNotSame( '', (string) ( $again->cursor['ask'] ?? '' ), 'with an asking recorded now' );
+		$this->assertSame( array( 'carry_ask_recorded', 'carry_asked' ), array_slice( $this->seams, $seams ), 'recorded, asked, nothing put back' );
+		$this->assertSame( $after, $this->site(), 'the restored site stays' );
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK ) );
+		$done = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $done->status, (string) $done->last_error );
+		$this->assertSame( $before, $this->site() );
+	}
+
+	public function test_an_undo_asked_again_about_its_carry_is_not_cancelled_or_retried_and_a_failure_there_retried_asks_again(): void {
+		list( $job, , $after ) = $this->put_back_not_read();
+		$row                   = $this->whole_row( $job->id );
+		$this->assertSame( Job::PAUSED, $row['status'] ?? null, 'the control: the row is read' );
+
+		// Cancel: refused, said as what the job waits for (nothing was changed; keep gives the undo up), nothing written.
+		$cancel = $this->actions()->cancel( $job->id );
+		$this->assertSame( 'undo_carry_asks', $cancel['reason'] ?? null );
+		$this->assertContains( 'undo_carry_asks', \WPCheckpoint\Jobs\JobActions::CANCEL_REFUSED );
+		$said = \WPCheckpoint\Rest\JobsController::cancel_message( 'undo_carry_asks' );
+		$this->assertStringContainsString( 'The undo has not changed the site: it asks how to go on, and it is not cancelled.', $said );
+		$this->assertStringContainsString( 'keep gives the undo up', $said );
+		$this->assertStringNotContainsString( 'has started changing the site', $said );
+		$this->assertSame( $row, $this->whole_row( $job->id ), 'the row is as it was' );
+
+		// Retry: refused (it has not failed), nothing written.
+		$refused = null;
+		try {
+			$this->actions()->retry( $job->id );
+		} catch ( \WPCheckpoint\Jobs\InvalidTransition $e ) {
+			$refused = $e;
+		}
+		$this->assertNotNull( $refused, 'a job that asks is not retried' );
+		$this->assertSame( $row, $this->whole_row( $job->id ), 'the row is as it was' );
+
+		// Failed where it asks again, then retried: the asking stays, the question is asked again as the same asking,
+		// the answer that did not stand is not taken.
+		$this->question_not_written( $job );
+		$this->set(
+			$job->id,
+			array(
+				'status'       => Job::FAILED,
+				'last_error'   => 'simulated',
+				'finished_at'  => time(),
+				'lock_token'   => '',
+				'locked_until' => 0,
+			)
+		);
+		$this->assertSame( 'undo_failed', $this->actions()->cancel( $job->id )['reason'] ?? null, 'failed there, a cancel says it is retried' );
+		$this->assertNotNull( $this->actions()->retry( $job->id ) );
+		$retried = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( array( $job->cursor['ask'], 1 ), array( $retried->cursor['ask'] ?? null, $retried->cursor['unread'] ?? null ), 'the retry keeps the asking' );
+		$this->assertSame( SwapStep::PUT_BACK, $retried->options['answers'][ SwapStep::CARRY_QUESTION ] ?? null, 'the control: the answer is still in the options' );
+		$seams = count( $this->seams );
+		$again = $this->cli_run( $retried );
+		$this->assertSame( Job::PAUSED, $again->status, (string) $again->last_error );
+		$this->assertSame( SwapStep::CARRY_UNREAD_KIND, $again->questions[0]['kind'] ?? '' );
+		$this->assertSame( $job->cursor['ask'], $again->cursor['ask'] ?? null );
+		$this->assertNotContains( 'table_back', array_slice( $this->seams, $seams ), 'nothing put back' );
+		$this->assertSame( $after, $this->site() );
+	}
 }
