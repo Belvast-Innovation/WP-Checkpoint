@@ -2313,7 +2313,7 @@ final class JobRepository implements RunnerRepository {
 		}
 		if ( in_array( $phase, array( 'undone_ask', 'redo_ask', 'carry_ask', 'committed' ), true ) && is_string( $job->cursor['ask'] ?? null ) ) {
 			// Which asking these answers were given to: the step takes them for that asking only (SwapStep::answered(),
-			// and SwapStep::given() for a question asked again after its answer could not be acted on).
+			// every asking of the swap records one).
 			foreach ( array_keys( $answers ) as $id ) {
 				$options[ self::ANSWERED ][ $id ] = $job->cursor['ask'];
 			}

@@ -1978,6 +1978,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			'reason'  => (string) ( $cursor['reason'] ?? self::ASKED ),
 			'check'   => (string) ( $cursor['check'] ?? '' ),
 			'out'     => true,
+			'ask'     => $this->random(), // This asking: an answer counts only when it was given to it (answered()).
 		) + array_intersect_key( $cursor, array_flip( array( 'evidence', 'evidence_sum', 'ends' ) ) ); // A put-back's: keep puts the job back from it.
 
 		$context->checkpoint( $cursor, 88, __( 'Waiting for your decision on 1 question', 'wp-checkpoint' ) );
@@ -2040,7 +2041,8 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 */
 	private function carry_asked( JobContext $context, Queries $db, array $cursor ): StepResult {
 		$this->cli_only( 'carry_asked' );
-		$answer = self::given( $context, $cursor, self::CARRY_QUESTION );
+		$cursor = $this->asking( $context, $cursor, 88, 'carry_ask_recorded' );
+		$answer = self::answered( $context->options(), $cursor, self::CARRY_QUESTION );
 		$at     = $context->job()->committed_at;
 		$why    = '';
 		if ( self::putting_back( $cursor ) ) {
@@ -2797,7 +2799,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 */
 	private function undone_asked( JobContext $context, Queries $db, array $cursor ): StepResult {
 		$this->cli_only( 'undone_asked' );
-		$answer = self::answered( $context, $cursor, self::AFTER_UNDO_QUESTION );
+		$answer = self::answered( $context->options(), $cursor, self::AFTER_UNDO_QUESTION );
 		$at     = (int) ( $cursor['undone_at'] ?? 0 );
 		if ( RestoreJob::KEEP === $answer ) {
 			$context->logger()->warning( 'The site as put back by the undo was kept, as chosen' );
@@ -2962,7 +2964,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 */
 	private function redo_asked( JobContext $context, Queries $db, array $cursor ): StepResult {
 		$this->cli_only( 'redo_asked' );
-		$answer = self::answered( $context, $cursor, self::REDO_CARRY_QUESTION );
+		$answer = self::answered( $context->options(), $cursor, self::REDO_CARRY_QUESTION );
 		if ( RestoreJob::KEEP === $answer ) {
 			throw $this->give_up_redo( $context, $cursor, __( 'It was given up as chosen.', 'wp-checkpoint' ) );
 		}
@@ -2973,26 +2975,6 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		$cursor['carry'] = 'skip';
 		$context->checkpoint( $cursor, 5, __( 'Getting ready to swap the restored copy back in', 'wp-checkpoint' ) );
 		return $this->redo( $context, $db, $cursor );
-	}
-
-	/**
-	 * The answer to the question of a restored site that could not be checked, or of an undo's carry that failed: as the
-	 * options have it while the cursor records no asking of its own (the first asking, and every cursor written before
-	 * there was one); once it does ("ask": the question was asked again, unread()), only an answer given to that asking
-	 * (JobRepository::answer() records which asking an answer was given to, in its write). Null when there is none.
-	 *
-	 * @param JobContext           $context Context.
-	 * @param array<string, mixed> $cursor  Cursor ("committed" at "ask", "carry_ask").
-	 * @param string               $id      The question.
-	 * @return mixed
-	 */
-	private static function given( JobContext $context, array $cursor, string $id ) {
-		$options = $context->options();
-		$ask     = (string) ( $cursor['ask'] ?? '' );
-		if ( '' !== $ask && (string) ( $options[ JobRepository::ANSWERED ][ $id ] ?? '' ) !== $ask ) {
-			return null;
-		}
-		return $options['answers'][ $id ] ?? null;
 	}
 
 	/**
@@ -3045,25 +3027,49 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	}
 
 	/**
-	 * The answer to a redo's question or an undo's question about the site it put back, when it was given to the asking
-	 * the cursor records ("ask"; JobRepository::answer() records which asking an answer was given to, in its write): an
-	 * answer left from an earlier asking (an earlier undo of the same job, or an answer voided because the rows it was
-	 * about changed) is not taken for a new one, even by a run that finds the position recorded and the question not
-	 * written yet (the two are separate writes). Null when there is none for this asking.
+	 * The answer to one of the swap's questions (of a restored site that could not be checked, of an undo's carry that
+	 * failed, of a redo's carry, of the site an undo put back), when it was given to the asking the cursor records
+	 * ("ask": every asking records one in the write that records its position, and JobRepository::answer() records which
+	 * asking an answer was given to, in its write). An answer left in the options from an earlier asking (an earlier
+	 * undo or put-back of the same job, an answer that could not be acted on, unread(), or one voided because the rows
+	 * it was about changed) is not taken for a new one, even by a run that finds the position recorded and the question
+	 * not written yet (the two are separate writes). A cursor without an asking (written before every asking recorded
+	 * one) has no answer: the step records one and asks again. Null when there is none for this asking.
 	 *
-	 * @param JobContext           $context Context.
-	 * @param array<string, mixed> $cursor  Cursor ("undone_ask", "redo_ask").
+	 * The one place the answers to these questions are read (AnswerReadsTest).
+	 *
+	 * @param array<string, mixed> $options The job's options.
+	 * @param array<string, mixed> $cursor  Cursor ("committed" at "ask", "carry_ask", "undone_ask", "redo_ask").
 	 * @param string               $id      The question.
 	 * @return mixed
 	 */
-	private static function answered( JobContext $context, array $cursor, string $id ) {
-		$options = $context->options();
-		$ask     = (string) ( $cursor['ask'] ?? '' );
-		$given   = (string) ( $options[ JobRepository::ANSWERED ][ $id ] ?? '' );
+	public static function answered( array $options, array $cursor, string $id ) {
+		$ask   = (string) ( $cursor['ask'] ?? '' );
+		$given = (string) ( $options[ JobRepository::ANSWERED ][ $id ] ?? '' );
 		if ( '' === $ask || $given !== $ask ) {
 			return null;
 		}
 		return $options['answers'][ $id ] ?? null;
+	}
+
+	/**
+	 * A cursor that asks, with the asking it records: as it is, or, when it records none (written before every asking
+	 * recorded one), with a new one, written before the question is asked. No answer was given to an asking made here.
+	 *
+	 * @param JobContext           $context Context.
+	 * @param array<string, mixed> $cursor  Cursor ("committed" at "ask", "carry_ask").
+	 * @param int                  $percent The progress to record.
+	 * @param string               $point   The seam after the write.
+	 * @return array<string, mixed>
+	 */
+	private function asking( JobContext $context, array $cursor, int $percent, string $point ): array {
+		if ( is_string( $cursor['ask'] ?? null ) && '' !== $cursor['ask'] ) {
+			return $cursor;
+		}
+		$cursor['ask'] = $this->random();
+		$context->checkpoint( $cursor, $percent, __( 'Waiting for your decision on 1 question', 'wp-checkpoint' ) );
+		$this->at( $point );
+		return $cursor;
 	}
 
 	/**
@@ -3273,7 +3279,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 						try {
 							SameData::prove( $db, $context->fence(), array( $context, 'confirm_lease' ), $this->parts['pause_ms'] ?? null );
 						} catch ( NotReadBack $e ) {
-							if ( RestoreJob::UNDO !== self::given( $context, $cursor, self::UNVERIFIED_QUESTION ) ) {
+							if ( RestoreJob::UNDO !== self::answered( $context->options(), $cursor, self::UNVERIFIED_QUESTION ) ) {
 								throw $e;
 							}
 							$cursor = $this->unread( $context, $cursor, 90, 'unverified_unread_recorded' );
@@ -3287,6 +3293,8 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 					if ( RestoreJob::KEEP !== $choice ) {
 						// Open to visitors while it waits for the answer: the file let go would still answer with the
 						// maintenance page for up to ten minutes, so it comes down now (again on the way out).
+						// The asking is recorded before the question is written: an answer counts only for it (answered()).
+						$cursor = $this->asking( $context, $cursor, 90, 'unverified_ask_recorded' );
 						$this->flush( $context );
 						$this->take_down( $context, $cursor );
 						$this->at( 'asked' );
@@ -3834,12 +3842,12 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 *
 	 * @param JobContext           $context Context.
 	 * @param bool                 $answers Whether an answer counts.
-	 * @param array<string, mixed> $cursor  Cursor: an answer counts when it was given to the asking it records (given()).
+	 * @param array<string, mixed> $cursor  Cursor: an answer counts when it was given to the asking it records (answered()).
 	 * @return string
 	 */
 	private function unverified_choice( JobContext $context, bool $answers, array $cursor = array() ): string {
 		$options = $context->options();
-		$answer  = $answers ? self::given( $context, $cursor, self::UNVERIFIED_QUESTION ) : null;
+		$answer  = $answers ? self::answered( $options, $cursor, self::UNVERIFIED_QUESTION ) : null;
 		if ( is_string( $answer ) ) {
 			return $answer;
 		}
