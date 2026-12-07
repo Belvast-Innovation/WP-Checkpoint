@@ -480,14 +480,15 @@ final class JobActions {
 	}
 
 	/**
-	 * Whether a restore is at its question of a restored site that could not be checked (the site in place, open, and
-	 * the job waiting for the answer, or answered and not run yet): a cancel refused there says so.
+	 * Whether a restore asks its question of a restored site that could not be checked (the site in place, open, the
+	 * question on the job): a cancel refused there says so. At that position without the question (answered and not
+	 * run yet, or a policy decides and it never asks), it is said as before.
 	 *
 	 * @param Job $job Job.
 	 * @return bool
 	 */
 	private static function asks_of_restored( Job $job ): bool {
-		return SwapStep::ID === $job->step && Job::FAILED !== $job->status && array() === $job->unreadable_columns && 'committed' === ( $job->cursor['phase'] ?? '' ) && 'ask' === ( $job->cursor['post'] ?? '' );
+		return SwapStep::ID === $job->step && Job::FAILED !== $job->status && array() === $job->unreadable_columns && 'committed' === ( $job->cursor['phase'] ?? '' ) && 'ask' === ( $job->cursor['post'] ?? '' ) && $job->awaiting_answer();
 	}
 
 	/**
@@ -536,9 +537,10 @@ final class JobActions {
 		if ( 'undo' === ( $job->cursor['phase'] ?? '' ) ) {
 			return 0 !== $job->cancel_requested ? 'undo_requested' : null;
 		}
-		if ( 'carry_ask' === ( $job->cursor['phase'] ?? '' ) && Job::FAILED !== $job->status ) {
-			// At its question, the site still swapped: nothing was changed, and it is said as that (an undo's, where keep
-			// gives it up, or a put-back's, where what can be answered depends on where it is managed from).
+		if ( 'carry_ask' === ( $job->cursor['phase'] ?? '' ) && Job::FAILED !== $job->status && $job->awaiting_answer() ) {
+			// It asks, the site still swapped: nothing was changed, and it is said as that (an undo's, where keep gives
+			// it up, or a put-back's, where what can be answered depends on where it is managed from). At that position
+			// without the question on the job (answered and not run yet), it is said as an undo that goes on.
 			return SwapStep::putting_back( $job->cursor ) ? 'put_back_asks' : 'undo_carry_asks';
 		}
 		return SwapStep::undoing( $job->cursor ) ? $undoing : 'undo_given_up';

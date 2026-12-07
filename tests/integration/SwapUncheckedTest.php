@@ -112,7 +112,9 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->assertStringContainsString( 'The restored site could not be checked after the swap: the home page answered HTTP 404.', $text );
 		$this->assertStringContainsString( 'everything written on the site since the swap', $text, 'what undoing costs' );
 		$this->assertStringContainsString( sprintf( 'Restore job %d waits for an answer: whether to keep the restored site', $job->id ), implode( "\n", Plugin::instance()->half_swapped_warnings() ), 'WP-CLI says what it waits for' );
+		$this->assertSame( 'restored_asks', Plugin::instance()->job_actions()->cancel( $job->id )['reason'] ?? null, 'while it asks, a cancel says so' );
 		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'keep' ) );
+		$this->assertSame( 'swapped', Plugin::instance()->job_actions()->cancel( $job->id )['reason'] ?? null, 'answered and not run yet: there is no question to point to' );
 		$done = $this->through( $job );
 		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
 		$this->assertRestored( $before );

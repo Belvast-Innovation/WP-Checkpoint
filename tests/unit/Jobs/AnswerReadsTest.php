@@ -15,8 +15,12 @@ use Yoast\PHPUnitPolyfills\TestCases\TestCase;
  * is an answer to one of the swap's questions taken out of the options by its id, whether the id is written as the
  * constant or as its text (a statement that only forgets one, unset(), is none).
  *
- * Not seen: the answers reached under another name than the key (a variable holding the options' answers and read by
- * a swap question's id is seen only when the id is on the same line as the key).
+ * A variable that holds the answers and is read by a swap question's id is seen as well: every subscript that is one
+ * of those ids written as its constant is registered with why it is not the options' answers (BY_ID).
+ *
+ * Not seen: a variable that holds the answers read by an id written as its text, the key or the id reached through a
+ * variable or a constant of another name, and functions that take the
+ * whole array apart (array_column(), array_intersect_key()).
  */
 final class AnswerReadsTest extends TestCase {
 
@@ -100,6 +104,58 @@ final class AnswerReadsTest extends TestCase {
 		$this->assertSame( array(), $all, 'read through SwapStep::answered() instead' );
 	}
 
+	/**
+	 * File => on how many lines something is read by the id of one of the swap's questions (a subscript that is the
+	 * id's constant; unset() is none), and why that is not the options' answers.
+	 */
+	const BY_ID = array(
+		'src/Jobs/JobRepository.php' => array( 4, 'answer(): the answers being given now (its argument, checked against the questions on the row), before they are in the options' ),
+		'src/Jobs/JobActions.php'    => array( 1, 'answer(): the answers being given now, to say a put-back was given up' ),
+	);
+
+	public function test_nothing_else_is_read_by_the_id_of_a_question_of_the_swap(): void {
+		$root  = dirname( __DIR__, 3 );
+		$found = array();
+		foreach ( self::files( $root ) as $file ) {
+			$count = count( self::subscripts( (string) file_get_contents( $root . '/' . $file ) ) );
+			if ( $count > 0 ) {
+				$found[ $file ] = $count;
+			}
+		}
+		ksort( $found );
+		$registered = array_map(
+			static function ( array $entry ): int {
+				return $entry[0];
+			},
+			self::BY_ID
+		);
+		ksort( $registered );
+		$this->assertSame( $registered, $found, 'an array read by a swap question\'s id is registered with why it is not the options\' answers (a variable that holds them is seen here)' );
+	}
+
+	/**
+	 * The lines on which an array is read by the id of one of the swap's questions, whatever the array is called.
+	 *
+	 * @param string $source PHP source.
+	 * @return int[]
+	 */
+	private static function subscripts( string $source ): array {
+		$lines = array();
+		foreach ( explode( "\n", $source ) as $i => $text ) {
+			$code = trim( $text );
+			if ( 0 === strpos( $code, 'unset(' ) || 0 === strpos( $code, '//' ) || 0 === strpos( $code, '*' ) ) {
+				continue;
+			}
+			foreach ( array_slice( self::ids(), 0, 4 ) as $id ) { // The constants: the ids' texts are keys of other arrays too (the cursor's).
+				if ( 1 === preg_match( '/\[\s*(?:[\\\\A-Za-z_]*::)?' . preg_quote( $id, '/' ) . '\s*\]/', $code ) ) {
+					$lines[] = $i + 1;
+					break;
+				}
+			}
+		}
+		return $lines;
+	}
+
 	public function test_the_scan_finds_what_it_is_for(): void {
 		$source = <<<'PHP'
 <?php
@@ -115,6 +171,8 @@ $g = array( 'answers' => array() );
 PHP;
 		$this->assertSame( array( 3, 4, 5, 6, 7, 8 ), self::touches( $source ), 'the key of an array, in code: not the comment, the text or the key of a literal' );
 		$this->assertSame( array( 3, 4, 5, 6 ), self::by_id( $source ), 'by the id as text and as each constant; not the unset, not a variable id' );
+		$held = "<?php\n\$answers = \$options['answers'];\n\$a = \$answers[ SwapStep::UNVERIFIED_QUESTION ] ?? null;\n\$b = \$answers[ \\WPCheckpoint\\Jobs\\SwapStep::CARRY_QUESTION ];\nunset( \$answers[ self::CARRY_QUESTION ] );\n// \$answers[ self::CARRY_QUESTION ] in a comment\n\$c = array( self::CARRY_QUESTION => 1 );\n";
+		$this->assertSame( array( 3, 4 ), self::subscripts( $held ), 'through a variable that holds the answers; not the unset, the comment or a key of a literal' );
 	}
 
 	/**
