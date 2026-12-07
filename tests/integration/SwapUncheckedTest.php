@@ -635,6 +635,7 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$cancel = Plugin::instance()->job_actions()->cancel( $job->id );
 		$this->assertSame( 'restored_asks', $cancel['reason'] ?? null );
 		$this->assertContains( 'restored_asks', \WPCheckpoint\Jobs\JobActions::CANCEL_REFUSED );
+		$this->assertStringContainsString( 'the restore asks whether to keep it: cancelling the job cannot change the site back', \WPCheckpoint\Rest\JobsController::cancel_message( 'restored_asks' ) );
 		$this->assertFalse( $cancel['cleaned'] );
 		$this->assertSame( $row, $this->whole_row( $job->id ), 'the row is as it was' );
 

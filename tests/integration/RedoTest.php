@@ -326,6 +326,58 @@ final class RedoTest extends SwapTestCase {
 		$this->assertSame( Job::UNDONE, $again->status );
 	}
 
+	public function test_a_redo_that_asks_about_the_site_it_could_not_check_takes_no_answer_of_before_and_a_cancel_says_what_it_waits_for(): void {
+		global $wpdb;
+		$before                     = $this->site();
+		$this->swap_parts['verify'] = self::checks_after()['unknown'];
+		$this->register_type();
+		$job = $this->at_swap();
+		$this->assertSame( RunLoop::EXIT_PAUSED, $this->loop_code( $job ) );
+		$asked    = $this->jobs()->find( $job->id );
+		$first    = (string) ( $asked->cursor['ask'] ?? '' );
+		$restored = $this->site();
+		unset( $this->swap_parts['verify'] );
+		$this->retype( $asked ); // The checks pass: the undo ends.
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => RestoreJob::UNDO ) );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $this->loop_code( $this->jobs()->find( $job->id ) ) );
+		$undone = $this->jobs()->find( $job->id );
+		$this->assertSame( Job::UNDONE, $undone->status, $undone->last_error );
+		// The redo's checks cannot tell again: it asks the same question, as an asking of its own.
+		$this->swap_parts['verify'] = self::checks_after()['unknown'];
+		$this->retype( $undone );
+		$this->claim( $undone );
+		// The answer of before, as if the claim had left it (it forgets it: the control below), given to the first asking.
+		$claimed = $this->jobs()->find( $job->id );
+		$this->assertArrayNotHasKey( SwapStep::UNVERIFIED_QUESTION, (array) ( $claimed->options['answers'] ?? array() ), 'the control: the claim of a redo forgets it' );
+		$options                                               = $claimed->options;
+		$options['answers'][ SwapStep::UNVERIFIED_QUESTION ]    = RestoreJob::UNDO;
+		$options[ \WPCheckpoint\Jobs\JobRepository::ANSWERED ] = array( SwapStep::UNVERIFIED_QUESTION => $first );
+		$wpdb->update( \WPCheckpoint\Jobs\JobRepository::table(), array( 'options_json' => wp_json_encode( $options ) ), array( 'id' => $job->id ) );
+		$wpdb->query( 'COMMIT' );
+		$this->assertSame( RunLoop::EXIT_PAUSED, $this->loop_code( $this->jobs()->find( $job->id ) ), 'asked: the answer of before is not taken' );
+		$again = $this->jobs()->find( $job->id );
+		$this->assertSame( array( SwapStep::UNVERIFIED_QUESTION ), array_column( $again->questions, 'id' ), (string) $again->last_error );
+		$this->assertNotSame( '', (string) ( $again->cursor['ask'] ?? '' ) );
+		$this->assertNotSame( $first, (string) $again->cursor['ask'], 'an asking of its own' );
+		$this->assertSame( $restored, $this->site(), 'swapped back in, and not undone again' );
+		// A cancel is refused, and says what the job waits for (not that a redo is changing the site).
+		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . \WPCheckpoint\Jobs\JobRepository::table() . ' WHERE id = %d', $job->id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+		$out = Plugin::instance()->job_actions()->cancel( $job->id );
+		$this->assertSame( 'restored_asks', $out['reason'] ?? null );
+		$said = \WPCheckpoint\Rest\JobsController::cancel_message( 'restored_asks' );
+		$this->assertStringContainsString( 'The restored site is in place, and the restore asks whether to keep it', $said );
+		$this->assertStringContainsString( 'Answer its question (keep, or undo).', $said );
+		$wpdb->query( 'COMMIT' );
+		$this->assertSame( $row, $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . \WPCheckpoint\Jobs\JobRepository::table() . ' WHERE id = %d', $job->id ), ARRAY_A ), 'the row is as it was' ); // phpcs:ignore WordPress.DB.PreparedSQL
+		unset( $this->swap_parts['verify'] );
+		$this->retype( $again );
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => RestoreJob::KEEP ) );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $this->loop_code( $this->jobs()->find( $job->id ) ) );
+		$this->assertSame( Job::COMPLETED, $this->jobs()->find( $job->id )->status );
+		$this->assertSame( $restored, $this->site() );
+		unset( $before );
+	}
+
 	public function test_a_restore_undone_at_its_question_after_the_release_is_swapped_back_in(): void {
 		$before                     = $this->site();
 		$this->swap_parts['verify'] = self::checks_after()['unknown'];
