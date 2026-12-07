@@ -454,6 +454,42 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( array(), RestoreFilesPreflightStep::staging( $this->work( $done ) )['kept'] );
 	}
 
+	/**
+	 * An answer about paths of no group holds for those paths: the question's id ends with a digest of their list, not
+	 * with how many they are.
+	 */
+	public function test_an_answer_about_paths_of_no_group_holds_for_those_paths_and_not_for_as_many_others(): void {
+		$content = $this->dirs['other-content'];
+		if ( file_exists( $content . '/languages' ) ) {
+			rename( $content . '/languages', $this->sandbox . '/languages-as-it-was' );
+		}
+		symlink( $this->dirs['mu-plugins'], $content . '/languages' );
+		$these  = self::backup_files() + array( 'wp-content/languages/second.mo' => 'another' );
+		$others = self::backup_files() + array( 'wp-content/languages/third.mo' => 'another' );
+		$job    = $this->restore( $this->made_backup( $these, null, self::counted( $these ) ) );
+		$this->assertSame( array( RestoreFilesPreflightStep::UNMAPPED_KIND ), self::asked( $job ), (string) $job->last_error );
+		$this->assertSame( array( 'wp-content/languages/restored.mo', 'wp-content/languages/second.mo' ), $this->unmapped( $job ) );
+		$id = (string) $this->question( $job, RestoreFilesPreflightStep::UNMAPPED_KIND )['id'];
+		$this->assertSame( 1, preg_match( '/\\Aunmapped_paths_[0-9a-f]{16}\\z/', $id ), $id );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+
+		// As many other paths, the answer for the first ones left in the options: not taken, and asked under their own id.
+		$job = $this->restore( $this->made_backup( $others, null, self::counted( $others ) ), array( 'answers' => array( $id => 'skip' ) ) );
+		$this->assertSame( Job::PAUSED, $job->status, 'it asks: ' . $job->last_error );
+		$this->assertSame( array( RestoreFilesPreflightStep::UNMAPPED_KIND ), self::asked( $job ) );
+		$this->assertSame( array( 'wp-content/languages/restored.mo', 'wp-content/languages/third.mo' ), $this->unmapped( $job ), 'the control: as many, and one of them another' );
+		$this->assertSame( 2, $this->question( $job, RestoreFilesPreflightStep::UNMAPPED_KIND )['count'] );
+		$this->assertNotSame( $id, $this->question( $job, RestoreFilesPreflightStep::UNMAPPED_KIND )['id'] );
+		$this->assertStringContainsString( 'An answer given for other places, paths or content groups than the restore would now ask about is not used {"question":"' . $id . '"}', self::log_of( $job ) );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+
+		// The same paths again: the answer stands, and nothing is asked about them.
+		$job = $this->restore( $this->made_backup( $these, null, self::counted( $these ) ), array( 'answers' => array( $id => 'skip' ) ) );
+		$this->assertSame( SwapStep::ID, $job->step, 'not asked: ' . wp_json_encode( $job->questions ) . ' ' . $job->last_error );
+		$this->assertStringContainsString( 'Paths of the backup that belong to no content group are not restored, as chosen', self::log_of( $job ) );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
 	public function test_must_use_plugins_under_a_name_of_their_own_are_asked_about_and_kept(): void {
 		$content = $this->dirs['other-content'];
 		rename( $content . '/mu-plugins', $content . '/my-mu' );
@@ -1678,7 +1714,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$staging = RestoreFilesPreflightStep::staging( $this->work( $job ) );
 		$this->assertSame( array(), $staging['kept'], 'the answer was for a group that is not asked about now' );
 		$this->assertContains( 'mu-plugins', $staging['staged'] );
-		$this->assertStringContainsString( 'An answer given for other paths or content groups than the restore would now ask about is not used', self::log_of( $job ) );
+		$this->assertStringContainsString( 'An answer given for other places, paths or content groups than the restore would now ask about is not used', self::log_of( $job ) );
 		$this->swapped( $job );
 	}
 

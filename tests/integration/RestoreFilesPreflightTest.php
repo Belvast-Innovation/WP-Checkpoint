@@ -273,28 +273,55 @@ final class RestoreFilesPreflightTest extends RestoreTestCase {
 		);
 		$job = $this->run_restore( $this->job_for( $unknown, $base ) );
 		$this->assertSame( Job::PAUSED, $job->status, (string) $job->last_error );
-		$this->assertSame( 'free_space', $job->questions[0]['id'] );
+		$space = (string) $job->questions[0]['id'];
+		$this->assertSame( 1, preg_match( '/\Afree_space_[0-9a-f]{16}\z/', $space ), 'the id says for which places: ' . $space );
 		$this->assertSame( 'free_space_unknown', $job->questions[0]['kind'] );
 		$this->assertSame( array( 'continue', 'stop' ), $job->questions[0]['choices'] );
-		$this->assertNotNull( Plugin::instance()->job_actions()->answer( $job->id, array( 'free_space' => 'continue' ) ) );
+		$this->assertNotNull( Plugin::instance()->job_actions()->answer( $job->id, array( $space => 'continue' ) ) );
 		Plugin::instance()->runner()->tick( $job->id, microtime( true ) ); // Answered: paused, and ticked again.
 		$job = $this->run_restore( $job );
 		$this->assertSame( Job::COMPLETED, $job->status, (string) $job->last_error );
 		$this->assertStringContainsString( 'the restore continues as you chose', self::log( $job ) );
 
 		$job = $this->run_restore( $this->job_for( $unknown, $base ) );
-		$this->assertNotNull( Plugin::instance()->job_actions()->answer( $job->id, array( 'free_space' => 'stop' ) ) );
+		$this->assertNotNull( Plugin::instance()->job_actions()->answer( $job->id, array( $space => 'stop' ) ) );
 		Plugin::instance()->runner()->tick( $job->id, microtime( true ) );
 		$job = $this->run_restore( $job );
 		$this->assertSame( Job::FAILED, $job->status );
 		$this->assertStringContainsString( 'The restore was stopped because the free space for its staged files could not be confirmed.', (string) $job->last_error );
-		$this->assertArrayNotHasKey( 'free_space', (array) ( $job->options['answers'] ?? array() ), 'the answer went with the failure' );
+		$this->assertArrayNotHasKey( $space, (array) ( $job->options['answers'] ?? array() ), 'the answer went with the failure' );
 
 		// A retry asks again, rather than stopping for the same reason.
 		Plugin::instance()->job_actions()->retry( $job->id );
 		$job = $this->run_restore( $job );
 		$this->assertSame( Job::PAUSED, $job->status, (string) $job->last_error );
-		$this->assertSame( array( 'free_space' ), array_column( $job->questions, 'id' ) );
+		$this->assertSame( array( $space ), array_column( $job->questions, 'id' ) );
+
+		// An answer holds for the places it was given for. Given for these (left in the options of a job that comes to
+		// the question): taken, and nothing is asked.
+		$job = $this->run_restore( $this->job_for( $unknown, $base, array( 'answers' => array( $space => 'continue' ) ) ) );
+		$this->assertSame( Job::COMPLETED, $job->status, 'the same places: the answer stands. ' . $job->last_error );
+		$this->assertStringContainsString( 'the restore continues as you chose', self::log( $job ) );
+		// Given for other places, or under the id of before the places were in it: not taken, and the question is asked.
+		$other = RestoreFilesPreflightStep::FREE_QUESTION . '_0123456789abcdef';
+		$this->assertNotSame( $space, $other, 'the control: another id' );
+		$job = $this->run_restore(
+			$this->job_for(
+				$unknown,
+				$base,
+				array(
+					'answers' => array(
+						$other                                => 'continue',
+						RestoreFilesPreflightStep::FREE_QUESTION => 'continue',
+					),
+				)
+			)
+		);
+		$this->assertSame( Job::PAUSED, $job->status, 'not taken for these places: ' . $job->last_error );
+		$this->assertSame( array( $space ), array_column( $job->questions, 'id' ) );
+		$this->assertStringContainsString( 'An answer given for other places, paths or content groups than the restore would now ask about is not used {"question":"' . $other . '"}', self::log( $job ) );
+		$this->assertStringNotContainsString( 'the restore continues as you chose', self::log( $job ) );
+		Plugin::instance()->job_actions()->cancel( $job->id );
 	}
 
 	public function test_an_unattended_restore_fails_where_the_free_space_cannot_be_read_and_is_not_left_waiting(): void {
