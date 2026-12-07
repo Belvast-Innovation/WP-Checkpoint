@@ -397,6 +397,12 @@ final class JobsController extends Controller {
 				return __( 'The undo stopped with an error after it began: it is not cancelled, and it does not go on by itself. Retry it in WP-CLI (wp wpcheckpoint job retry, then wp wpcheckpoint job run): it goes on from where it stopped, putting the site back as it was before the restore.', 'wp-checkpoint' );
 			case 'undo_expired':
 				return __( 'The undo stopped with an error after it began, and its work was removed 7 days later: it is not cancelled, and it can no longer be retried. wp wpcheckpoint job status shows where it stopped.', 'wp-checkpoint' );
+			case 'undo_carry_asks':
+				return __( 'The undo has not changed the site: it asks how to go on, and it is not cancelled. Answer its question: keep gives the undo up, and the restored site stays.', 'wp-checkpoint' );
+			case 'put_back_asks':
+				return __( 'The put-back has not changed the site: it asks how to go on, and it is not cancelled. Answer its question; wp wpcheckpoint job status shows it, and which answers can be given from here.', 'wp-checkpoint' );
+			case 'restored_asks':
+				return __( 'The restored site is in place, and the restore asks whether to keep it: cancelling the job cannot change the site back. Answer its question (keep, or undo).', 'wp-checkpoint' );
 			case 'undo_asks':
 				return __( 'The undo has put the site back and asks whether to keep it: answer the question (keep, or swap the restored copy back in). There is nothing to cancel.', 'wp-checkpoint' );
 			case 'redo_given_up':

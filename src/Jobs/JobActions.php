@@ -83,7 +83,7 @@ final class JobActions {
 	/**
 	 * The reasons of cancel() that refuse: nothing was cancelled or requested (REST answers a conflict, WP-CLI an error).
 	 */
-	const CANCEL_REFUSED = array( 'swapped', 'elsewhere', 'managed_elsewhere', 'abandoned', 'undoing', 'undo_failed', 'undo_expired', 'undo_ended', 'undo_asks', 'redoing' );
+	const CANCEL_REFUSED = array( 'swapped', 'elsewhere', 'managed_elsewhere', 'abandoned', 'undoing', 'undo_failed', 'undo_expired', 'undo_ended', 'undo_asks', 'undo_carry_asks', 'put_back_asks', 'restored_asks', 'redoing' );
 
 	/**
 	 * Repository.
@@ -235,11 +235,17 @@ final class JobActions {
 		} catch ( StaleJob $e ) {
 			return self::outcome( false, __( 'The job changed meanwhile, or a run holds it; nothing was changed. Try again.', 'wp-checkpoint' ) );
 		}
-		$run = Job::FAILED === $job->status
+		$after = $this->repository->find( $job->id );
+		$run   = Job::FAILED === $job->status
 			/* translators: %d: job id */
 			? sprintf( __( 'Run it: wp wpcheckpoint job retry %1$d, then wp wpcheckpoint job run %1$d', 'wp-checkpoint' ), $job->id )
 			/* translators: %d: job id */
 			: sprintf( __( 'Run it: wp wpcheckpoint job run %d', 'wp-checkpoint' ), $job->id );
+		if ( null !== $after && $after->awaiting_answer() ) {
+			// It waits for an answer: a run would only say so.
+			/* translators: %d: job id */
+			$run = sprintf( __( 'It waits for an answer: wp wpcheckpoint job status %d shows its question and how to answer it.', 'wp-checkpoint' ), $job->id );
+		}
 		$note = '';
 		if ( $see['differs'] ) {
 			// Taken over from another WordPress directory: the maintenance file there is not this one's to take down.
@@ -474,6 +480,17 @@ final class JobActions {
 	}
 
 	/**
+	 * Whether a restore is at its question of a restored site that could not be checked (the site in place, open, and
+	 * the job waiting for the answer, or answered and not run yet): a cancel refused there says so.
+	 *
+	 * @param Job $job Job.
+	 * @return bool
+	 */
+	private static function asks_of_restored( Job $job ): bool {
+		return SwapStep::ID === $job->step && Job::FAILED !== $job->status && array() === $job->unreadable_columns && 'committed' === ( $job->cursor['phase'] ?? '' ) && 'ask' === ( $job->cursor['post'] ?? '' );
+	}
+
+	/**
 	 * What a cancel of an undo that wrote nothing says, decided by the row as it is now and by nothing else (the
 	 * invariants C1–C5 of ARCHITECTURE "4c-C2": whatever ran meanwhile, the answer is true of the row): "elsewhere"
 	 * (holding the site changed) or "managed_elsewhere" (the site recorded as untouched), or "abandoned" (not this
@@ -518,6 +535,11 @@ final class JobActions {
 		}
 		if ( 'undo' === ( $job->cursor['phase'] ?? '' ) ) {
 			return 0 !== $job->cancel_requested ? 'undo_requested' : null;
+		}
+		if ( 'carry_ask' === ( $job->cursor['phase'] ?? '' ) && Job::FAILED !== $job->status ) {
+			// At its question, the site still swapped: nothing was changed, and it is said as that (an undo's, where keep
+			// gives it up, or a put-back's, where what can be answered depends on where it is managed from).
+			return SwapStep::putting_back( $job->cursor ) ? 'put_back_asks' : 'undo_carry_asks';
 		}
 		return SwapStep::undoing( $job->cursor ) ? $undoing : 'undo_given_up';
 	}
@@ -1560,6 +1582,10 @@ final class JobActions {
 	 *                                                            site in place), "undo_requested" (such an undo is
 	 *                                                            running: it gives itself up before it changes the
 	 *                                                            site), "undo_ended" (refused: the undo has ended),
+	 *                                                            "undo_carry_asks", "put_back_asks" (refused: an undo or
+	 *                                                            a put-back at its question, the site not changed),
+	 *                                                            "restored_asks" (refused: at the question of a restored
+	 *                                                            site that could not be checked),
 	 *                                                            "undoing" (refused: the undo has started changing the
 	 *                                                            site and finishes), "undo_failed" (refused: the same,
 	 *                                                            on a failed row: it goes on once retried),
@@ -1619,7 +1645,7 @@ final class JobActions {
 			} elseif ( 'requested' === $wrote ) {
 				$reason = 'redo_requested';
 			} else {
-				$reason = Job::UNDONE === $now->status ? 'undo_ended' : 'redoing';
+				$reason = Job::UNDONE === $now->status ? 'undo_ended' : ( self::asks_of_restored( $now ) ? 'restored_asks' : 'redoing' );
 			}
 			return array(
 				'job'     => $now,
@@ -1678,7 +1704,7 @@ final class JobActions {
 			return array(
 				'job'     => $job,
 				'cleaned' => false,
-				'reason'  => 'swapped',
+				'reason'  => self::asks_of_restored( $job ) ? 'restored_asks' : 'swapped',
 			);
 		}
 		Loopback::unschedule( $id );
