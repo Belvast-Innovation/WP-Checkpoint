@@ -276,6 +276,8 @@ final class RestoreFilesPreflightTest extends RestoreTestCase {
 		$space = (string) $job->questions[0]['id'];
 		$this->assertSame( 1, preg_match( '/\Afree_space_[0-9a-f]{16}\z/', $space ), 'the id says for which places: ' . $space );
 		$this->assertSame( 'free_space_unknown', $job->questions[0]['kind'] );
+		$words = \WPCheckpoint\Jobs\QuestionText::for_job( $job, Plugin::instance()->directories(), 'strval' );
+		$this->assertStringContainsString( 'This server does not say how much disk space is free', $words[0]['text'] ?? '', 'the question is worded as what it is, under its id of now' );
 		$this->assertSame( array( 'continue', 'stop' ), $job->questions[0]['choices'] );
 		$this->assertNotNull( Plugin::instance()->job_actions()->answer( $job->id, array( $space => 'continue' ) ) );
 		Plugin::instance()->runner()->tick( $job->id, microtime( true ) ); // Answered: paused, and ticked again.
