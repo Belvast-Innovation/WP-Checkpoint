@@ -483,6 +483,19 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertStringContainsString( 'An answer given for other places, paths or content groups than the restore would now ask about is not used {"question":"' . $id . '"}', self::log_of( $job ) );
 		Plugin::instance()->job_actions()->cancel( $job->id );
 
+		// As many paths, only the first of them another (the list is taken in whole, not by its end): not taken either.
+		$firsts = array_diff_key( self::backup_files(), array( 'wp-content/languages/restored.mo' => true ) ) + array(
+			'wp-content/languages/another.mo' => 'another',
+			'wp-content/languages/second.mo'  => 'another',
+		);
+		$job    = $this->restore( $this->made_backup( $firsts, null, self::counted( $firsts ) ), array( 'answers' => array( $id => 'skip' ) ) );
+		$this->assertSame( Job::PAUSED, $job->status, 'it asks: ' . $job->last_error );
+		$this->assertSame( array( RestoreFilesPreflightStep::UNMAPPED_KIND ), self::asked( $job ) );
+		$this->assertSame( array( 'wp-content/languages/another.mo', 'wp-content/languages/second.mo' ), $this->unmapped( $job ), 'the control: as many, the last the same, the first another' );
+		$this->assertNotSame( $id, $this->question( $job, RestoreFilesPreflightStep::UNMAPPED_KIND )['id'] );
+		$this->assertStringContainsString( 'An answer given for other places, paths or content groups than the restore would now ask about is not used {"question":"' . $id . '"}', self::log_of( $job ) );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+
 		// The same paths again: the answer stands, and nothing is asked about them.
 		$job = $this->restore( $this->made_backup( $these, null, self::counted( $these ) ), array( 'answers' => array( $id => 'skip' ) ) );
 		$this->assertSame( SwapStep::ID, $job->step, 'not asked: ' . wp_json_encode( $job->questions ) . ' ' . $job->last_error );

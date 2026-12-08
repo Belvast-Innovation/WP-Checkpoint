@@ -19,8 +19,8 @@ use Yoast\PHPUnitPolyfills\TestCases\TestCase;
  * of those ids written as its constant is registered with why it is not the options' answers (BY_ID).
  *
  * Not seen: a variable that holds the answers read by an id written as its text, the key or the id reached through a
- * variable or a constant of another name, and functions that take the
- * whole array apart (array_column(), array_intersect_key()).
+ * variable or a constant of another name, and functions that take the whole array apart (array_column(),
+ * array_intersect_key()).
  */
 final class AnswerReadsTest extends TestCase {
 

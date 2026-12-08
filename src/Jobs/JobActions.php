@@ -482,7 +482,8 @@ final class JobActions {
 	/**
 	 * Whether a restore asks its question of a restored site that could not be checked (the site in place, open, the
 	 * question on the job): a cancel refused there says so. At that position without the question (answered and not
-	 * run yet, or a policy decides and it never asks), it is said as before.
+	 * run yet, a run that recorded the asking and died before it wrote the question, or a policy that decides, so
+	 * that it never asks), it is said as a restored site that is in place, or as a redo.
 	 *
 	 * @param Job $job Job.
 	 * @return bool
@@ -495,9 +496,11 @@ final class JobActions {
 	 * What a cancel of an undo that wrote nothing says, decided by the row as it is now and by nothing else (the
 	 * invariants C1–C5 of ARCHITECTURE "4c-C2": whatever ran meanwhile, the answer is true of the row): "elsewhere"
 	 * (holding the site changed) or "managed_elsewhere" (the site recorded as untouched), or "abandoned" (not this
-	 * installation's to cancel now); "undo_ended" (undone); "undoing" (changing the site, asking how to go on, where
-	 * answering keep gives it up, or put back and taking its maintenance file down: refused, and never ended
-	 * cancelled, which would reclaim the restored copy), or "undo_failed" for the same positions on a failed row (it
+	 * installation's to cancel now); "undo_ended" (undone); "undo_carry_asks" or "put_back_asks" (an undo or a
+	 * put-back that asks how to go on after its carry failed, the question on the job and the site still swapped:
+	 * refused, and said as what it waits for); "undoing" (changing the site, at that question's position without the
+	 * question on the job, as one answered and not run yet is, or put back and taking its maintenance file down:
+	 * refused, and never ended cancelled, which would reclaim the restored copy), or "undo_failed" for the same positions on a failed row (it
 	 * goes on only once retried), "undo_expired" on one whose work was reclaimed (it cannot be); "undo_requested" (at its first position, swapped,
 	 * a request recorded: it gives itself up); "undo_given_up" (swapped and at no position of an undo: it will not
 	 * change the site); null when it can be none of these (at its first position with no request: a new claim
