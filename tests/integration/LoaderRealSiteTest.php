@@ -573,6 +573,39 @@ final class LoaderRealSiteTest extends WP_UnitTestCase {
 		}
 	}
 
+	/**
+	 * INVESTIGATION (not for merging): the held site through an update of WordPress's own, with the loader and without.
+	 */
+	public function test_investigation_4_an_update_of_wordpress_over_a_held_site_with_the_loader_and_without(): void {
+		$mark = Maintenance::new_mark();
+		$file = new Maintenance( rtrim( ABSPATH, '/' ), $mark );
+		$core = static function (): string {
+			return RealAbspath::fixture( '<?php $upgrading = ' . time() . ';' );
+		};
+		$seen = array();
+		foreach ( array( 'with_the_loader' => true, 'without_the_loader' => false ) as $case => $loader ) {
+			$this->held( $mark, true, false );
+			if ( $loader ) {
+				RealMuPlugins::put();
+			}
+			$seen[ $case ]['held'] = array( 'state' => $file->state(), 'home' => $this->at_once( 1 )[0]['code'] );
+			RealAbspath::remove( Maintenance::FILE );
+			RealAbspath::write( Maintenance::FILE, $core() );
+			$seen[ $case ]['update_running'] = array( 'state' => $file->state(), 'home' => $this->at_once( 1 )[0]['code'], 'files' => array_keys( RealAbspath::contents() ) );
+			RealAbspath::remove( Maintenance::FILE );
+			$seen[ $case ]['update_ended'] = array( 'state' => $file->state(), 'left_held' => $file->left_held(), 'home' => $this->at_once( 1 )[0]['code'], 'files' => array_keys( RealAbspath::contents() ) );
+			foreach ( RealMuPlugins::listing() as $left ) {
+				RealMuPlugins::remove( basename( $left ) );
+			}
+			foreach ( RealAbspath::listing() as $left ) {
+				RealAbspath::remove( basename( $left ) );
+			}
+			$seen[ $case ]['all_taken_down'] = array( 'home' => $this->at_once( 1 )[0]['code'] );
+		}
+		fwrite( STDERR, "\nINVESTIGATION 4: " . wp_json_encode( $seen ) . "\n" );
+		$this->assertCount( 2, $seen );
+	}
+
 	public function test_with_the_loader_up_and_the_maintenance_file_deleted_wp_cli_shows_and_runs_a_job_as_ever(): void {
 		global $wpdb;
 		$mark    = Maintenance::new_mark();

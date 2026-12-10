@@ -276,6 +276,115 @@ final class SwapMaintenanceModeTest extends SwapTestCase {
 		$this->assertSame( array(), RealAbspath::contents(), 'neither file is left' );
 	}
 
+	/**
+	 * INVESTIGATION (not for merging): a maintenance file as an update of WordPress's own writes it, the time now,
+	 * marked as a test's.
+	 */
+	private static function core_file(): string {
+		return RealAbspath::fixture( '<?php $upgrading = ' . time() . ';' );
+	}
+
+	/** INVESTIGATION: what was seen, on the error output. */
+	private static function seen( string $what, array $seen ): void {
+		fwrite( STDERR, "\nINVESTIGATION " . $what . ': ' . wp_json_encode( $seen ) . "\n" );
+	}
+
+	private function row( int $id ): array {
+		$job = Plugin::instance()->jobs()->find( $id );
+		return array(
+			'status'     => $job->status,
+			'site_state' => $job->site_state,
+			'phase'      => (string) ( $job->cursor['phase'] ?? '' ),
+			'message'    => $job->progress_message,
+			'last_error' => $job->last_error,
+			'files'      => array_keys( RealAbspath::contents() ),
+		);
+	}
+
+	public function test_investigation_1_an_update_of_wordpress_starts_right_before_the_swap_and_ends(): void {
+		if ( '' === (string) getenv( 'WPCHECKPOINT_TEST_LOOPBACK_HOST' ) ) {
+			$this->markTestSkipped( 'Needs the web server of the test site.' );
+		}
+		$this->swap_parts['verify'] = static function () {
+			return true;
+		};
+		$this->register_type();
+		$job  = $this->at_swap();
+		$seen = array( 'before' => $this->home() );
+		RealAbspath::write( Maintenance::FILE, self::core_file() ); // The update starts.
+		try {
+			$first                   = $this->cli_run( $job );
+			$seen['while_it_runs']   = $this->row( $job->id ) + array( 'home' => $this->home(), 'returned' => $first->status );
+			$again                   = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+			$seen['run_again_still'] = $this->row( $job->id ) + array( 'returned' => $again->status );
+		} finally {
+			RealAbspath::remove( Maintenance::FILE ); // The update ends.
+		}
+		$seen['update_ended'] = array( 'home' => $this->home() );
+		$done                 = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$seen['next_run']     = $this->row( $job->id ) + array( 'home' => $this->home(), 'returned' => $done->status );
+		self::seen( '1', $seen );
+		$this->assertSame( Job::RUNNING, $seen['while_it_runs']['status'] );
+		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
+	}
+
+	public function test_investigation_2_an_update_of_wordpress_writes_and_deletes_its_file_while_the_swap_checks(): void {
+		if ( '' === (string) getenv( 'WPCHECKPOINT_TEST_LOOPBACK_HOST' ) ) {
+			$this->markTestSkipped( 'Needs the web server of the test site.' );
+		}
+		$seen                       = array();
+		$this->swap_parts['verify'] = function ( $context, array $pass ) use ( &$seen ) {
+			$job  = Plugin::instance()->jobs()->find( $this->swap_job->id );
+			$file = new Maintenance( $this->abspath, (string) ( $job->cursor['mark'] ?? '' ) );
+			$seen['held'] = array( 'state' => $file->state(), 'home' => $this->home(), 'home_with_key' => $this->home( $pass['key'] ), 'files' => array_keys( RealAbspath::contents() ), 'site_state' => $job->site_state );
+			RealAbspath::remove( Maintenance::FILE ); // As update_core() does: delete, then write its own.
+			RealAbspath::write( Maintenance::FILE, self::core_file() );
+			$seen['update_running'] = array( 'state' => $file->state(), 'home' => $this->home(), 'home_with_key' => $this->home( $pass['key'] ), 'files' => array_keys( RealAbspath::contents() ) );
+			RealAbspath::remove( Maintenance::FILE ); // The update ends.
+			$seen['update_ended'] = array( 'state' => $file->state(), 'left_held' => $file->left_held(), 'home' => $this->home(), 'files' => array_keys( RealAbspath::contents() ) );
+			return true;
+		};
+		$this->register_type();
+		$job  = $this->at_swap();
+		$done = $this->cli_run( $job );
+		$seen['after_the_run'] = $this->row( $job->id ) + array( 'home' => $this->home(), 'returned' => $done->status );
+		self::seen( '2', $seen );
+		foreach ( RealAbspath::listing() as $left ) {
+			RealAbspath::remove( basename( $left ) );
+		}
+		$this->assertArrayHasKey( 'update_ended', $seen );
+	}
+
+	public function test_investigation_3_an_update_of_wordpress_writes_and_deletes_its_file_over_a_half_swapped_site(): void {
+		if ( '' === (string) getenv( 'WPCHECKPOINT_TEST_LOOPBACK_HOST' ) ) {
+			$this->markTestSkipped( 'Needs the web server of the test site.' );
+		}
+		$job = $this->at_swap();
+		$this->killed_at( $job, 'dir_in', 2 );
+		$left = Plugin::instance()->jobs()->find( $job->id );
+		$file = new Maintenance( $this->abspath, (string) ( $left->cursor['mark'] ?? '' ) );
+		$seen = array( 'half_swapped' => $this->row( $job->id ) + array( 'state' => $file->state(), 'home' => $this->home(), 'warnings' => Plugin::instance()->half_swapped_warnings() ) );
+		RealAbspath::remove( Maintenance::FILE );
+		RealAbspath::write( Maintenance::FILE, self::core_file() );
+		try {
+			$seen['update_running'] = array( 'state' => $file->state(), 'home' => $this->home(), 'files' => array_keys( RealAbspath::contents() ) );
+			$during                 = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+			$seen['run_during']     = $this->row( $job->id ) + array( 'returned' => $during->status, 'state' => $file->state() );
+		} finally {
+			if ( isset( RealAbspath::contents()[ Maintenance::FILE ] ) && RealAbspath::marked( rtrim( ABSPATH, '/' ) . '/' . Maintenance::FILE ) ) {
+				RealAbspath::remove( Maintenance::FILE );
+			}
+		}
+		$seen['update_ended'] = $this->row( $job->id ) + array( 'state' => $file->state(), 'left_held' => $file->left_held(), 'home' => $this->home(), 'warnings' => Plugin::instance()->half_swapped_warnings() );
+		$done                 = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$seen['next_run']     = $this->row( $job->id ) + array( 'returned' => $done->status, 'home' => $this->home() );
+		self::seen( '3', $seen );
+		foreach ( RealAbspath::listing() as $still ) {
+			RealAbspath::remove( basename( $still ) );
+		}
+		$this->assertArrayHasKey( 'next_run', $seen );
+	}
+
 	public function test_a_run_killed_in_its_check_leaves_its_key_in_the_file_and_the_next_run_writes_its_own(): void {
 		$job = $this->at_swap();
 		$this->killed_at( $job, 'self_check_written', 1 );
