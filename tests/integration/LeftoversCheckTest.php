@@ -425,11 +425,17 @@ final class LeftoversCheckTest extends WP_UnitTestCase {
 			$this->assertStringContainsString( 'a directory that is not there (' . $dirs::path_in( $gone['value'] ) . ')', $said );
 			$this->assertStringContainsString( $dirs::path_in( $found['value'] ), $said );
 			$this->assertSame( $found, $dirs::stored_row() );
+			// Committed: what this connection has not committed goes, and the row is still the one held.
+			$GLOBALS['wpdb']->query( 'ROLLBACK' );
+			$this->assertSame( $found, $dirs::stored_row(), 'the write was committed' );
 			$this->assertSame( $dirs::path_in( $found['value'] ), rtrim( \WPCheckpoint\Plugin::instance()->directories()->base(), '/' ), 'and the plugin works in it' );
 
 			// The state's row was deleted (it was not in the record): held too.
 			self::store_state( null );
 			$this->assertNull( $dirs::stored_row(), 'the control: none stored' );
+			// Nothing is stored and the last test's directory is gone as well: there is nothing to hold the state to.
+			$this->assertSame( '', $dirs::hold( $gone ) );
+			$this->assertNull( $dirs::stored_row(), 'no state of a directory that is gone is written' );
 			$this->assertStringContainsString( 'named nothing', $dirs::hold( $found ) );
 			$this->assertSame( $found, $dirs::stored_row() );
 		} finally {
