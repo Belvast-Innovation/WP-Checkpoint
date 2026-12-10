@@ -16,7 +16,8 @@
 # there is one, else phpunit.xml.dist; a -c of your own is not supported.
 #
 # Anything the suite leaves in its working directory is kept there and fails the run: a test wrote to a relative
-# path. Used by `composer test:integration`, npm run test:integration and CI. A run during which files under src/ or
+# path. Used by npm run test:integration and CI, through bin/wp-env-run.sh (started without it, `composer
+# test:integration` in a container for one, the run is not given the test library's version and does not start). A run during which files under src/ or
 # tests/ changed is declared not valid and exits with status 70, whatever the suite said.
 #
 # Generated tests cover as many cases as the environment variables in COVERAGE say (NAME=default). A run with any of
@@ -59,6 +60,9 @@
 # The run says the WP-CLI its tests start (wp --version and where it is), before anything else it says of the test
 # site. WPCHECKPOINT_TEST_WP_CLI=<version> runs them with the pinned phar of that version in place of the container's
 # own wp (bin/wp-cli-pinned.sh <version>, on the host, fetches it once).
+#
+# Then it says the WordPress test library's version and WordPress's, and does not start unless they are the same
+# (status 78; the reason is at the check below).
 #
 # Its outputs (--log-junit and the other report options) named by a relative path go to the test output directory, not
 # to the plugin's (whose entries a restore copies, and counts): WPCHECKPOINT_TEST_OUTPUT_DIR, by default the WordPress
@@ -283,6 +287,48 @@ if WP=$(command -v wp 2>/dev/null) && [ -n "$WP" ]; then
 	fi
 else
 	echo "WP-CLI of this run: none (no wp on the PATH)." >&2
+fi
+
+# The WordPress test library is the one of the WordPress the tests load, or the run does not start (status 78): a
+# library of another version tests another WordPress than the one that is there (a newer library puts the options
+# back after every class; an older one does not). What says the library's version is not in the container (only its
+# tests/phpunit is mounted): bin/wp-env-run.sh reads it on the host, twice (the tag checked out and the version in
+# package.json), and hands both on. WordPress's is read from its version.php. All three must be versions and the same
+# one, "X.Y" of WordPress being "X.Y.0"; a reading that is not there, or a library named by WP_TESTS_DIR that is not
+# the one wp-env mounts (the readings are not of it), cannot be judged and is refused as well.
+# (WPCHECKPOINT_TEST_CORE_VERSION_FILE names another version.php, for this script's own test.)
+LIBRARY_MOUNT=/wordpress-phpunit
+LIBRARY_UPDATE="To put them in step, on the host, in the repository wp-env runs from and with the port variables this machine uses: npx wp-env start --update (it replaces the WordPress directories of both sites, what is in their wp-content with them; the databases stay). Runs are started through bin/wp-env-run.sh, which reads the library's version."
+CORE_FILE=${WPCHECKPOINT_TEST_CORE_VERSION_FILE:-$PLUGIN/../../../wp-includes/version.php}
+LIBRARY_TAG=${WPCHECKPOINT_TEST_LIBRARY_TAG:-}
+LIBRARY_PACKAGE=${WPCHECKPOINT_TEST_LIBRARY_PACKAGE:-}
+CORE=$(sed -n "s/^\$wp_version = '\([^']*\)';.*/\1/p" "$CORE_FILE" 2>/dev/null)
+is_release() {
+	printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' && [ "$(printf '%s\n' "$1" | grep -c .)" -eq 1 ]
+}
+case "$CORE" in
+	*.*.*) CORE_FULL=$CORE ;;
+	*) CORE_FULL=$CORE.0 ;;
+esac
+echo "WordPress test library of this run: tag ${LIBRARY_TAG:-not given}, package.json ${LIBRARY_PACKAGE:-not given}; WordPress ${CORE:-not read} ($CORE_FILE)" >&2
+if [ -n "${WP_TESTS_DIR:-}" ] && [ "$WP_TESTS_DIR" != "$LIBRARY_MOUNT" ]; then
+	echo "WP_TESTS_DIR names a test library ($WP_TESTS_DIR) that is not the one wp-env mounts ($LIBRARY_MOUNT): the version read on the host is not its version, so it cannot be told whether it is the library of this WordPress; the run does not start." >&2
+	exit 78
+elif [ -z "$LIBRARY_TAG" ] || [ -z "$LIBRARY_PACKAGE" ]; then
+	echo "The version of the WordPress test library was not given (WPCHECKPOINT_TEST_LIBRARY_TAG and WPCHECKPOINT_TEST_LIBRARY_PACKAGE, both): it cannot be told whether it is the library of this WordPress; the run does not start. $LIBRARY_UPDATE" >&2
+	exit 78
+elif ! is_release "$LIBRARY_TAG" || ! is_release "$LIBRARY_PACKAGE"; then
+	echo "What was given as the version of the WordPress test library is not a release's version (X.Y.Z): it cannot be told whether it is the library of this WordPress; the run does not start. $LIBRARY_UPDATE" >&2
+	exit 78
+elif [ "$LIBRARY_TAG" != "$LIBRARY_PACKAGE" ]; then
+	echo "The two readings of the WordPress test library's version do not agree (the tag checked out and its package.json): it cannot be told which library it is; the run does not start. $LIBRARY_UPDATE" >&2
+	exit 78
+elif ! is_release "$CORE_FULL"; then
+	echo "WordPress's version could not be read as a release's (X.Y or X.Y.Z) from $CORE_FILE: it cannot be told whether the test library is the one of this WordPress; the run does not start." >&2
+	exit 78
+elif [ "$LIBRARY_TAG" != "$CORE_FULL" ]; then
+	echo "The WordPress test library is $LIBRARY_TAG and WordPress is $CORE: the tests would run under the library of another version; the run does not start. $LIBRARY_UPDATE" >&2
+	exit 78
 fi
 
 php "$PLUGIN/tests/Fixtures/maintenance-precheck.php"

@@ -26,6 +26,7 @@ final class IntegrationScriptTest extends TestCase {
 		}
 		$this->sandbox = Sandbox::make( 'it-script' );
 		mkdir( $this->sandbox . '/tmp' );
+		$this->core( 'core', '7.2' );
 		file_put_contents(
 			$this->sandbox . '/phpunit',
 			'<?php' . "\n"
@@ -66,6 +67,9 @@ final class IntegrationScriptTest extends TestCase {
 				'FAKE_RECORD'               => $this->sandbox . '/call.json',
 				'FAKE_EXIT'                 => '0',
 				'WPCHECKPOINT_TEST_LOCK'    => $this->sandbox . '/run.lock',
+				'WPCHECKPOINT_TEST_LIBRARY_TAG' => '7.2.0',
+				'WPCHECKPOINT_TEST_LIBRARY_PACKAGE' => '7.2.0',
+				'WPCHECKPOINT_TEST_CORE_VERSION_FILE' => $this->sandbox . '/core/version.php',
 				'WPCHECKPOINT_TEST_OUTPUT_DIR' => $this->sandbox . '/output',
 			),
 			$extra
@@ -173,6 +177,9 @@ final class IntegrationScriptTest extends TestCase {
 			'FAKE_RECORD'               => $this->sandbox . '/call.json',
 			'FAKE_EXIT'                 => '0',
 			'WPCHECKPOINT_TEST_LOCK'    => $this->sandbox . '/run.lock',
+			'WPCHECKPOINT_TEST_LIBRARY_TAG' => '7.2.0',
+			'WPCHECKPOINT_TEST_LIBRARY_PACKAGE' => '7.2.0',
+			'WPCHECKPOINT_TEST_CORE_VERSION_FILE' => $this->sandbox . '/core/version.php',
 			'WP_PHPUNIT__TESTS_CONFIG'  => $this->sandbox . '/wp-tests-config.php',
 		);
 		$run = function () use ( $env ): array {
@@ -209,6 +216,9 @@ final class IntegrationScriptTest extends TestCase {
 			'FAKE_RECORD'               => $this->sandbox . '/call.json',
 			'FAKE_EXIT'                 => '0',
 			'WPCHECKPOINT_TEST_LOCK'    => $this->sandbox . '/run.lock',
+			'WPCHECKPOINT_TEST_LIBRARY_TAG' => '7.2.0',
+			'WPCHECKPOINT_TEST_LIBRARY_PACKAGE' => '7.2.0',
+			'WPCHECKPOINT_TEST_CORE_VERSION_FILE' => $this->sandbox . '/core/version.php',
 			'WP_PHPUNIT__TESTS_CONFIG'  => $this->sandbox . '/wp-tests-config.php',
 		);
 		$pipes   = array();
@@ -248,7 +258,7 @@ final class IntegrationScriptTest extends TestCase {
 	/**
 	 * Run the script where it is expected not to start PHPUnit: its status and error output.
 	 *
-	 * @param array<string, string> $extra Environment.
+	 * @param array<string, string|null> $extra Environment; null takes a variable out.
 	 * @return array{0: int, 1: string}
 	 */
 	private function not_started( array $extra ): array {
@@ -259,7 +269,16 @@ final class IntegrationScriptTest extends TestCase {
 			'FAKE_RECORD'                  => $this->sandbox . '/call.json',
 			'FAKE_EXIT'                    => '0',
 			'WPCHECKPOINT_TEST_LOCK'       => $this->sandbox . '/run.lock',
+			'WPCHECKPOINT_TEST_LIBRARY_TAG' => '7.2.0',
+			'WPCHECKPOINT_TEST_LIBRARY_PACKAGE' => '7.2.0',
+			'WPCHECKPOINT_TEST_CORE_VERSION_FILE' => $this->sandbox . '/core/version.php',
 			'WPCHECKPOINT_TEST_OUTPUT_DIR' => $this->sandbox . '/output',
+		);
+		$env     = array_filter(
+			$env,
+			static function ( $value ): bool {
+				return null !== $value; // A variable the run is not to have.
+			}
 		);
 		$pipes   = array();
 		$process = proc_open( array( 'sh', dirname( __DIR__, 3 ) . '/bin/test-integration.sh' ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes, $this->sandbox, $env );
@@ -272,6 +291,110 @@ final class IntegrationScriptTest extends TestCase {
 		$this->assertFileDoesNotExist( $this->sandbox . '/call.json', 'PHPUnit was not called: ' . $stderr );
 		$this->assertSame( array(), $this->work_dirs(), 'and the run\'s directory went' );
 		return array( $code, $stderr );
+	}
+
+	/**
+	 * A version.php as WordPress has it, saying a version, in a directory of the sandbox.
+	 *
+	 * @param string $dir     The directory's name.
+	 * @param string $version What it says; '' for a file that names none.
+	 * @return string The file.
+	 */
+	private function core( string $dir, string $version ): string {
+		mkdir( $this->sandbox . '/' . $dir );
+		$file = $this->sandbox . '/' . $dir . '/version.php';
+		file_put_contents( $file, "<?php\n/**\n * The WordPress version string.\n *\n * @global string \$wp_version\n */\n" . ( '' === $version ? '' : "\$wp_version = '" . $version . "';\n" ) . "\n\$wp_db_version = 64486;\n\$tinymce_version = '49110-20250317';\n\$required_php_version = '7.4';\n" );
+		return $file;
+	}
+
+	/**
+	 * What the run is given of the test library and of WordPress, and what it says when it does not start.
+	 *
+	 * @return array<string, array{0: string|null, 1: string|null, 2: string|null, 3: string}> Tag, package.json's version, WordPress's (null: not given, or no file), the words.
+	 */
+	public function libraries_refused(): array {
+		return array(
+			'neither reading given'               => array( null, null, '7.2', 'was not given' ),
+			'the tag not given'                   => array( null, '7.2.0', '7.2', 'was not given' ),
+			'the package\'s version not given'    => array( '7.2.0', null, '7.2', 'was not given' ),
+			'both given empty'                    => array( '', '', '7.2', 'was not given' ),
+			'the tag given empty'                 => array( '', '7.2.0', '7.2', 'was not given' ),
+			'the readings differ'                 => array( '7.2.0', '7.2.1', '7.2', 'do not agree' ),
+			'the readings differ the other way'   => array( '7.2.1', '7.2.0', '7.2', 'do not agree' ),
+			'a branch, not a version'             => array( 'trunk', 'trunk', '7.2', 'is not a release\'s version' ),
+			'two parts, not three'                => array( '7.2', '7.2', '7.2', 'is not a release\'s version' ),
+			'a version with more after it'        => array( '7.2.0-src', '7.2.0-src', '7.2', 'is not a release\'s version' ),
+			'an older library'                    => array( '7.1.4', '7.1.4', '7.2', 'The WordPress test library is 7.1.4 and WordPress is 7.2:' ),
+			'7.2.1 is not 7.2'                    => array( '7.2.1', '7.2.1', '7.2', 'The WordPress test library is 7.2.1 and WordPress is 7.2:' ),
+			'7.2.0 is not 7.2.1'                  => array( '7.2.0', '7.2.0', '7.2.1', 'The WordPress test library is 7.2.0 and WordPress is 7.2.1:' ),
+			'a newer library'                     => array( '7.3.0', '7.3.0', '7.2.4', 'The WordPress test library is 7.3.0 and WordPress is 7.2.4:' ),
+			'WordPress\'s version file not there' => array( '7.2.0', '7.2.0', null, 'WordPress\'s version could not be read' ),
+			'WordPress\'s file names no version'  => array( '7.2.0', '7.2.0', '', 'WordPress\'s version could not be read' ),
+			'WordPress before a release'          => array( '7.3.0', '7.3.0', '7.3-alpha-61000', 'WordPress\'s version could not be read' ),
+		);
+	}
+
+	/**
+	 * @dataProvider libraries_refused
+	 *
+	 * @param string|null $tag      The tag given.
+	 * @param string|null $package  The package's version given.
+	 * @param string|null $core     What WordPress says.
+	 * @param string      $expected Words of the refusal.
+	 */
+	public function test_a_test_library_that_is_not_shown_to_be_the_one_of_this_wordpress_stops_the_run_before_phpunit( $tag, $package, $core, string $expected ): void {
+		list( $code, $stderr ) = $this->not_started(
+			array(
+				'WPCHECKPOINT_TEST_LIBRARY_TAG'       => $tag,
+				'WPCHECKPOINT_TEST_LIBRARY_PACKAGE'   => $package,
+				'WPCHECKPOINT_TEST_CORE_VERSION_FILE' => null === $core ? $this->sandbox . '/no-core/version.php' : $this->core( 'other-core', $core ),
+			)
+		);
+		$this->assertSame( 78, $code, $stderr );
+		$this->assertStringContainsString( $expected, $stderr );
+		$this->assertStringContainsString( 'the run does not start', $stderr );
+	}
+
+	public function test_a_library_named_in_place_of_the_one_wp_env_mounts_stops_the_run_whatever_was_read(): void {
+		list( $code, $stderr ) = $this->not_started( array( 'WP_TESTS_DIR' => $this->sandbox . '/another-library' ) );
+		$this->assertSame( 78, $code, $stderr );
+		$this->assertStringContainsString( 'is not the one wp-env mounts (/wordpress-phpunit)', $stderr );
+
+		// The control: the mount named, as wp-env's containers have it, and the same readings: the run starts.
+		$run = $this->run_script( array(), array( 'WP_TESTS_DIR' => '/wordpress-phpunit' ) );
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: string}> The library's version (both readings), WordPress's.
+	 */
+	public function libraries_of_this_wordpress(): array {
+		return array(
+			'7.2 is 7.2.0'      => array( '7.2.0', '7.2' ),
+			'a patch release'   => array( '7.2.1', '7.2.1' ),
+			'three parts given' => array( '7.2.0', '7.2.0' ),
+			'two digits'        => array( '10.11.12', '10.11.12' ),
+		);
+	}
+
+	/**
+	 * @dataProvider libraries_of_this_wordpress
+	 *
+	 * @param string $library The library's version.
+	 * @param string $core    What WordPress says.
+	 */
+	public function test_the_run_starts_under_the_library_of_its_wordpress_and_says_both( string $library, string $core ): void {
+		$file = $this->core( 'this-core', $core );
+		$run  = $this->run_script(
+			array(),
+			array(
+				'WPCHECKPOINT_TEST_LIBRARY_TAG'       => $library,
+				'WPCHECKPOINT_TEST_LIBRARY_PACKAGE'   => $library,
+				'WPCHECKPOINT_TEST_CORE_VERSION_FILE' => $file,
+			)
+		);
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+		$this->assertStringContainsString( 'WordPress test library of this run: tag ' . $library . ', package.json ' . $library . '; WordPress ' . $core . ' (' . ExpectedPath::slashed( $file ) . ")\n", $run['stderr'] );
 	}
 
 	public function test_the_run_says_the_wp_cli_its_tests_start(): void {
@@ -378,6 +501,9 @@ final class IntegrationScriptTest extends TestCase {
 				'WPCHECKPOINT_TEST_PHPUNIT' => $this->sandbox . '/phpunit',
 				'FAKE_EXIT'                 => '0',
 				'WPCHECKPOINT_TEST_LOCK'    => $this->sandbox . '/run.lock',
+				'WPCHECKPOINT_TEST_LIBRARY_TAG' => '7.2.0',
+				'WPCHECKPOINT_TEST_LIBRARY_PACKAGE' => '7.2.0',
+				'WPCHECKPOINT_TEST_CORE_VERSION_FILE' => $this->sandbox . '/core/version.php',
 			),
 			$extra
 		);
