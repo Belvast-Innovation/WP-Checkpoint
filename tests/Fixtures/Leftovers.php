@@ -140,6 +140,9 @@ final class Leftovers implements TestListener {
 	/** @var array{value: string, autoload: string}|null The stored storage state's row as the running test found it (StorageDirs::settle()). */
 	private $state = null;
 
+	/** @var array{value: string, autoload: string}|null The stored storage state's row as the last test that ran found it. */
+	private $last_state = null;
+
 	/** @var array<string, array{0: string, 1: string}>|null The plugin's own option rows as the running test found them (OwnOptions::note()). */
 	private $options = null;
 
@@ -441,6 +444,13 @@ final class Leftovers implements TestListener {
 	 * @return void
 	 */
 	public function endTestSuite( TestSuite $suite ): void {
+		if ( ! $this->given && null !== $this->last_state && 'integration' === getenv( 'WPCHECKPOINT_TEST_SUITE' ) && isset( $GLOBALS['wpdb'] ) ) {
+			// The class's tear-down is over: the core test library has put the options back to what the first class found.
+			$held = StorageDirs::hold( $this->last_state );
+			if ( '' !== $held ) {
+				$this->say( "\nAfter " . $suite->getName() . ': ' . $held . ".\n" );
+			}
+		}
 		$now = $this->now();
 		if ( null === $now || array() === $this->suites ) {
 			return;
@@ -502,6 +512,7 @@ final class Leftovers implements TestListener {
 		if ( ! $this->given && 'integration' === getenv( 'WPCHECKPOINT_TEST_SUITE' ) && isset( $GLOBALS['wpdb'] ) ) {
 			// The plugin's own storage directory, there and stored before the test's transaction starts.
 			$this->state   = StorageDirs::settle();
+			$this->last_state = $this->state; // What a class's end holds the stored state to (StorageDirs::hold()).
 			$own           = StorageDirs::stored_path();
 			if ( '' !== $own && ! in_array( $own, self::$before_run, true ) ) {
 				// No test's to remove, and no test's "other directory made" (before_run()): it was there before the test.

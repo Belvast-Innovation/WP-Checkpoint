@@ -143,4 +143,10 @@ function wpcheckpoint_bootstrap_integration() {
 	if ( '' !== $stale ) {
 		fwrite( STDERR, $stale . "\n" );
 	}
+
+	// The plugin's storage directory and its stored state, there and committed before the first test class: the
+	// core test library (WordPress 7.2 on) takes the options table as the first class finds it and puts it back to
+	// that after every class, deleting the rows that were not there. A state first written by a test would go with
+	// the first class, its directory stay, and every class after it make another (StorageDirs::settle()).
+	\WPCheckpoint\Tests\Fixtures\StorageDirs::before_the_run();
 }
