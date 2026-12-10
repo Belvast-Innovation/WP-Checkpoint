@@ -399,6 +399,109 @@ final class IntegrationScriptTest extends TestCase {
 		$this->assertStringContainsString( 'WordPress test library of this run: tag ' . $library . ', package.json ' . $library . '; WordPress ' . $core . ' (' . ExpectedPath::slashed( $file ) . ")\n", $run['stderr'] );
 	}
 
+	/**
+	 * @return array<string, array{0: string, 1: string}> What WordPress says, the library's package.json.
+	 */
+	public function wordpress_before_its_release(): array {
+		return array(
+			'a nightly build'        => array( '7.3-alpha-61234', '7.3.0' ),
+			'a beta'                 => array( '7.3-beta2-61500', '7.3.0' ),
+			'a release candidate'    => array( '7.3-RC1', '7.3.0' ),
+			'numbers of two digits'  => array( '10.11-alpha-70000', '10.11.0' ),
+		);
+	}
+
+	/**
+	 * @dataProvider wordpress_before_its_release
+	 *
+	 * @param string $core    What WordPress says.
+	 * @param string $package The library's package.json.
+	 */
+	public function test_a_wordpress_before_its_release_is_run_on_only_when_asked_for_by_name_and_the_summary_says_so( string $core, string $package ): void {
+		$given = array(
+			'WPCHECKPOINT_TEST_LIBRARY_TAG'       => '',
+			'WPCHECKPOINT_TEST_LIBRARY_PACKAGE'   => $package,
+			'WPCHECKPOINT_TEST_CORE_VERSION_FILE' => $this->core( 'nightly', $core ),
+		);
+
+		// Not asked for, or asked for in other words: refused as before.
+		foreach ( array( null, '', '0', 'true', 'yes', '11', ' 1' ) as $said ) {
+			list( $code, $stderr ) = $this->not_started( $given + array( 'WPCHECKPOINT_TEST_ALLOW_PRERELEASE' => $said ) );
+			$this->assertSame( 78, $code, var_export( $said, true ) . ': ' . $stderr );
+			$this->assertStringContainsString( 'the run does not start', $stderr );
+		}
+
+		$run = $this->run_script( array(), $given + array( 'WPCHECKPOINT_TEST_ALLOW_PRERELEASE' => '1' ) );
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+		$this->assertStringContainsString( 'WordPress ' . $core . ' is before its release, and the run was asked for by name', $run['stderr'] );
+		$this->assertStringContainsString( 'Integration run summary: on WordPress ' . $core . ', before its release. Not evidence that the code is ready', $run['stderr'] );
+		$this->assertStringContainsString( 'Integration run summary: default counts.', $run['stderr'], 'the other summary line stays' );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: string, 2: string, 3: string}> Tag, package.json, WordPress, words of the refusal.
+	 */
+	public function not_what_goes_with_a_prerelease(): array {
+		return array(
+			'a release\'s library, by its tag'      => array( '7.3.0', '7.3.0', '7.3-RC1', 'the WordPress test library is at a tag (7.3.0)' ),
+			'a tag and no package'                  => array( '7.3.0', '', '7.3-RC1', 'the WordPress test library is at a tag (7.3.0)' ),
+			'the library of the version before'     => array( '', '7.2.0', '7.3-alpha-61234', 'package.json says 7.2.0, not 7.3.0' ),
+			'the library of the version after'      => array( '', '7.4.0', '7.3-alpha-61234', 'package.json says 7.4.0, not 7.3.0' ),
+			'a patch version in the package'        => array( '', '7.3.1', '7.3-alpha-61234', 'package.json says 7.3.1, not 7.3.0' ),
+			'no package'                            => array( '', '', '7.3-alpha-61234', 'package.json says nothing, not 7.3.0' ),
+			'a branch\'s name for the package'      => array( '', 'trunk', '7.3-alpha-61234', 'package.json says trunk, not 7.3.0' ),
+			'a maintenance branch between releases' => array( '', '7.2.0', '7.2.1-alpha-60000', 'was not given' ),
+			'another word after the version'        => array( '', '7.3.0', '7.3-dev', 'was not given' ),
+			'no number after the dot'               => array( '', '7.3.0', '7.-alpha', 'was not given' ),
+			'something before the version'          => array( '', '7.3.0', 'v7.3-alpha-61234', 'was not given' ),
+			'a character a version has not'         => array( '', '7.3.0', '7.3-alpha 61234', 'was not given' ),
+		);
+	}
+
+	/**
+	 * @dataProvider not_what_goes_with_a_prerelease
+	 *
+	 * @param string $tag      The tag given.
+	 * @param string $package  The package's version given.
+	 * @param string $core     What WordPress says.
+	 * @param string $expected Words of the refusal.
+	 */
+	public function test_the_allowance_for_a_wordpress_before_its_release_takes_no_tag_and_the_package_of_its_branch( string $tag, string $package, string $core, string $expected ): void {
+		list( $code, $stderr ) = $this->not_started(
+			array(
+				'WPCHECKPOINT_TEST_ALLOW_PRERELEASE'  => '1',
+				'WPCHECKPOINT_TEST_LIBRARY_TAG'       => $tag,
+				'WPCHECKPOINT_TEST_LIBRARY_PACKAGE'   => $package,
+				'WPCHECKPOINT_TEST_CORE_VERSION_FILE' => $this->core( 'nightly', $core ),
+			)
+		);
+		$this->assertSame( 78, $code, $stderr );
+		$this->assertStringContainsString( $expected, $stderr );
+		$this->assertStringContainsString( 'the run does not start', $stderr );
+	}
+
+	public function test_a_run_asked_for_on_a_prerelease_is_judged_as_any_other_when_wordpress_is_a_release(): void {
+		$asked = array( 'WPCHECKPOINT_TEST_ALLOW_PRERELEASE' => '1' );
+
+		list( $code, $stderr ) = $this->not_started(
+			$asked + array(
+				'WPCHECKPOINT_TEST_LIBRARY_TAG'     => '7.1.4',
+				'WPCHECKPOINT_TEST_LIBRARY_PACKAGE' => '7.1.4',
+			)
+		);
+		$this->assertSame( 78, $code, $stderr );
+		$this->assertStringContainsString( 'The WordPress test library is 7.1.4 and WordPress is 7.2:', $stderr );
+
+		list( $code, $stderr ) = $this->not_started( $asked + array( 'WPCHECKPOINT_TEST_LIBRARY_TAG' => '' ) );
+		$this->assertSame( 78, $code, $stderr );
+		$this->assertStringContainsString( 'was not given', $stderr );
+
+		$run = $this->run_script( array(), $asked );
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+		$this->assertStringContainsString( 'Integration run summary: default counts.', $run['stderr'] );
+		$this->assertStringNotContainsString( 'before its release', $run['stderr'] );
+	}
+
 	public function test_the_run_says_the_wp_cli_its_tests_start(): void {
 		$this->fake_wp( $this->sandbox . '/wpbin', 'WP-CLI 7.7.7' );
 		$run = $this->run_script( array(), array( 'PATH' => $this->sandbox . '/wpbin:' . getenv( 'PATH' ) ) );
