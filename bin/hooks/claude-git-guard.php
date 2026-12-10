@@ -51,7 +51,8 @@ set_exception_handler(
 
 /**
  * Whether the words after "git checkout" are a form that may stand with other commands: "--detach <revision>" or
- * "-b <new branch>", -q or --quiet allowed, without -f, --force and "--".
+ * "-b <new branch>", -q or --quiet allowed, and no other word: with -f, --force, "--", a start point or a path there
+ * are more words than these two, and the form is not one of them.
  *
  * @param string[] $words The words after "checkout".
  * @return bool
@@ -67,9 +68,6 @@ function guard_checkout_may_chain( array $words ): bool {
 		if ( 1 === preg_match( '/\A[0-9]*(?:>>?|<)(.*)\z/', $word, $m ) ) {
 			$skip = '' === $m[1]; // A redirection is no word of the command (2>&1, >out.txt, > out.txt).
 			continue;
-		}
-		if ( '--' === $word || '--force' === $word || 1 === preg_match( '/\A-[A-Za-z]*f[A-Za-z]*\z/', $word ) ) {
-			return false;
 		}
 		if ( '-q' !== $word && '--quiet' !== $word ) {
 			$rest[] = $word;
