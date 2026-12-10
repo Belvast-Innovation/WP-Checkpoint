@@ -373,4 +373,13 @@ final class RestoreAskUsageTest extends TestCase {
 			$this->assertSame( array( 'second' ), $e->questions(), 'the question that is asked all the same is not what stopped it' );
 		}
 	}
+
+	public function test_the_note_of_the_carrys_question_asked_again_says_a_put_backs_has_no_deadline(): void {
+		$note = RestoreAsk::KINDS[ SwapStep::CARRY_UNREAD_KIND ][1];
+		$this->assertStringContainsString( 'an undo\'s is answered "keep" (JobRepository::reap())', $note, 'the deadline is the undo\'s' );
+		$this->assertStringContainsString( 'A put-back\'s has no deadline: nothing answers it but a person', $note );
+		// What the note says is what the reap does: a put-back's question is left (the control reads the code it names).
+		$reap = (string) file_get_contents( dirname( __DIR__, 3 ) . '/src/Jobs/JobRepository.php' );
+		$this->assertSame( 1, preg_match( '/if \( SwapStep::putting_back\( \$job->cursor \) \) \{\s+continue;/', $reap ), 'reap() leaves a put-back that asks' );
+	}
 }

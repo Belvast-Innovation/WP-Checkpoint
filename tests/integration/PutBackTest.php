@@ -878,10 +878,19 @@ final class PutBackTest extends SwapTestCase {
 	/**
 	 * A put-back of a committed swap whose carry back fails (not for a moment), claimed and run until it asks.
 	 *
+	 * @param array<string, string> $left Answers to leave in the options before the claim (question => answer).
 	 * @return array{0: Job, 1: array<string, mixed>, 2: array<string, mixed>} The job as asked, the row before the claim, the site before the restore.
 	 */
-	private function asked(): array {
+	private function asked( array $left = array() ): array {
 		list( $job, $before ) = $this->committed();
+		if ( array() !== $left ) {
+			// Answers left in the options from an asking before the put-back, given to that asking.
+			$options                                               = $job->options;
+			$options['answers']                                    = $left;
+			$options[ \WPCheckpoint\Jobs\JobRepository::ANSWERED ] = array_fill_keys( array_keys( $left ), 'another asking' );
+			$this->set( $job->id, array( 'options_json' => wp_json_encode( $options ) ) );
+			$job = Plugin::instance()->jobs()->find( $job->id );
+		}
 		$raw                  = Plugin::instance()->jobs()->put_back_raw( $job->id );
 		$thrown               = false;
 		$this->swap_parts['at'] = function ( string $point ) use ( &$thrown ): void {
@@ -1425,5 +1434,91 @@ final class PutBackTest extends SwapTestCase {
 		list( $done ) = $this->run_out( Plugin::instance()->jobs()->find( $job->id ) );
 		$this->assertSame( Job::CANCELLED, $done->status, $done->last_error . ' ' . $done->progress_message );
 		$this->assertSame( $before, $this->site(), 'the site as it was before the restore' );
+	}
+
+	public function test_a_put_back_claimed_over_an_answer_left_in_the_options_keeps_it_and_does_not_take_it(): void {
+		// An answer to put the site back is in the options when the put-back is claimed (an undo's asking left it).
+		list( $job, , $before ) = $this->asked( array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK ) );
+		$restored               = $this->site();
+		$this->assertSame( SwapStep::PUT_BACK, $job->options['answers'][ SwapStep::CARRY_QUESTION ] ?? null, 'the control: the claim left the answer in the options' );
+		$ask = (string) ( $job->cursor['ask'] ?? '' );
+		$this->assertNotSame( '', $ask, 'the put-back\'s asking records itself' );
+		// The run died after it recorded the asking, before it wrote the question: the next one asks.
+		$this->question_not_written( $job );
+		$seams = count( $this->seams );
+		$again = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::PAUSED, $again->status, 'asked, not put back on the answer left in the options: ' . $again->last_error . ' ' . $again->progress_message );
+		$this->assertSame( array( SwapStep::CARRY_QUESTION ), array_column( $again->questions, 'id' ) );
+		$this->assertSame( $ask, $again->cursor['ask'] ?? null, 'the same asking' );
+		$this->assertNotContains( 'table_back', array_slice( $this->seams, $seams ), 'nothing put back' );
+		$this->assertSame( $restored, $this->site() );
+		// Answered now: put back.
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK ) );
+		list( $done ) = $this->run_out( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::UNDONE, $done->status, $done->last_error . ' ' . $done->progress_message );
+		$this->assertSame( $before, $this->site() );
+	}
+
+	public function test_a_put_back_asked_again_is_not_cancelled_or_retried_and_a_take_over_changes_who_manages_it_only(): void {
+		global $wpdb;
+		list( $job ) = $this->asked();
+		$restored    = $this->site();
+		$this->proof_waits();
+		$this->retype( $job );
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::CARRY_QUESTION => SwapStep::PUT_BACK ) );
+		$this->proof_waits = array();
+		$this->unread_tick( $job );
+		$now = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertAskedAgain( $now, SwapStep::CARRY_QUESTION, SwapStep::CARRY_UNREAD_KIND, 1, 'not read' );
+		$whole = function () use ( $wpdb, $job ): array {
+			$wpdb->query( 'COMMIT' );
+			return (array) $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . Schema::jobs_table() . ' WHERE id = %d', $job->id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+		};
+		$row   = $whole();
+		$this->assertSame( Job::PAUSED, $row['status'] ?? null, 'the control: the row is read' );
+
+		// Cancel: refused, said as what it is (a put-back that changed nothing and asks), nothing written.
+		$cancel = Plugin::instance()->job_actions()->cancel( $job->id );
+		$this->assertSame( 'put_back_asks', $cancel['reason'] ?? null );
+		$this->assertContains( 'put_back_asks', \WPCheckpoint\Jobs\JobActions::CANCEL_REFUSED );
+		$said = \WPCheckpoint\Rest\JobsController::cancel_message( 'put_back_asks' );
+		$this->assertStringContainsString( 'The put-back has not changed the site: it asks how to go on, and it is not cancelled.', $said );
+		$this->assertStringContainsString( 'which answers can be given from here', $said );
+		$this->assertStringNotContainsString( 'keep', $said, 'keep is not promised: it may not be given from here' );
+		$this->assertSame( $row, $whole(), 'the row is as it was' );
+
+		// Retry: refused, nothing written.
+		$refused = null;
+		try {
+			Plugin::instance()->job_actions()->retry( $job->id );
+		} catch ( \WPCheckpoint\Jobs\InvalidTransition $e ) {
+			$refused = $e;
+		}
+		$this->assertNotNull( $refused, 'a job that asks is not retried' );
+		$this->assertSame( $row, $whole(), 'the row is as it was' );
+
+		// Taken over from another installation: who manages it, the cancel request and the time of the write change,
+		// nothing else; it says the job waits for an answer, and does not say to run it.
+		list( $here, , $code ) = $this->held_elsewhere( $now );
+		$elsewhere             = $whole();
+		$this->assertSame( array( 'held_by' ), array_keys( array_diff_assoc( $elsewhere, $row ) ), 'the control: only who manages it was changed for the test' );
+		$yes = $here->rebind( $job->id, $code, 'continue' );
+		$this->assertTrue( $yes['ok'], $yes['message'] );
+		$this->assertStringContainsString( sprintf( 'It waits for an answer: wp wpcheckpoint job status %d shows its question and how to answer it.', $job->id ), $yes['message'] );
+		$this->assertStringNotContainsString( 'Run it', $yes['message'] );
+		$taken   = $whole();
+		$changed = array_keys( array_diff_assoc( $taken, $elsewhere ) );
+		sort( $changed );
+		$this->assertSame( array(), array_values( array_diff( $changed, array( 'cancel_requested', 'held_by', 'updated_at' ) ) ), 'no other column: ' . implode( ', ', $changed ) );
+		$this->assertContains( 'held_by', $changed, 'the control: taken over' );
+		$this->assertTrue( Plugin::instance()->jobs()->manages( Plugin::instance()->jobs()->find( $job->id ) ) );
+		// The next run still asks, as the same asking; the answer that did not stand is not taken.
+		$seams = count( $this->seams );
+		$again = $this->cli_run( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::PAUSED, $again->status, $again->last_error . ' ' . $again->progress_message );
+		$this->assertSame( $now->cursor['ask'], $again->cursor['ask'] ?? null );
+		$this->assertSame( SwapStep::CARRY_UNREAD_KIND, $again->questions[0]['kind'] ?? '' );
+		$this->assertNotContains( 'table_back', array_slice( $this->seams, $seams ) );
+		$this->assertSame( $restored, $this->site() );
 	}
 }

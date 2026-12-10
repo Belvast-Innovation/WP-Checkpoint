@@ -110,7 +110,13 @@ final class RestoreFilesPreflightStep implements Step {
 	 * with their count), and its kind.
 	 */
 	const UNMAPPED_QUESTION = 'unmapped_paths';
-	const UNMAPPED_KIND     = 'unmapped_paths';
+
+	/**
+	 * The question of free space that cannot be read: its id ends with a digest of the places it cannot be read for, so
+	 * an answer holds for those places and for no others.
+	 */
+	const FREE_QUESTION = 'free_space';
+	const UNMAPPED_KIND = 'unmapped_paths';
 
 	/**
 	 * The question about the groups the backup lists no file for while this site's directory holds some (its id
@@ -519,6 +525,8 @@ final class RestoreFilesPreflightStep implements Step {
 					if ( null === $map || null === $index || ! in_array( $map['group'], (array) $staging['staged'], true ) ) {
 						$lost .= self::json( array( 'p' => $line['p'] ) ) . "\n";
 						++$cursor['count'];
+						// A digest of the list so far, in the index's order: the question's id (an answer holds for these paths).
+						$cursor['lost'] = hash( 'sha256', (string) ( $cursor['lost'] ?? '' ) . "\n" . $line['p'] );
 						continue;
 					}
 					if ( StagingLayout::OTHER !== $map['group'] ) {
@@ -621,6 +629,7 @@ final class RestoreFilesPreflightStep implements Step {
 			'fs'      => $cursor['fs'],
 			'bytes'   => $cursor['bytes'],
 			'count'   => (int) $cursor['count'],
+			'lost'    => (string) ( $cursor['lost'] ?? '' ),
 			'mapped'  => $cursor['mapped'],
 			'counted' => $counted ? 1 : 0,
 		);
@@ -714,6 +723,7 @@ final class RestoreFilesPreflightStep implements Step {
 			'lengths'  => array_fill( 0, NameClashes::BUCKETS, 0 ),
 			'unmapped' => 0,
 			'count'    => 0,
+			'lost'     => '', // A digest of the unmapped paths so far (the id of their question).
 			'entries'  => 0,
 			'records'  => 0,
 			'mapped'   => array_fill_keys( array_values( array_diff( StagingLayout::GROUPS, array( StagingLayout::OTHER ) ) ), 0 ),
@@ -770,6 +780,7 @@ final class RestoreFilesPreflightStep implements Step {
 				'fs'      => $cursor['fs'],
 				'bytes'   => $cursor['bytes'],
 				'count'   => (int) $cursor['count'],
+				'lost'    => (string) ( $cursor['lost'] ?? '' ),
 				'mapped'  => $cursor['mapped'],
 				'counted' => (int) $cursor['counted'],
 			);
@@ -849,14 +860,21 @@ final class RestoreFilesPreflightStep implements Step {
 		$ask     = array();
 		$stopped = array();
 		$why     = array();
+		// The places whose free space cannot be read, in the question's id: an answer to go on holds for these places.
+		$places = array();
+		foreach ( array_keys( $check['unknown'] ) as $fs ) {
+			$places[] = (string) ( $where[ $fs ] ?? '' );
+		}
+		sort( $places, SORT_STRING );
+		$space = self::FREE_QUESTION . '_' . substr( hash( 'sha256', implode( "\n", $places ) ), 0, 16 );
 		if ( array() !== $check['unknown'] ) {
-			$answer = $answers['free_space'] ?? null;
+			$answer = $answers[ $space ] ?? null;
 			if ( 'stop' === $answer ) {
-				$stopped[] = 'free_space';
+				$stopped[] = $space;
 				$why[]     = 'The restore was stopped because the free space for its staged files could not be confirmed.';
 			} elseif ( 'continue' !== $answer ) {
 				$ask[] = array(
-					'id'      => 'free_space',
+					'id'      => $space,
 					'kind'    => 'free_space_unknown',
 					'bytes'   => self::question_bytes( max( $check['unknown'] ) ),
 					'choices' => array( 'continue', 'stop' ),
@@ -864,7 +882,10 @@ final class RestoreFilesPreflightStep implements Step {
 			}
 		}
 		$unmapped = (int) ( $cursor['count'] ?? 0 );
-		$lost     = self::UNMAPPED_QUESTION . '_' . $unmapped; // An answer holds for this many paths.
+		// An answer holds for these paths: the id ends with the digest of their list (a cursor written before the digest
+		// was kept has none, and is asked under an id no answer was given to).
+		$digest = (string) ( $cursor['lost'] ?? '' );
+		$lost   = self::UNMAPPED_QUESTION . '_' . substr( '' === $digest ? hash( 'sha256', 'no digest ' . $unmapped ) : $digest, 0, 16 );
 		if ( $unmapped > 0 ) {
 			$answer = $answers[ $lost ] ?? null;
 			if ( 'stop' === $answer ) {
@@ -935,19 +956,20 @@ final class RestoreFilesPreflightStep implements Step {
 		}
 		foreach ( array_keys( $answers ) as $other ) {
 			foreach ( array(
+				self::FREE_QUESTION     => $space,
 				self::UNMAPPED_QUESTION => $lost,
 				self::EMPTY_QUESTION    => $id,
 			) as $start => $now ) {
 				if ( 0 === strpos( (string) $other, $start . '_' ) && $other !== $now ) {
-					// Given for another count of paths, or for other groups (the site changed since): it holds for none of these.
-					$context->logger()->warning( 'An answer given for other paths or content groups than the restore would now ask about is not used', array( 'question' => (string) $other ) );
+					// Given for other places, other paths or other groups (the site changed since): it holds for none of these.
+					$context->logger()->warning( 'An answer given for other places, paths or content groups than the restore would now ask about is not used', array( 'question' => (string) $other ) );
 				}
 			}
 		}
 		if ( array() !== $stopped ) {
 			// A retry asks everything of this phase again, not only what was answered "stop": the other answers were
 			// given together with it (the one to replace a group's directory with the count of paths it was shown).
-			throw new Stopped( implode( ' ', $why ), array_values( array_unique( array_merge( $stopped, array( 'free_space', $lost, $id ) ) ) ) );
+			throw new Stopped( implode( ' ', $why ), array_values( array_unique( array_merge( $stopped, array( $space, $lost, $id ) ) ) ) );
 		}
 		if ( array() !== $ask ) {
 			$context->logger()->info(

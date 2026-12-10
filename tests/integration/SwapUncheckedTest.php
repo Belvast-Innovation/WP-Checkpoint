@@ -112,7 +112,9 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->assertStringContainsString( 'The restored site could not be checked after the swap: the home page answered HTTP 404.', $text );
 		$this->assertStringContainsString( 'everything written on the site since the swap', $text, 'what undoing costs' );
 		$this->assertStringContainsString( sprintf( 'Restore job %d waits for an answer: whether to keep the restored site', $job->id ), implode( "\n", Plugin::instance()->half_swapped_warnings() ), 'WP-CLI says what it waits for' );
+		$this->assertSame( 'restored_asks', Plugin::instance()->job_actions()->cancel( $job->id )['reason'] ?? null, 'while it asks, a cancel says so' );
 		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'keep' ) );
+		$this->assertSame( 'swapped', Plugin::instance()->job_actions()->cancel( $job->id )['reason'] ?? null, 'answered and not run yet: there is no question to point to' );
 		$done = $this->through( $job );
 		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
 		$this->assertRestored( $before );
@@ -539,5 +541,185 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$done = $this->through( $kept );
 		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
 		$this->assertRestored( $before );
+	}
+
+	/**
+	 * The job's row, every column, as the database has it.
+	 *
+	 * @param int $id Job id.
+	 * @return array<string, mixed>
+	 */
+	private function whole_row( int $id ): array {
+		global $wpdb;
+		$wpdb->query( 'COMMIT' );
+		return (array) $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . \WPCheckpoint\Jobs\JobRepository::table() . ' WHERE id = %d', $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+	}
+
+	public function test_an_answer_left_in_the_options_is_not_taken_for_the_first_asking_nor_by_a_run_that_died_before_the_question_was_written(): void {
+		// The options hold an answer to this very question from before it was asked (an earlier asking of the job).
+		$job    = $this->at_swap( array( 'answers' => array( SwapStep::UNVERIFIED_QUESTION => 'undo' ) ) );
+		$before = $this->site();
+		// The row as a run that dies at the seam leaves it: read there, while the step runs.
+		$recorded                                 = null;
+		$this->at_seam['unverified_ask_recorded'] = static function () use ( $job, &$recorded ): void {
+			$recorded = Plugin::instance()->jobs()->find( $job->id );
+		};
+		$paused        = $this->asked( $job ); // Asked: the answer in the options was not taken (it would have undone the swap).
+		$this->at_seam = array();
+		$this->assertSame( 'undo', $paused->options['answers'][ SwapStep::UNVERIFIED_QUESTION ] ?? null, 'the control: the answer is in the options' );
+		$ask = (string) ( $paused->cursor['ask'] ?? '' );
+		$this->assertNotSame( '', $ask, 'the first asking records itself' );
+		$this->assertArrayNotHasKey( 'unread', $paused->cursor, 'a first asking, not one asked again' );
+		$this->assertSame( SwapStep::UNVERIFIED_KIND, $paused->questions[0]['kind'] ?? '' );
+		$this->assertInstanceOf( Job::class, $recorded, 'the control: the row was read at the seam' );
+		$this->assertSame( array( Job::RUNNING, array() ), array( $recorded->status, $recorded->questions ), 'the control: read before the question was written' );
+		$this->assertSame( $ask, $recorded->cursor['ask'] ?? null, 'the asking is in the row before the question is' );
+		$this->assertRestored( $before );
+
+		// A run that died between the two writes: the next one asks, as the same asking; nothing is undone.
+		$this->question_not_written( $paused );
+		$seams = count( $this->seams );
+		$again = $this->through( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::PAUSED, $again->status, 'the answer left in the options is not taken: ' . $again->last_error );
+		$this->assertSame( array( SwapStep::UNVERIFIED_QUESTION ), array_column( $again->questions, 'id' ) );
+		$this->assertSame( $ask, $again->cursor['ask'] ?? null, 'the same asking: nothing new was recorded' );
+		$this->assertSame( array( 'asked' ), array_slice( $this->seams, $seams ), 'asked, and nothing undone' );
+		$this->assertRestored( $before );
+
+		// An answer given to this asking is taken.
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'keep' ) );
+		$this->assertSame( $ask, Plugin::instance()->jobs()->find( $job->id )->options[ \WPCheckpoint\Jobs\JobRepository::ANSWERED ][ SwapStep::UNVERIFIED_QUESTION ] ?? null, 'recorded as given to it' );
+		$done = $this->through( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
+		$this->assertRestored( $before );
+	}
+
+	public function test_a_job_asked_before_every_asking_recorded_itself_is_asked_again_and_then_takes_the_answer(): void {
+		global $wpdb;
+		$before = $this->site();
+		$job    = $this->at_swap();
+		$paused = $this->asked( $job );
+		$after  = $this->site();
+		// The row as an earlier version left it: asking, its cursor without an asking.
+		$cursor = $paused->cursor;
+		$this->assertArrayHasKey( 'ask', $cursor, 'the control: there is one to take out' );
+		unset( $cursor['ask'] );
+		$wpdb->update( \WPCheckpoint\Jobs\JobRepository::table(), array( 'cursor_json' => wp_json_encode( $cursor ) ), array( 'id' => $job->id ) );
+		$wpdb->query( 'COMMIT' );
+		$this->swap_parts['verify'] = static function (): bool {
+			return true; // The site as put back passes its check.
+		};
+		$this->retype( $job );
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'undo' ) );
+		$answered = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( 'undo', $answered->options['answers'][ SwapStep::UNVERIFIED_QUESTION ] ?? null, 'the control: answered' );
+		$this->assertArrayNotHasKey( SwapStep::UNVERIFIED_QUESTION, (array) ( $answered->options[ \WPCheckpoint\Jobs\JobRepository::ANSWERED ] ?? array() ), 'given to no asking: the cursor recorded none' );
+		$seams = count( $this->seams );
+		$again = $this->through( $answered );
+		$this->assertSame( Job::PAUSED, $again->status, 'asked again rather than undone on an answer given to no asking: ' . $again->last_error );
+		$this->assertSame( SwapStep::UNVERIFIED_KIND, $again->questions[0]['kind'] ?? '', 'as the question it is' );
+		$this->assertNotSame( '', (string) ( $again->cursor['ask'] ?? '' ), 'with an asking recorded now' );
+		$this->assertSame( array( 'unverified_ask_recorded', 'asked' ), array_slice( $this->seams, $seams ), 'recorded, asked, nothing undone' );
+		$this->assertSame( $after, $this->site(), 'the restored site stays' );
+		// Answered again: taken.
+		Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'undo' ) );
+		$done = $this->through( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertUndone( $done );
+		$this->assertSame( $before, $this->site(), 'the site as it was' );
+	}
+
+	public function test_an_undo_asked_again_is_not_cancelled_or_retried_and_a_failure_there_retried_asks_again(): void {
+		list( $job, , $restored ) = $this->undo_not_read();
+		$row                      = $this->whole_row( $job->id );
+		$this->assertSame( Job::PAUSED, $row['status'] ?? null, 'the control: the row is read' );
+
+		// Cancel: refused, said as what the job waits for, nothing written.
+		$cancel = Plugin::instance()->job_actions()->cancel( $job->id );
+		$this->assertSame( 'restored_asks', $cancel['reason'] ?? null );
+		$this->assertContains( 'restored_asks', \WPCheckpoint\Jobs\JobActions::CANCEL_REFUSED );
+		$this->assertStringContainsString( 'the restore asks whether to keep it: cancelling the job cannot change the site back', \WPCheckpoint\Rest\JobsController::cancel_message( 'restored_asks' ) );
+		$this->assertFalse( $cancel['cleaned'] );
+		$this->assertSame( $row, $this->whole_row( $job->id ), 'the row is as it was' );
+
+		// Retry: refused (it has not failed), nothing written.
+		$refused = null;
+		try {
+			Plugin::instance()->job_actions()->retry( $job->id );
+		} catch ( \WPCheckpoint\Jobs\InvalidTransition $e ) {
+			$refused = $e;
+		}
+		$this->assertNotNull( $refused, 'a job that asks is not retried' );
+		$this->assertSame( $row, $this->whole_row( $job->id ), 'the row is as it was' );
+		$this->assertSame( $restored, $this->site() );
+
+		// Failed where it asks again (a run that could not take the maintenance file down, say), then retried: the
+		// asking and its count stay, the question is asked again as the same asking, the answer that did not stand
+		// is not taken.
+		$this->question_not_written( $job );
+		$this->set_row(
+			$job->id,
+			array(
+				'status'       => Job::FAILED,
+				'last_error'   => 'simulated',
+				'finished_at'  => time(),
+				'lock_token'   => '',
+				'locked_until' => 0,
+			)
+		);
+		$this->assertNotNull( Plugin::instance()->job_actions()->retry( $job->id ) );
+		$retried = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( Job::QUEUED, $retried->status, 'the control: retried' );
+		$this->assertSame( array( $job->cursor['ask'], 1 ), array( $retried->cursor['ask'] ?? null, $retried->cursor['unread'] ?? null ), 'the retry keeps the asking' );
+		$this->assertSame( 'undo', $retried->options['answers'][ SwapStep::UNVERIFIED_QUESTION ] ?? null, 'the control: the answer is still in the options' );
+		$seams = count( $this->seams );
+		$again = $this->through( $retried );
+		$this->assertSame( Job::PAUSED, $again->status, (string) $again->last_error );
+		$this->assertSame( SwapStep::UNVERIFIED_UNREAD_KIND, $again->questions[0]['kind'] ?? '' );
+		$this->assertSame( $job->cursor['ask'], $again->cursor['ask'] ?? null );
+		$this->assertSame( array( 'asked' ), array_slice( $this->seams, $seams ), 'asked, nothing undone' );
+		$this->assertSame( $restored, $this->site() );
+	}
+
+	public function test_the_uninstall_takes_a_site_for_kept_only_on_an_answer_given_to_the_asking_that_stands(): void {
+		$job    = $this->at_swap();
+		$paused = $this->asked( $job );
+		$ask    = (string) $paused->cursor['ask'];
+		// Paused with no question (answered and not run yet, or a run that died before it wrote the question), "keep"
+		// in the options from another asking: not a site that was kept. The step asks again.
+		$options                                      = $paused->options;
+		$options['answers']                           = array( SwapStep::UNVERIFIED_QUESTION => 'keep' );
+		$options[ \WPCheckpoint\Jobs\JobRepository::ANSWERED ] = array( SwapStep::UNVERIFIED_QUESTION => 'another asking' );
+		$this->set_row(
+			$job->id,
+			array(
+				'questions_json' => null,
+				'options_json'   => wp_json_encode( $options ),
+			)
+		);
+		$held = Uninstaller::holding();
+		$this->assertSame( 1, $held['all'] ?? null, 'the control: the job is seen holding the site' );
+		$this->assertSame( array(), $held['kept'] ?? null, 'not taken for kept' );
+		$this->assertStringNotContainsString( 'its restored site was kept', Uninstaller::held_back( $held ) );
+		$this->assertStringContainsString( 'a restore holds the site changed', Uninstaller::held_back( $held ) );
+		// Given to the asking the cursor records: kept, as the step reads it.
+		$options[ \WPCheckpoint\Jobs\JobRepository::ANSWERED ] = array( SwapStep::UNVERIFIED_QUESTION => $ask );
+		$this->set_row( $job->id, array( 'options_json' => wp_json_encode( $options ) ) );
+		$held = Uninstaller::holding();
+		$this->assertSame( array( $job->id ), $held['kept'] ?? null );
+		$this->assertStringContainsString( 'its restored site was kept', Uninstaller::held_back( $held ) );
+		$done = $this->through( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( Job::COMPLETED, $done->status, 'and the step takes it too: ' . $done->last_error );
+	}
+
+	/**
+	 * Set columns of a job's row.
+	 *
+	 * @param int                  $id     Job id.
+	 * @param array<string, mixed> $values Column => value.
+	 */
+	private function set_row( int $id, array $values ): void {
+		global $wpdb;
+		$wpdb->update( \WPCheckpoint\Jobs\JobRepository::table(), $values, array( 'id' => $id ) );
+		$wpdb->query( 'COMMIT' );
 	}
 }

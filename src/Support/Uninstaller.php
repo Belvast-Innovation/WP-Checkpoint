@@ -493,7 +493,7 @@ final class Uninstaller {
 			);
 		}
 		self::expect();
-		$rows = $wpdb->get_results( "SELECT failure_kind, finished_at, id, status, questions_json, options_json FROM {$table} WHERE site_state <> 0", ARRAY_N );
+		$rows = $wpdb->get_results( "SELECT failure_kind, finished_at, id, status, questions_json, options_json, cursor_json FROM {$table} WHERE site_state <> 0", ARRAY_N );
 		if ( self::failed() || ! is_array( $rows ) ) {
 			return null;
 		}
@@ -541,9 +541,13 @@ final class Uninstaller {
 				++$abandoned;
 			}
 			// A restore whose restored site, which could not be checked, was kept (answered, or after 7 days without
-			// an answer): only its last steps are left, which WP-CLI runs.
+			// an answer): only its last steps are left, which WP-CLI runs. Answered as the step reads it: "keep" given
+			// to the asking its cursor records (SwapStep::answered()); an answer left from an earlier asking is none,
+			// the step asks again, and the job is not listed as one whose site was kept.
 			$options = json_decode( (string) $row[5], true );
-			if ( Job::PAUSED === (string) $row[3] && in_array( (string) $row[4], array( '', '[]' ), true ) && 'keep' === ( $options['answers']['unverified'] ?? null ) ) {
+			$cursor  = json_decode( (string) $row[6], true );
+			$answer  = \WPCheckpoint\Jobs\SwapStep::answered( is_array( $options ) ? $options : array(), is_array( $cursor ) ? $cursor : array(), \WPCheckpoint\Jobs\SwapStep::UNVERIFIED_QUESTION );
+			if ( Job::PAUSED === (string) $row[3] && in_array( (string) $row[4], array( '', '[]' ), true ) && \WPCheckpoint\Jobs\RestoreJob::KEEP === $answer ) {
 				$kept[] = (int) $row[2];
 			}
 		}
