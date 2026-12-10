@@ -606,6 +606,64 @@ final class LoaderRealSiteTest extends WP_UnitTestCase {
 		$this->assertCount( 2, $seen );
 	}
 
+	/**
+	 * INVESTIGATION (not for merging): the request update_core() ends with (wp-admin/upgrade.php?step=upgrade_db, which
+	 * defines WP_INSTALLING), over a held site. Whether wp_upgrade() ran is read from the stored db_version, set one
+	 * lower before each request.
+	 */
+	public function test_investigation_5_the_database_upgrade_request_over_a_held_site(): void {
+		global $wpdb, $wp_db_version;
+		$mark   = Maintenance::new_mark();
+		$seen   = array();
+		$stored = static function () use ( $wpdb ): int {
+			$wpdb->query( 'COMMIT' );
+			return (int) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'db_version'" );
+		};
+		$was    = $stored();
+		$this->assertSame( (int) $wp_db_version, $was, 'the control: the test site is at its version' );
+		try {
+			foreach ( array( 'not_held', 'held_with_the_loader', 'held_with_the_loader_and_no_maintenance_file', 'held_without_the_loader', 'held_without_the_loader_and_no_maintenance_file' ) as $case ) {
+				$wpdb->update( $wpdb->options, array( 'option_value' => (string) ( $was - 1 ) ), array( 'option_name' => 'db_version' ) );
+				$before = $stored();
+				if ( 'not_held' !== $case ) {
+					$this->held( $mark, false === strpos( $case, 'no_maintenance_file' ), false );
+					if ( false === strpos( $case, 'without_the_loader' ) ) {
+						RealMuPlugins::put();
+					}
+				}
+				$home     = $this->at_once( 1 )[0]['code'];
+				$response = wp_remote_post(
+					$this->host . '/wp-admin/upgrade.php?step=upgrade_db',
+					array(
+						'timeout'     => 60,
+						'redirection' => 0,
+						'headers'     => array( 'Host' => $this->header ),
+					)
+				);
+				$seen[ $case ] = array(
+					'home'       => $home,
+					'upgrade'    => is_wp_error( $response ) ? $response->get_error_message() : (int) wp_remote_retrieve_response_code( $response ),
+					'body'       => is_wp_error( $response ) ? '' : substr( trim( wp_strip_all_tags( (string) wp_remote_retrieve_body( $response ) ) ), 0, 70 ),
+					'db_version' => array( 'set_to' => $before - $was, 'after' => $stored() - $was ),
+					'files'      => array_keys( RealAbspath::contents() ),
+					'loader'     => count( RealMuPlugins::listing() ),
+				);
+				foreach ( RealMuPlugins::listing() as $left ) {
+					RealMuPlugins::remove( basename( $left ) );
+				}
+				foreach ( RealAbspath::listing() as $left ) {
+					RealAbspath::remove( basename( $left ) );
+				}
+			}
+		} finally {
+			$wpdb->update( $wpdb->options, array( 'option_value' => (string) $was ), array( 'option_name' => 'db_version' ) );
+			$wpdb->query( 'COMMIT' );
+			wp_cache_flush();
+		}
+		fwrite( STDERR, "\nINVESTIGATION 5: " . wp_json_encode( $seen ) . "\n" );
+		$this->assertSame( $was, $stored() );
+	}
+
 	public function test_with_the_loader_up_and_the_maintenance_file_deleted_wp_cli_shows_and_runs_a_job_as_ever(): void {
 		global $wpdb;
 		$mark    = Maintenance::new_mark();
