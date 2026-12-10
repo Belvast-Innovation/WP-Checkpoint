@@ -1,0 +1,208 @@
+<?php
+
+namespace WPCheckpoint\Tests\Unit\Tooling;
+
+use PHPUnit\Framework\TestCase;
+
+/**
+ * What the workflows that run the integration suite must keep: the run on a WordPress before its release is asked for
+ * in one place only, every job that runs the suite has a time limit of its own, the older WordPress versions are
+ * worked out and not written, the seed of a run in random order is said in the job's first step, and each scheduled
+ * check has an issue of its own. Read from the files as text: the jobs of a workflow are the blocks under "jobs:"
+ * that begin two spaces in, their comment lines left out (the comment before a job is about the next one).
+ */
+final class WorkflowsTest extends TestCase {
+
+	private const ALLOW = 'WPCHECKPOINT_TEST_ALLOW_PRERELEASE';
+
+	private static function root(): string {
+		return dirname( __DIR__, 3 );
+	}
+
+	/**
+	 * A workflow's jobs.
+	 *
+	 * @param string $file Its file name.
+	 * @return array<string, string> Job ID => the job's text.
+	 */
+	private static function jobs( string $file ): array {
+		$text = str_replace( "\r\n", "\n", (string) file_get_contents( self::root() . '/.github/workflows/' . $file ) );
+		$at   = strpos( $text, "\njobs:\n" );
+		self::assertNotFalse( $at, $file );
+		$jobs = array();
+		$id   = '';
+		foreach ( explode( "\n", substr( $text, (int) $at + 7 ) ) as $line ) {
+			if ( 1 === preg_match( '/^  ([A-Za-z0-9_-]+):\s*$/', $line, $found ) ) {
+				$id          = $found[1];
+				$jobs[ $id ] = '';
+			} elseif ( '' !== $id && 0 === preg_match( '/^\s*#/', $line ) ) {
+				$jobs[ $id ] .= $line . "\n";
+			}
+		}
+		return $jobs;
+	}
+
+	/**
+	 * @return string[] The workflows' file names.
+	 */
+	private static function workflows(): array {
+		$files = array_map( 'basename', (array) glob( self::root() . '/.github/workflows/*.yml' ) );
+		sort( $files );
+		return $files;
+	}
+
+	public function test_the_jobs_of_a_workflow_are_read(): void {
+		// The control of every test below: the jobs known to be there are found, with their text.
+		$this->assertContains( 'ci.yml', self::workflows() );
+		$this->assertContains( 'nightly.yml', self::workflows() );
+		$ci = self::jobs( 'ci.yml' );
+		foreach ( array( 'static', 'integration', 'integration-wp-cli-2', 'integration-random', 'integration-wordpress', 'integration-multisite', 'plugin-check' ) as $id ) {
+			$this->assertArrayHasKey( $id, $ci );
+		}
+		$this->assertStringContainsString( 'npm run test:integration:multisite', $ci['integration-multisite'] );
+		$this->assertStringNotContainsString( 'npm run test:integration:multisite', $ci['integration'] );
+		$this->assertSame( array( 'random-order', 'report', 'requires' ), array_keys( self::jobs( 'random-order.yml' ) ) );
+		$this->assertSame( array( 'nightly', 'report' ), array_keys( self::jobs( 'nightly.yml' ) ) );
+	}
+
+	public function test_a_run_on_a_wordpress_before_its_release_is_asked_for_by_the_nightly_workflow_alone(): void {
+		$root  = self::root();
+		$files = array_merge(
+			(array) glob( $root . '/.github/workflows/*' ),
+			(array) glob( $root . '/.github/*.yml' ),
+			(array) glob( $root . '/bin/*' ),
+			(array) glob( $root . '/bin/hooks/*' ),
+			array( $root . '/package.json', $root . '/composer.json', $root . '/.wp-env.json', $root . '/phpunit.xml.dist', $root . '/tests/bootstrap.php' )
+		);
+		$naming = array();
+		foreach ( $files as $file ) {
+			if ( is_file( $file ) && false !== strpos( (string) file_get_contents( $file ), self::ALLOW ) ) {
+				$naming[] = str_replace( '\\', '/', substr( $file, strlen( $root ) + 1 ) );
+			}
+		}
+		sort( $naming );
+		// The script that reads it (the control: the scan finds the name where it is) and the one workflow that sets it.
+		$this->assertSame( array( '.github/workflows/nightly.yml', 'bin/test-integration.sh' ), $naming );
+
+		$nightly = self::jobs( 'nightly.yml' );
+		$this->assertSame( 1, substr_count( $nightly['nightly'], self::ALLOW . '=1 ' ) );
+		$this->assertStringNotContainsString( self::ALLOW, $nightly['report'] );
+		// That workflow runs by the clock or by hand, never for a pull request or a push.
+		$text = (string) file_get_contents( $root . '/.github/workflows/nightly.yml' );
+		$this->assertSame( 1, preg_match( '/^on:\n  schedule:\n    - cron: \'[0-9* ]+\'\n  workflow_dispatch:\n\n/m', str_replace( "\r\n", "\n", $text ) ), 'its triggers' );
+		$this->assertSame( 0, preg_match( '/pull_request|^\s+push:/m', $text ) );
+	}
+
+	public function test_every_job_that_runs_the_integration_suite_has_a_time_limit_of_its_own(): void {
+		$seen = array();
+		foreach ( self::workflows() as $file ) {
+			foreach ( self::jobs( $file ) as $id => $job ) {
+				if ( 0 === preg_match( '#bin/test-integration\.sh|npm run test:integration#', $job ) ) {
+					continue;
+				}
+				// The whole suite: 75 minutes. One group of its tests alone: 15.
+				$whole    = 1 === preg_match( '/npm run test:integration|test-integration\.sh(?! --(group|filter) )/', $job );
+				$expected = $whole ? 75 : 15;
+				$this->assertSame( 1, preg_match_all( '/^    timeout-minutes: (\d+)$/m', $job, $found ), "$file, $id: one limit, on the job" );
+				$this->assertSame( $expected, (int) $found[1][0], "$file, $id" );
+				$seen[ $file . ' ' . $id ] = $expected;
+			}
+		}
+		ksort( $seen );
+		$this->assertSame(
+			array(
+				'ci.yml integration'            => 75,
+				'ci.yml integration-multisite'  => 75,
+				'ci.yml integration-random'     => 75,
+				'ci.yml integration-wordpress'  => 75,
+				'ci.yml integration-wp-cli-2'   => 15,
+				'nightly.yml nightly'           => 75,
+				'random-order.yml random-order' => 75,
+			),
+			$seen
+		);
+	}
+
+	public function test_the_older_wordpress_versions_are_worked_out_and_none_is_written(): void {
+		$job = self::jobs( 'ci.yml' )['integration-wordpress'];
+		$this->assertSame( 1, substr_count( $job, 'php bin/wp-versions.php env "$POSITION" --php "$PHP" > "$RUNNER_TEMP/wordpress.env"' ) );
+		// The two branches before the newest, a single site and a multisite each; the oldest on the oldest PHP.
+		$this->assertSame( 4, preg_match_all( "/^          - \{ wordpress: (N-[12]), position: (n-[12]), php: '([0-9.]+)', site: (single site|multisite) \}$/m", $job, $rows, PREG_SET_ORDER ) );
+		$this->assertSame(
+			array( 'N-1 n-1 8.3 single site', 'N-1 n-1 8.3 multisite', 'N-2 n-2 7.4 single site', 'N-2 n-2 7.4 multisite' ),
+			array_map(
+				static function ( array $row ): string {
+					return implode( ' ', array_slice( $row, 1 ) );
+				},
+				$rows
+			)
+		);
+		$this->assertSame( 4, substr_count( $job, '          - { wordpress: ' ), 'no row the pattern above did not read' );
+		// The run is checked to have been on the version worked out.
+		$this->assertStringContainsString( 'grep -F -q "; WordPress $WPCHECKPOINT_WP_VERSION (" ../wp-checkpoint-test-output/wordpress.txt', $job );
+
+		// No workflow that runs for a pull request names a WordPress package or version of its own.
+		foreach ( array( 'ci.yml', 'random-order.yml' ) as $file ) {
+			$text = (string) file_get_contents( self::root() . '/.github/workflows/' . $file );
+			$this->assertSame( 0, preg_match( '/WP_ENV_CORE\s*[:=]|wordpress-[0-9]|\.zip/', $text ), $file );
+		}
+		// The control: the pattern reads a workflow that does name one.
+		$this->assertSame( 1, preg_match( '/WP_ENV_CORE\s*[:=]/', (string) file_get_contents( self::root() . '/.github/workflows/nightly.yml' ) ) );
+
+		// wp-env's sites do not update WordPress by themselves, whichever version a job installed.
+		$config = json_decode( (string) file_get_contents( self::root() . '/.wp-env.json' ), true );
+		$this->assertIsArray( $config );
+		$this->assertTrue( $config['config']['AUTOMATIC_UPDATER_DISABLED'] );
+		$this->assertArrayNotHasKey( 'WP_AUTO_UPDATE_CORE', $config['config'] );
+		$this->assertSame( 'https://wordpress.org/latest.zip', $config['core'] );
+	}
+
+	public function test_the_seed_of_a_run_in_random_order_is_said_in_the_jobs_first_step_as_the_report_reads_it(): void {
+		$report = (string) file_get_contents( self::root() . '/bin/daily-run-report.sh' );
+		$this->assertStringContainsString( "'s/^Random order seed\\t(SEED: [0-9]+)\$/\\1/p'", $report, 'the control: what the report looks for' );
+		foreach ( array( array( 'ci.yml', 'integration-random' ), array( 'random-order.yml', 'random-order' ) ) as list( $file, $id ) ) {
+			$job = self::jobs( $file )[ $id ];
+			$at  = strpos( $job, "    steps:\n" );
+			$this->assertNotFalse( $at );
+			$steps = substr( $job, (int) $at + 11 );
+			$this->assertStringStartsWith( "      - name: Choose the seed\n", $steps, "$file, $id" );
+			$this->assertSame( 1, substr_count( $job, 'echo "::notice title=Random order seed::SEED: $seed"' ), "$file, $id" );
+			$this->assertSame( 1, substr_count( $job, '--random-order-seed=$SEED' ), "$file, $id" );
+		}
+	}
+
+	public function test_each_scheduled_check_has_an_issue_of_its_own_and_only_the_script_changes_issues(): void {
+		$labels = array();
+		$titles = array();
+		$writes = array();
+		foreach ( self::workflows() as $file ) {
+			$text = (string) file_get_contents( self::root() . '/.github/workflows/' . $file );
+			$this->assertSame( 0, preg_match( '/gh issue |gh label /', $text ), $file . ': the issue is changed by the script alone' );
+			foreach ( self::jobs( $file ) as $id => $job ) {
+				if ( false === strpos( $job, 'issues: write' ) ) {
+					continue;
+				}
+				$writes[] = $file . ' ' . $id;
+				$this->assertSame( 1, substr_count( $job, 'bash bin/daily-run-report.sh' ), "$file, $id" );
+				$this->assertStringContainsString( "github.event_name == 'schedule'", $job, "$file, $id: runs started by hand say nothing" );
+				$labels[] = 1 === preg_match( '/^\s+LABEL: (\S+)$/m', $job, $found ) ? $found[1] : 'daily-run';
+				$titles[] = 1 === preg_match( '/^\s+TITLE: (.+)$/m', $job, $found ) ? $found[1] : 'The daily integration run in random order fails on main';
+				$this->assertSame( 1, preg_match( '/^\s+JOBS: \'\^/m', $job ), "$file, $id: reads its own jobs' logs only" );
+			}
+		}
+		$this->assertSame( array( 'nightly.yml report', 'random-order.yml report', 'random-order.yml requires' ), $writes );
+		$this->assertSame( array( 'nightly-run', 'daily-run', 'requires-at-least' ), $labels );
+		$this->assertCount( 3, array_unique( $titles ) );
+		// The defaults read above are the script's.
+		$script = (string) file_get_contents( self::root() . '/bin/daily-run-report.sh' );
+		$this->assertStringContainsString( 'TITLE="${TITLE:-The daily integration run in random order fails on main}"', $script );
+		$this->assertStringContainsString( 'LABEL="${LABEL:-daily-run}"', $script );
+	}
+
+	public function test_every_workflow_grants_read_only_at_the_top(): void {
+		foreach ( self::workflows() as $file ) {
+			$text = str_replace( "\r\n", "\n", (string) file_get_contents( self::root() . '/.github/workflows/' . $file ) );
+			$this->assertSame( 1, preg_match( '/^permissions:\n  contents: read\n\n/m', $text ), $file );
+		}
+	}
+}
