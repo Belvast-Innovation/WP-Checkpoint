@@ -8,8 +8,8 @@ use WPCheckpoint\Tests\Fixtures\Sandbox;
 /**
  * bin/hooks/claude-git-guard.sh, the hook .claude/settings.json runs before a call of Claude Code's Bash tool: a git
  * command that changes the working tree in a way that is hard to take back is let through alone and refused (status
- * 2) when it stands with other commands; a call that cannot be judged is refused, and so is every way the hook
- * itself can fail.
+ * 2) when it stands with other commands; a call that cannot be judged is refused. A call without the word git in it
+ * is let through whatever is wrong with the hook; where the hook itself fails, a call with the word is refused.
  *
  * The hook only reads the call's text: no command of a test is run, and no git.
  */
@@ -243,36 +243,43 @@ final class ClaudeGitGuardTest extends TestCase {
 				(string) json_encode(
 					array(
 						'tool_name'  => 'Read',
-						'tool_input' => array( 'file_path' => '/git stash && git clean' ),
+						'tool_input' => array( 'file_path' => '/git stash && git clean' ), // The word is there: the judging is asked.
 					)
 				)
 			)[0]
 		);
 	}
 
-	public function test_input_that_cannot_be_read_or_understood_is_refused(): void {
-		// The control: the same runner lets a call through.
-		$this->assertSame( 0, $this->judge( 'ls' )[0] );
+	public function test_input_that_names_git_and_cannot_be_understood_is_refused_and_input_without_the_word_is_let_through(): void {
+		// The control: the same runner lets a call through, and refuses one.
+		$this->assertSame( 0, $this->judge( 'git status' )[0] );
+		$this->assertSame( 2, $this->judge( 'git stash && ls' )[0] );
 		foreach ( array(
-			'nothing on standard input'    => array( '', 'could not be read from standard input' ),
-			'only white space'             => array( "  \n", 'could not be read from standard input' ),
-			'not JSON'                     => array( 'git status', 'is not JSON that can be read' ),
-			'JSON cut short'               => array( '{"tool_name":"Bash","tool_input":{"command":"ls"', 'is not JSON that can be read' ),
-			'JSON that is no object'       => array( '"Bash"', 'is not JSON that can be read' ),
-			'a Bash call without command'  => array( '{"tool_name":"Bash","tool_input":{}}', 'has no command that can be read' ),
-			'a command that is no text'    => array( '{"tool_name":"Bash","tool_input":{"command":["git","stash"]}}', 'has no command that can be read' ),
-			'a call without a tool\'s name' => array( '{"tool_input":{"command":"ls"}}', '' ),
+			'not JSON'                    => array( 'git status', 'is not JSON that can be read' ),
+			'JSON cut short'              => array( '{"tool_name":"Bash","tool_input":{"command":"git status"', 'is not JSON that can be read' ),
+			'JSON that is no object'      => array( '"git"', 'is not JSON that can be read' ),
+			'a Bash call without command' => array( '{"tool_name":"Bash","tool_input":{"note":"git"}}', 'has no command that can be read' ),
+			'a command that is no text'   => array( '{"tool_name":"Bash","tool_input":{"command":["git","stash"]}}', 'has no command that can be read' ),
 		) as $case => $given ) {
 			list( $status, $out, $err ) = $this->run_hook( $given[0] );
-			if ( '' === $given[1] ) {
-				$this->assertSame( 0, $status, $case . ': not a call of the Bash tool' );
-				continue;
-			}
 			$this->assertSame( 2, $status, $case );
 			$this->assertSame( '', $out, $case );
 			$this->assertStringContainsString( $given[1], $err, $case );
 			$this->assertStringContainsString( 'the call is refused', $err, $case );
 		}
+		// Without the word git in it, the input is none of the hook's, whatever it is.
+		foreach ( array(
+			'nothing on standard input'    => '',
+			'only white space'             => "  \n",
+			'not JSON'                     => 'ls -la',
+			'JSON cut short'               => '{"tool_name":"Bash","tool_input":{"command":"ls"',
+			'a Bash call without command'  => '{"tool_name":"Bash","tool_input":{}}',
+			'a call without a tool\'s name' => '{"tool_input":{"command":"ls"}}',
+		) as $case => $given ) {
+			$this->assertSame( array( 0, '', '' ), $this->run_hook( $given ), $case );
+		}
+		// A call of the Bash tool that has the word but no tool's name is not the Bash tool's: let through by the judging.
+		$this->assertSame( 0, $this->run_hook( '{"tool_input":{"command":"git stash && ls"}}' )[0] );
 	}
 
 	public function test_a_standard_input_that_is_a_directory_is_refused(): void {
@@ -310,47 +317,55 @@ final class ClaudeGitGuardTest extends TestCase {
 		return $dir . '/claude-git-guard.sh';
 	}
 
-	public function test_every_way_the_hook_itself_fails_refuses_the_call(): void {
-		$call = (string) json_encode(
-			array(
-				'tool_name'  => 'Bash',
-				'tool_input' => array( 'command' => 'ls' ),
-			)
-		);
-		// The control: a copy with the real judging script lets the call through.
+	public function test_where_the_hook_itself_fails_a_call_that_names_git_is_refused_and_any_other_is_let_through(): void {
+		$call = static function ( string $command ): string {
+			return (string) json_encode(
+				array(
+					'tool_name'  => 'Bash',
+					'tool_input' => array( 'command' => $command ),
+				)
+			);
+		};
+		// The control: a copy with the real judging script lets both calls through.
 		$real = $this->copy_with( (string) file_get_contents( dirname( self::hook() ) . '/claude-git-guard.php' ) );
-		$this->assertSame( 0, $this->run_hook( $call, $real )[0] );
+		$this->assertSame( 0, $this->run_hook( $call( 'ls' ), $real )[0] );
+		$this->assertSame( 0, $this->run_hook( $call( 'git status' ), $real )[0] );
 
-		list( $status, , $err ) = $this->run_hook( $call, $this->copy_with( null ) );
-		$this->assertSame( 2, $status, 'the judging script is not there' );
-		$this->assertStringContainsString( 'claude-git-guard.php is not beside the hook', $err );
-
-		list( $status, , $err ) = $this->run_hook( $call, $this->copy_with( "<?php\nthis is no php (\n" ) );
-		$this->assertSame( 2, $status, 'the judging script cannot be parsed' );
-		$this->assertStringContainsString( 'the call is refused', $err );
-
-		list( $status, , $err ) = $this->run_hook( $call, $this->copy_with( "<?php\nexit( 1 );\n" ) );
-		$this->assertSame( 2, $status, 'the judging script ends with another status' );
-		$this->assertStringContainsString( 'the check ended with status 1; the call is refused', $err );
-
-		list( $status, , $err ) = $this->run_hook( $call, $this->copy_with( "<?php\nexit( 3 );\n" ) );
-		$this->assertSame( 2, $status );
-		$this->assertStringContainsString( 'the check ended with status 3', $err );
-
-		// No php: a PATH that holds dirname (which the hook needs to find itself) and nothing else.
-		$bin = $this->sandbox . '/only-dirname';
+		// A PATH with what the hook itself needs (cat, dirname) and no php.
+		$bin = $this->sandbox . '/without-php';
 		mkdir( $bin );
-		$dirname = trim( (string) shell_exec( 'command -v dirname' ) );
-		$this->assertNotSame( '', $dirname, 'the control: dirname is found' );
-		symlink( $dirname, $bin . '/dirname' );
-		list( $status, , $err ) = $this->run_hook( $call, $real, $bin );
-		$this->assertSame( 2, $status, 'no php' );
-		$this->assertStringContainsString( 'php is not found', $err );
+		foreach ( array( 'cat', 'dirname' ) as $tool ) {
+			$found = trim( (string) shell_exec( 'command -v ' . $tool ) );
+			$this->assertNotSame( '', $found, 'the control: ' . $tool . ' is found' );
+			symlink( $found, $bin . '/' . $tool );
+		}
 
-		// Nothing at all on the PATH: the hook cannot find its own directory.
-		list( $status, , $err ) = $this->run_hook( $call, $real, $this->sandbox . '/empty-path' );
+		foreach ( array(
+			'the judging script is not there (a commit without it is checked out)' => array( $this->copy_with( null ), '', 'claude-git-guard.php is not beside the hook' ),
+			'the judging script cannot be parsed'                                  => array( $this->copy_with( "<?php\nthis is no php (\n" ), '', 'a call that names git is refused' ),
+			'the judging script ends with another status'                          => array( $this->copy_with( "<?php\nexit( 1 );\n" ), '', 'the check ended with status 1' ),
+			'the judging script ends with a status above 2'                        => array( $this->copy_with( "<?php\nexit( 3 );\n" ), '', 'the check ended with status 3' ),
+			'no php'                                                               => array( $real, $bin, 'php is not found' ),
+		) as $case => $given ) {
+			// Without the word git: let through, and nothing said. What puts the working copy right is among these.
+			foreach ( array( 'ls -la', 'composer install', 'vendor/bin/phpunit --filter X && echo done' ) as $command ) {
+				$this->assertSame( array( 0, '', '' ), $this->run_hook( $call( $command ), $given[0], $given[1] ), $case . ': ' . $command );
+			}
+			// With it: refused, with what failed and how to go on. A command that would be let through alone, too.
+			foreach ( array( 'git status', 'git switch main', 'git stash && ls' ) as $command ) {
+				list( $status, $out, $err ) = $this->run_hook( $call( $command ), $given[0], $given[1] );
+				$this->assertSame( 2, $status, $case . ': ' . $command );
+				$this->assertSame( '', $out, $case );
+				$this->assertStringContainsString( $given[2], $err, $case );
+				$this->assertStringContainsString( 'a call that names git is refused', $err, $case );
+				$this->assertStringContainsString( 'To go on: run a command without the word git in it', $err, $case . ': how to go on' );
+			}
+		}
+
+		// Nothing at all on the PATH: the hook cannot read its input, and cannot tell whether the call names git.
+		list( $status, , $err ) = $this->run_hook( $call( 'ls' ), $real, $this->sandbox . '/empty-path' );
 		$this->assertSame( 2, $status, 'nothing on the PATH' );
-		$this->assertStringContainsString( 'the call is refused', $err );
+		$this->assertStringContainsString( 'could not be read from standard input', $err );
 	}
 
 	public function test_an_error_inside_the_judging_refuses_the_call(): void {
@@ -362,7 +377,7 @@ final class ClaudeGitGuardTest extends TestCase {
 			'a warning'    => 'trigger_error( "simulated", E_USER_WARNING );',
 			'an exception' => 'throw new \RuntimeException( "simulated" );',
 		) as $case => $failure ) {
-			list( $status, $out, $err ) = $this->run_hook( '{"tool_name":"Bash","tool_input":{"command":"ls"}}', $this->copy_with( str_replace( $marker, $failure . "\n" . $marker, $source ) ) );
+			list( $status, $out, $err ) = $this->run_hook( '{"tool_name":"Bash","tool_input":{"command":"git status"}}', $this->copy_with( str_replace( $marker, $failure . "\n" . $marker, $source ) ) );
 			$this->assertSame( 2, $status, $case . ': ' . $err );
 			$this->assertSame( '', $out, $case );
 			$this->assertStringContainsString( 'the check failed', $err, $case );
