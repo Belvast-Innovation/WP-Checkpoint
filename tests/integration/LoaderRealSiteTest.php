@@ -664,6 +664,73 @@ final class LoaderRealSiteTest extends WP_UnitTestCase {
 		$this->assertSame( $was, $stored() );
 	}
 
+	/**
+	 * INVESTIGATION (not for merging): the same request when the stored db_version is the code's: what of
+	 * wp_upgrade()'s and of upgrade.php's own writes happens. Canaries: a transient wp_upgrade() deletes at its end,
+	 * the db_upgraded option upgrade_all() sets, the update_core site transient upgrade.php deletes before anything.
+	 */
+	public function test_investigation_6_the_database_upgrade_request_when_the_versions_are_the_same(): void {
+		global $wpdb, $wp_db_version;
+		$mark   = Maintenance::new_mark();
+		$seen   = array();
+		$names  = array( 'db_version', 'db_upgraded', '_transient_wp_core_block_css_files', '_site_transient_update_core' );
+		$rows   = static function () use ( $wpdb, $names ): array {
+			$wpdb->query( 'COMMIT' );
+			$out = array();
+			foreach ( $names as $name ) {
+				$out[ $name ] = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
+			}
+			return $out;
+		};
+		$set    = static function ( string $name, $value ) use ( $wpdb ): void {
+			$wpdb->delete( $wpdb->options, array( 'option_name' => $name ) );
+			if ( null !== $value ) {
+				$wpdb->insert( $wpdb->options, array( 'option_name' => $name, 'option_value' => $value, 'autoload' => 'off' ) );
+			}
+		};
+		$was    = $rows();
+		try {
+			foreach ( array( 'same_not_held' => 0, 'same_held_without_the_loader' => 0, 'lower_held_without_the_loader' => -1 ) as $case => $off ) {
+				$set( 'db_version', (string) ( (int) $wp_db_version + $off ) );
+				$set( 'db_upgraded', null );
+				$set( '_transient_wp_core_block_css_files', 'canary' );
+				$set( '_site_transient_update_core', 'canary' );
+				$wpdb->query( 'COMMIT' );
+				if ( 'same_not_held' !== $case ) {
+					$this->held( $mark, true, false );
+				}
+				$response = wp_remote_post(
+					$this->host . '/wp-admin/upgrade.php?step=upgrade_db',
+					array(
+						'timeout'     => 60,
+						'redirection' => 0,
+						'headers'     => array( 'Host' => $this->header ),
+					)
+				);
+				$after         = $rows();
+				$seen[ $case ] = array(
+					'upgrade'                         => is_wp_error( $response ) ? $response->get_error_message() : (int) wp_remote_retrieve_response_code( $response ),
+					'raw_body'                        => is_wp_error( $response ) ? '' : substr( (string) wp_remote_retrieve_body( $response ), 0, 20 ),
+					'db_version_minus_code'           => (int) $after['db_version'] - (int) $wp_db_version,
+					'db_upgraded_set'                 => null !== $after['db_upgraded'],
+					'transient_wp_upgrade_deletes'    => $after['_transient_wp_core_block_css_files'],
+					'site_transient_upgrade_php_deletes' => $after['_site_transient_update_core'],
+				);
+				foreach ( RealAbspath::listing() as $left ) {
+					RealAbspath::remove( basename( $left ) );
+				}
+			}
+		} finally {
+			foreach ( $was as $name => $value ) {
+				$set( $name, $value );
+			}
+			$wpdb->query( 'COMMIT' );
+			wp_cache_flush();
+		}
+		fwrite( STDERR, "\nINVESTIGATION 6: " . wp_json_encode( $seen ) . "\n" );
+		$this->assertCount( 3, $seen );
+	}
+
 	public function test_with_the_loader_up_and_the_maintenance_file_deleted_wp_cli_shows_and_runs_a_job_as_ever(): void {
 		global $wpdb;
 		$mark    = Maintenance::new_mark();
