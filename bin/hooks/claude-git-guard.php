@@ -140,7 +140,7 @@ function guard_listed( string $segment ): array {
 }
 
 $input = stream_get_contents( STDIN );
-if ( false === $input || '' === trim( $input ) ) {
+if ( false === $input ) {
 	guard_refuse( 'the tool call could not be read from standard input; the call is refused.' );
 }
 $call = json_decode( $input, true );
