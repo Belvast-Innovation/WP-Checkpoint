@@ -731,6 +731,47 @@ final class LoaderRealSiteTest extends WP_UnitTestCase {
 		$this->assertCount( 3, $seen );
 	}
 
+	/**
+	 * INVESTIGATION (not for merging): every table's checksum before and after the request, the versions the same and
+	 * the site held without the loader; then, the control, with the stored version one lower.
+	 */
+	public function test_investigation_7_the_database_upgrade_request_changes_no_table_when_the_versions_are_the_same(): void {
+		global $wpdb, $wp_db_version;
+		$sums = static function () use ( $wpdb ): array {
+			$wpdb->query( 'COMMIT' );
+			$out = array();
+			foreach ( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW FULL TABLES WHERE Table_type = %s', 'BASE TABLE' ) ) as $table ) {
+				$row           = $wpdb->get_row( 'CHECKSUM TABLE `' . str_replace( '`', '', (string) $table ) . '`', ARRAY_N ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- names the server gave.
+				$out[ $table ] = (string) ( $row[1] ?? '' );
+			}
+			return $out;
+		};
+		$post = function () {
+			$response = wp_remote_post( $this->host . '/wp-admin/upgrade.php?step=upgrade_db', array( 'timeout' => 60, 'redirection' => 0, 'headers' => array( 'Host' => $this->header ) ) );
+			return is_wp_error( $response ) ? $response->get_error_message() : (int) wp_remote_retrieve_response_code( $response );
+		};
+		$seen = array();
+		$this->held( Maintenance::new_mark(), true, false );
+		try {
+			$before       = $sums();
+			$code         = $post();
+			$after        = $sums();
+			$seen['same'] = array( 'upgrade' => $code, 'tables' => count( $before ), 'changed' => array_keys( array_diff_assoc( $after, $before ) ) );
+			$wpdb->update( $wpdb->options, array( 'option_value' => (string) ( (int) $wp_db_version - 1 ) ), array( 'option_name' => 'db_version' ) );
+			$before        = $sums();
+			$code          = $post();
+			$after         = $sums();
+			$seen['lower'] = array( 'upgrade' => $code, 'tables' => count( $before ), 'changed' => array_keys( array_diff_assoc( $after, $before ) ) );
+		} finally {
+			$wpdb->update( $wpdb->options, array( 'option_value' => (string) (int) $wp_db_version ), array( 'option_name' => 'db_version' ) );
+			$wpdb->delete( $wpdb->options, array( 'option_name' => 'db_upgraded' ) );
+			$wpdb->query( 'COMMIT' );
+			wp_cache_flush();
+		}
+		fwrite( STDERR, "\nINVESTIGATION 7: " . wp_json_encode( $seen ) . "\n" );
+		$this->assertCount( 2, $seen );
+	}
+
 	public function test_with_the_loader_up_and_the_maintenance_file_deleted_wp_cli_shows_and_runs_a_job_as_ever(): void {
 		global $wpdb;
 		$mark    = Maintenance::new_mark();
