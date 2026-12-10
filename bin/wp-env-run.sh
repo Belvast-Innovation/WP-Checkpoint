@@ -84,10 +84,8 @@ if [ -n "$install" ]; then
 	esac
 	# The checkout's own repository or none: git does not look for one above wp-env's directory.
 	export GIT_CEILING_DIRECTORIES="$install"
-	tags="$(git -C "$library" tag --points-at HEAD 2>/dev/null)"
-	if [ "$(printf '%s\n' "$tags" | grep -c .)" -eq 1 ]; then
-		tag="$(plain "$tags")"
-	fi
+	# Several tags there are several lines, which are not a version's characters.
+	tag="$(plain "$(git -C "$library" tag --points-at HEAD 2>/dev/null)")"
 	package="$(plain "$(node -e 'const version = require( process.argv[1] ).version; if ( "string" === typeof version ) { process.stdout.write( version ); }' "$library/package.json" 2>/dev/null)")"
 fi
 if [ -z "$tag" ] || [ -z "$package" ]; then

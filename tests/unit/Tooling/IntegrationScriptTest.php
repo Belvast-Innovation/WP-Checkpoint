@@ -324,6 +324,8 @@ final class IntegrationScriptTest extends TestCase {
 			'a branch, not a version'             => array( 'trunk', 'trunk', '7.2', 'is not a release\'s version' ),
 			'two parts, not three'                => array( '7.2', '7.2', '7.2', 'is not a release\'s version' ),
 			'a version with more after it'        => array( '7.2.0-src', '7.2.0-src', '7.2', 'is not a release\'s version' ),
+			'the tag not a version'               => array( '7.2', '7.2.0', '7.2', 'is not a release\'s version' ),
+			'the package\'s not a version'        => array( '7.2.0', '7.2', '7.2', 'is not a release\'s version' ),
 			'an older library'                    => array( '7.1.4', '7.1.4', '7.2', 'The WordPress test library is 7.1.4 and WordPress is 7.2:' ),
 			'7.2.1 is not 7.2'                    => array( '7.2.1', '7.2.1', '7.2', 'The WordPress test library is 7.2.1 and WordPress is 7.2:' ),
 			'7.2.0 is not 7.2.1'                  => array( '7.2.0', '7.2.0', '7.2.1', 'The WordPress test library is 7.2.0 and WordPress is 7.2.1:' ),
