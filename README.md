@@ -39,13 +39,15 @@ The integration tests run inside a WordPress install managed by wp-env, so Docke
 
 ```bash
 npx wp-env start          # first start downloads images; site at http://localhost:8888 (admin / password)
-npm run test:integration  # runs `composer test:integration` inside the tests container
+npm run test:integration  # runs the suite (bin/test-integration.sh) inside the tests container
 npm run test:integration:multisite  # same suite with WordPress installed as a network
 npm run check:plugin      # builds and checks the package (bin/build-dist.sh), then runs Plugin Check on it
 npx wp-env stop
 ```
 
 The integration scripts pass `WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress` into the tests container so the storage-protection test can make a real HTTP request against the tests web server; without it that one test is skipped.
+
+A run starts only under the WordPress test library of the site's own WordPress version: `bin/wp-env-run.sh`, which the scripts go through, reads the version of the library wp-env holds, and `bin/test-integration.sh` says both versions and stops when they differ. `npx wp-env start --update` puts them in step again; it replaces the WordPress directories of both sites, the contents of their `wp-content` included, and keeps their databases. The sites do not update WordPress by themselves (`.wp-env.json`), so the version changes at that step only.
 
 `npx wp-env run cli wp ...` runs WP-CLI against the development site, `npx wp-env destroy` throws the containers away. Continuous integration runs the same commands on PHP 7.4, 8.1, 8.3 and 8.4 (integration tests on 8.3).
 

@@ -77,7 +77,7 @@ jobs:
         env:
           SEED: ${{ steps.seed.outputs.seed }}
           MULTISITE: ${{ matrix.site == 'multisite' && '1' || '0' }}
-        run: npx wp-env run tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c "WP_TESTS_MULTISITE=$MULTISITE WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --order-by=random --random-order-seed=$SEED"
+        run: bin/wp-env-run.sh tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c "WP_TESTS_MULTISITE=$MULTISITE WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --order-by=random --random-order-seed=$SEED"
 
       - name: Say the seed again on failure
         if: failure()
