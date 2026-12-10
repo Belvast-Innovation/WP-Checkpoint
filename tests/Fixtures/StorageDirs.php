@@ -145,6 +145,68 @@ final class StorageDirs {
 		return self::stored_row();
 	}
 
+	/** @var array{value: string, autoload: string}|null The stored state's row as before_the_run() left it. */
+	private static $at_start = null;
+
+	/**
+	 * Once, when the tests are loaded and before the first class: settle(), so that the stored state is a row of the
+	 * options table before anything looks at that table (the core test library's record of it, taken by the first
+	 * class and put back after every class).
+	 *
+	 * @return void
+	 */
+	public static function before_the_run(): void {
+		self::$at_start = self::settle();
+	}
+
+	/**
+	 * The stored state's row as it was committed before the first class (before_the_run()), null when that did not run.
+	 *
+	 * @return array{value: string, autoload: string}|null
+	 */
+	public static function at_start(): ?array {
+		return self::$at_start;
+	}
+
+	/**
+	 * After a class's tear-down: the stored state as the class's last test left it, when what is stored now names no
+	 * directory that is there. The core test library puts the options table back after every class to what the first
+	 * class found (WordPress 7.2 on): once a test has removed the plugin's own directory, and the next one was
+	 * settled another, that puts the state of the removed directory back. Left so, the directory in use would be no
+	 * state's (and count as left behind by the class), and the next test would be settled a third one.
+	 *
+	 * Nothing is done while the stored state names a directory that is there, or when $row's directory is gone.
+	 *
+	 * @param array{value: string, autoload: string}|null $row The row of the class's last test (settle()'s), null for none.
+	 * @return string What was done, '' for nothing.
+	 */
+	public static function hold( ?array $row ): string {
+		global $wpdb;
+		if ( null === $row || ! isset( $wpdb ) ) {
+			return '';
+		}
+		$stored = self::stored_row();
+		$kept   = self::path_in( $row['value'] );
+		if ( $stored === $row || '' === $kept || ! is_dir( $kept ) ) {
+			return '';
+		}
+		$named = self::stored_path();
+		if ( '' !== $named && is_dir( $named ) ) {
+			return '';
+		}
+		if ( is_multisite() ) {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->sitemeta} WHERE meta_key = %s AND site_id = %d", Directories::OPTION, get_current_network_id() ) );
+			$wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->sitemeta} (site_id, meta_key, meta_value) VALUES (%d, %s, %s)", get_current_network_id(), Directories::OPTION, $row['value'] ) );
+		} else {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", Directories::OPTION ) );
+			$wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, %s)", Directories::OPTION, $row['value'], $row['autoload'] ) );
+		}
+		$wpdb->query( 'COMMIT' );
+		wp_cache_flush();
+		\WPCheckpoint\Plugin::instance()->reset_directories();
+		return sprintf( 'the stored storage state named %s after the class; it names %s again, the directory its last test used', '' === $named ? 'nothing' : 'a directory that is not there (' . $named . ')', $kept );
+	}
+
 	/**
 	 * After a test (its transaction over): the stored state's row is put back as the test found it when the test
 	 * left another, or none, committed (a DROP TABLE after the option was deleted commits the deletion) and the

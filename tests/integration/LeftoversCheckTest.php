@@ -335,6 +335,134 @@ final class LeftoversCheckTest extends WP_UnitTestCase {
 		$this->assertSame( $found, $dirs::stored_row() );
 	}
 
+	/**
+	 * Store a row as the storage state, committed (null: none).
+	 *
+	 * @param array{value: string, autoload: string}|null $row The row.
+	 * @return void
+	 */
+	private static function store_state( ?array $row ): void {
+		global $wpdb;
+		if ( is_multisite() ) {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->sitemeta} WHERE meta_key = %s AND site_id = %d", \WPCheckpoint\Support\Directories::OPTION, get_current_network_id() ) );
+			if ( null !== $row ) {
+				$wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->sitemeta} (site_id, meta_key, meta_value) VALUES (%d, %s, %s)", get_current_network_id(), \WPCheckpoint\Support\Directories::OPTION, $row['value'] ) );
+			}
+		} else {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", \WPCheckpoint\Support\Directories::OPTION ) );
+			if ( null !== $row ) {
+				$wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, %s)", \WPCheckpoint\Support\Directories::OPTION, $row['value'], $row['autoload'] ) );
+			}
+		}
+		$wpdb->query( 'COMMIT' );
+		wp_cache_flush();
+	}
+
+	/**
+	 * A state's row that names a directory which is not there: the given one, the end of its path changed (the value
+	 * keeps its length, so it is read as the same shape).
+	 *
+	 * @param array{value: string, autoload: string} $row A row.
+	 * @return array{value: string, autoload: string}
+	 */
+	private function of_a_directory_that_is_gone( array $row ): array {
+		$dirs = '\\WPCheckpoint\\Tests\\Fixtures\\StorageDirs';
+		$path = $dirs::path_in( $row['value'] );
+		$this->assertGreaterThan( 8, strlen( $path ), 'the control: the row names a path' );
+		$gone = substr( $path, 0, -4 ) . 'zzzz';
+		$this->assertDirectoryDoesNotExist( $gone, 'the control: no such directory' );
+		$other = array(
+			'value'    => str_replace( '"' . $path . '"', '"' . $gone . '"', $row['value'] ),
+			'autoload' => $row['autoload'],
+		);
+		$this->assertSame( $gone, $dirs::path_in( $other['value'] ), 'the control: read as a state of that directory' );
+		return $other;
+	}
+
+	/**
+	 * The core test library (WordPress 7.2 on) takes the options as the first class finds them and puts them back
+	 * after every class, deleting the rows that were not there: the state must be one of them.
+	 */
+	public function test_the_storage_state_was_committed_before_the_first_class_and_is_in_the_test_librarys_record_of_the_options(): void {
+		$dirs  = '\\WPCheckpoint\\Tests\\Fixtures\\StorageDirs';
+		$start = $dirs::at_start();
+		$this->assertNotNull( $start, 'the tests\' bootstrap settled a state before the first class' );
+		$this->assertNotSame( '', $dirs::path_in( $start['value'] ), 'one that names a directory' );
+		if ( ! property_exists( 'WP_UnitTestCase_Base', 'original_options' ) ) {
+			$this->assertFalse( method_exists( 'WP_UnitTestCase_Base', 'restore_options' ), 'a test library that keeps no record of the options puts none back' );
+			return;
+		}
+		$record = new \ReflectionProperty( 'WP_UnitTestCase_Base', 'original_options' );
+		$record->setAccessible( true );
+		$rows = $record->getValue();
+		$this->assertIsArray( $rows, 'the control: the record was taken' );
+		$this->assertArrayHasKey( 'siteurl', $rows, 'the control: it is the options table' );
+		if ( is_multisite() ) {
+			$this->assertArrayNotHasKey( \WPCheckpoint\Support\Directories::OPTION, $rows, 'a network keeps the state with the network, which the record does not hold' );
+			return;
+		}
+		$this->assertArrayHasKey( \WPCheckpoint\Support\Directories::OPTION, $rows, 'the state is a row of the record: no class\'s end deletes it' );
+		$this->assertSame( $start['value'], $rows[ \WPCheckpoint\Support\Directories::OPTION ]->option_value, 'as it was committed before the first class' );
+	}
+
+	public function test_after_a_class_the_state_of_its_last_test_is_held_when_what_is_stored_names_no_directory_that_is_there(): void {
+		$dirs  = '\\WPCheckpoint\\Tests\\Fixtures\\StorageDirs';
+		$found = $dirs::stored_row();
+		$this->assertNotNull( $found, 'the run settled a state before this test' );
+		$this->assertDirectoryExists( $dirs::path_in( $found['value'] ), 'the control: its directory is there' );
+		$gone = $this->of_a_directory_that_is_gone( $found );
+		try {
+			// Nothing to do: the stored state is the last test's; no row to hold; a row whose directory is gone.
+			$this->assertSame( '', $dirs::hold( $found ) );
+			$this->assertSame( '', $dirs::hold( null ) );
+			$this->assertSame( '', $dirs::hold( $gone ), 'a row of a directory that is gone is not put back' );
+			$this->assertSame( $found, $dirs::stored_row(), 'nothing was written' );
+
+			// The options were put back to a state whose directory a test removed: the last test's is held.
+			self::store_state( $gone );
+			$this->assertSame( $gone, $dirs::stored_row(), 'the control: stored' );
+			$said = $dirs::hold( $found );
+			$this->assertStringContainsString( 'a directory that is not there (' . $dirs::path_in( $gone['value'] ) . ')', $said );
+			$this->assertStringContainsString( $dirs::path_in( $found['value'] ), $said );
+			$this->assertSame( $found, $dirs::stored_row() );
+			$this->assertSame( $dirs::path_in( $found['value'] ), rtrim( \WPCheckpoint\Plugin::instance()->directories()->base(), '/' ), 'and the plugin works in it' );
+
+			// The state's row was deleted (it was not in the record): held too.
+			self::store_state( null );
+			$this->assertNull( $dirs::stored_row(), 'the control: none stored' );
+			$this->assertStringContainsString( 'named nothing', $dirs::hold( $found ) );
+			$this->assertSame( $found, $dirs::stored_row() );
+		} finally {
+			self::store_state( $found );
+			\WPCheckpoint\Plugin::instance()->reset_directories();
+		}
+	}
+
+	public function test_the_listener_holds_the_state_at_the_end_of_a_class(): void {
+		$dirs  = '\\WPCheckpoint\\Tests\\Fixtures\\StorageDirs';
+		$found = $dirs::stored_row();
+		$this->assertNotNull( $found );
+		$gone = $this->of_a_directory_that_is_gone( $found );
+		// A listener as phpunit.xml.dist registers it, taken through a test and the end of its class.
+		$listener = new Leftovers();
+		$class    = new \PHPUnit\Framework\TestSuite( 'a class of tests' );
+		try {
+			$listener->startTest( $this );
+			$listener->endTest( $this, 0.0 );
+			$this->assertSame( $found, $dirs::stored_row(), 'the control: the test left the state as it found it' );
+			// The class's tear-down: the test library puts the options back, to a state whose directory is gone.
+			self::store_state( $gone );
+			$listener->endTestSuite( $class );
+			$this->assertSame( $found, $dirs::stored_row(), 'the state of the class\'s last test, whose directory is there' );
+			// And at the end of a class whose stored state names a directory that is there, nothing is done.
+			$listener->endTestSuite( $class );
+			$this->assertSame( $found, $dirs::stored_row() );
+		} finally {
+			self::store_state( $found );
+			\WPCheckpoint\Plugin::instance()->reset_directories();
+		}
+	}
+
 	public function test_it_sees_an_entry_of_the_uploads_directory_and_removes_it_only_under_a_tests_name(): void {
 		$dir    = \WPCheckpoint\Tests\Fixtures\UploadsLeftovers::dir();
 		$tests  = $dir . '/wpcexport-leftovercheck';
