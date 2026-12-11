@@ -5,11 +5,12 @@ namespace WPCheckpoint\Tests\Unit\Tooling;
 use PHPUnit\Framework\TestCase;
 
 /**
- * What the workflows that run the integration suite must keep: the run on a WordPress before its release is asked for
- * in one place only, every job that runs the suite has a time limit of its own, the older WordPress versions are
- * worked out and not written, the seed of a run in random order is said in the job's first step, and each scheduled
- * check has an issue of its own. Read from the files as text: the jobs of a workflow are the blocks under "jobs:"
- * that begin two spaces in, their comment lines left out (the comment before a job is about the next one).
+ * What the workflows must keep: the run on a WordPress before its release is asked for in one place only, every job
+ * that runs the integration suite has a time limit of its own, the older WordPress versions are worked out and not
+ * written, the seed of a run in random order is said in the job's first step, each scheduled check has an issue of its
+ * own, and the code scanning reports the checks main requires on every pull request. Read from the files as text: the
+ * jobs of a workflow are the blocks under "jobs:" that begin two spaces in, their comment lines left out (the comment
+ * before a job is about the next one).
  */
 final class WorkflowsTest extends TestCase {
 
@@ -236,6 +237,49 @@ final class WorkflowsTest extends TestCase {
 		$script = (string) file_get_contents( self::root() . '/bin/daily-run-report.sh' );
 		$this->assertStringContainsString( 'TITLE="${TITLE:-The daily integration run in random order fails on main}"', $script );
 		$this->assertStringContainsString( 'LABEL="${LABEL:-daily-run}"', $script );
+	}
+
+	public function test_the_code_scanning_checks_have_the_names_the_rules_of_main_require_and_no_pull_request_is_left_out(): void {
+		// What the rules of main (the ruleset "Protect main", a setting on GitHub) require of this workflow: while no job
+		// reports a check of that name, no pull request can be merged.
+		$required = array( 'Analyze (actions)' );
+
+		// The names the jobs report: the job's name once for each language of its matrix.
+		$jobs = self::jobs( 'codeql.yml' );
+		$this->assertSame( array( 'analyze' ), array_keys( $jobs ) );
+		$job = $jobs['analyze'];
+		$this->assertSame( 1, preg_match_all( '/^    name: (.+)$/m', $job, $name ) );
+		$this->assertSame( 1, preg_match( '/^    strategy:\n      fail-fast: false\n      matrix:\n        language: \[([a-z, -]+)\]\n    steps:\n/m', $job, $languages ), 'the matrix is the languages alone' );
+		$names = array();
+		foreach ( explode( ', ', $languages[1] ) as $language ) {
+			$names[] = str_replace( '${{ matrix.language }}', $language, $name[1][0] );
+		}
+		$this->assertSame( array( 'Analyze (actions)', 'Analyze (javascript-typescript)' ), $names );
+		$this->assertSame( array(), array_diff( $required, $names ) );
+		// Each job analyses the language it is named after.
+		$this->assertSame( 1, preg_match_all( '/^          languages: (.+)$/m', $job, $analysed ) );
+		$this->assertSame( '${{ matrix.language }}', $analysed[1][0] );
+		$this->assertSame( 1, preg_match_all( '/^          category: (.+)$/m', $job, $category ) );
+		$this->assertSame( '/language:${{ matrix.language }}', $category[1][0] );
+
+		// Every pull request into main has them, whoever pushed it and whatever it changes: the triggers are these to
+		// the letter (no list of paths, no other kind of event), and neither the job nor a step has a condition.
+		$text = str_replace( "\r\n", "\n", (string) file_get_contents( self::root() . '/.github/workflows/codeql.yml' ) );
+		$this->assertSame( 1, preg_match( '/^on:\n(.*?\n)\npermissions:\n/ms', $text, $on ) );
+		$this->assertSame( "  push:\n    branches: [main]\n  pull_request:\n    branches: [main]\n  schedule:\n    - cron: 'M H * * D'\n", preg_replace( "/'\d+ \d+ \* \* [0-6]'/", "'M H * * D'", $on[1] ) );
+		$this->assertSame( 0, preg_match( '/^\s+(?:- )?(?:if|needs|continue-on-error):/m', $job ) );
+		// The control: the pattern finds a condition where there is one.
+		$this->assertSame( 1, preg_match( '/^\s+(?:- )?(?:if|needs|continue-on-error):/m', self::jobs( 'nightly.yml' )['report'] ) );
+
+		// What its token may write is the results of the scan and nothing else.
+		$this->assertStringContainsString( "    permissions:\n      contents: read\n      security-events: write\n    strategy:\n", $job );
+
+		// No other workflow reports checks of these names.
+		foreach ( array_diff( self::workflows(), array( 'codeql.yml' ) ) as $file ) {
+			foreach ( self::jobs( $file ) as $id => $other ) {
+				$this->assertSame( 0, preg_match( '/^    name: Analyze/m', $other ), "$file, $id" );
+			}
+		}
 	}
 
 	public function test_every_workflow_grants_read_only_at_the_top(): void {
