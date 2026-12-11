@@ -21,10 +21,13 @@ defined( 'ABSPATH' ) || exit;
  * either file counts as held), every command is refused here but this plugin's own ("wpcheckpoint", which finishes
  * or puts back the restore, or takes its files down) and those that touch no site data ("help", "cli"). enforce()
  * runs when the plugin's file is loaded, before any other plugin's init or wp_loaded hooks and before WordPress's own
- * cron in this process.
+ * cron in this process; in the process of a command that is let through, it keeps that cron from starting at all
+ * (without_cron()).
  *
  * Known limits: a command run with --skip-plugins (or with this plugin not active in the tables WordPress loads) does
- * not load this check; what plugins loaded before this one do while they load is not stopped. On Windows, a WordPress
+ * not load this check; what plugins loaded before this one do while they load is not stopped. Cron is kept from a
+ * process that finds the site held when it loads; one that starts with the site not held and takes hold of it itself
+ * (a restore that comes to its swap) has WordPress's cron like any other, at its end. On Windows, a WordPress
  * directory given with ".." after a link, a junction or a short name in its path cannot be told (Paths::
  * positively_gone()) and so counts as held with neither file there: the refusal says so (dotted()) and that the path
  * without ".." is told.
@@ -87,7 +90,24 @@ final class HeldGuard {
 	}
 
 	/**
-	 * Refuse the command WP-CLI is about to run while the site is held (WP_CLI::error(): the process exits).
+	 * Keep WordPress from starting its cron in this process. When an event is due, WordPress, loaded by any command,
+	 * ends the process with a lock in the options table (doing_cron) and a request to wp-cron.php: on a held site the
+	 * table may be either of the two being swapped, and the request is a visitor's. What WordPress hooks to init for
+	 * this, wp_cron(), is taken off; hooked there at load, it is the one start of it, whether the site has
+	 * ALTERNATE_WP_CRON or not. Not by defining DISABLE_WP_CRON, which is the site's own setting and is read as such
+	 * (the environment report).
+	 *
+	 * @return bool Whether it was hooked there and is no more. False: whether cron starts in this process is not known.
+	 */
+	public static function without_cron(): bool {
+		$priority = has_action( 'init', 'wp_cron' );
+		return is_int( $priority ) && remove_action( 'init', 'wp_cron', $priority );
+	}
+
+	/**
+	 * While the site is held, refuse the command WP-CLI is about to run (WP_CLI::error(): the process exits), or let
+	 * it run with WordPress's cron kept from it. A command that is let through runs even when cron cannot be kept from
+	 * it, with a warning: it may be the one that ends the restore.
 	 *
 	 * @return void
 	 */
@@ -107,6 +127,10 @@ final class HeldGuard {
 		$why = self::refusal( $args, $evidence, self::dotted( (string) ABSPATH, Paths::is_windows() ) );
 		if ( '' !== $why ) {
 			\WP_CLI::error( $why );
+		}
+		if ( ! self::without_cron() ) {
+			// Not translated, as the refusals are not.
+			\WP_CLI::warning( 'A restore may hold this site, and this command may start WordPress\'s cron (its scheduled events) as it ends: what starts it was not found where this plugin takes it away. The command itself runs as usual.' );
 		}
 	}
 }
