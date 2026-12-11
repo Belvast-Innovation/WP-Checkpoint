@@ -88,13 +88,13 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 	 * Run wp on the test site as the kind of site the suite runs on: the test site's wp-config.php is a single site's
 	 * whatever the suite runs as, so in a multisite run the constants of a network are defined before WordPress loads.
 	 * Every HTTP request of the process is answered before it is sent, and named on its standard error, and so is
-	 * DISABLE_WP_CRON when it is defined.
+	 * each of DISABLE_WP_CRON and ALTERNATE_WP_CRON when it is defined.
 	 *
 	 * @param string ...$args Arguments.
 	 * @return array{0: int, 1: string, 2: string}
 	 */
 	private function wp_watched( string ...$args ): array {
-		$before = array( '--exec=WP_CLI::add_wp_hook( "pre_http_request", static function ( $answer, $sent, $url ) { fwrite( STDERR, "REQUEST " . $url . "\n" ); return array( "headers" => array(), "body" => "", "response" => array( "code" => 200, "message" => "OK" ), "cookies" => array(), "filename" => null ); }, 10, 3 ); WP_CLI::add_wp_hook( "wp_loaded", static function () { if ( defined( "DISABLE_WP_CRON" ) ) { fwrite( STDERR, "DISABLE_WP_CRON is defined\n" ); } } );' );
+		$before = array( '--exec=WP_CLI::add_wp_hook( "pre_http_request", static function ( $answer, $sent, $url ) { fwrite( STDERR, "REQUEST " . $url . "\n" ); return array( "headers" => array(), "body" => "", "response" => array( "code" => 200, "message" => "OK" ), "cookies" => array(), "filename" => null ); }, 10, 3 ); WP_CLI::add_wp_hook( "wp_loaded", static function () { foreach ( array( "DISABLE_WP_CRON", "ALTERNATE_WP_CRON" ) as $name ) { if ( defined( $name ) ) { fwrite( STDERR, $name . " is defined\n" ); } } } );' );
 		if ( is_multisite() ) {
 			$network  = get_network();
 			$before[] = '--url=' . $network->domain . $network->path;
@@ -243,13 +243,15 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 	}
 
 	/**
-	 * What the site's configuration may say of cron, and whether the process starts it with the site not held.
+	 * What the site's configuration may say of cron: code that runs before WordPress loads, and what the process then
+	 * says on its standard error (wp_watched()). On a network this plugin loads before WP-CLI acts on ALTERNATE_WP_CRON
+	 * and takes the hook off itself.
 	 *
 	 * @return array<string, array{0: string, 1: string}>
 	 */
 	public function settings_that_keep_cron_from_starting(): array {
 		return array(
-			'ALTERNATE_WP_CRON'                     => array( 'define( "ALTERNATE_WP_CRON", true );', '' ),
+			'ALTERNATE_WP_CRON'                     => array( 'define( "ALTERNATE_WP_CRON", true );', 'ALTERNATE_WP_CRON is defined' ),
 			'DISABLE_WP_CRON'                       => array( 'define( "DISABLE_WP_CRON", true );', 'DISABLE_WP_CRON is defined' ),
 			'DISABLE_WP_CRON, and its hook removed' => array( 'define( "DISABLE_WP_CRON", true ); $off = static function () { remove_action( "init", "wp_cron" ); }; WP_CLI::add_wp_hook( "ms_loaded", $off ); WP_CLI::add_wp_hook( "muplugins_loaded", $off );', 'DISABLE_WP_CRON is defined' ),
 		);
@@ -273,23 +275,23 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 			$this->assertStringNotContainsString( 'A restore may hold this site', $err );
 			$this->assertStringNotContainsString( 'REQUEST ', $err );
 			$this->assertFalse( $this->cron_locked(), "stdout: {$out}\nstderr: {$err}" );
-			if ( '' !== $says ) {
-				$this->assertStringContainsString( $says, $err, 'the control: the setting was made' );
-			}
+			$this->assertStringContainsString( $says, $err, 'the control: the setting was made' );
 		} finally {
 			$this->leave_no_trace();
 		}
 	}
 
 	public function test_what_starts_cron_is_taken_away_at_whichever_priority_it_is_hooked(): void {
+		// What is looked at is the hook: without_cron() answers true here in any case (the suite's own process has
+		// DISABLE_WP_CRON); the processes above show its other answer.
 		$this->assertSame( 10, has_action( 'init', 'wp_cron' ), 'where WordPress hooks it' );
-		$this->assertTrue( HeldGuard::without_cron() );
+		HeldGuard::without_cron();
 		$this->assertFalse( has_action( 'init', 'wp_cron' ) );
 		foreach ( array( array( 0 ), array( 3 ), array( 10, 20 ) ) as $priorities ) {
 			foreach ( $priorities as $priority ) {
 				add_action( 'init', 'wp_cron', $priority );
 			}
-			$this->assertTrue( HeldGuard::without_cron() );
+			HeldGuard::without_cron();
 			$this->assertFalse( has_action( 'init', 'wp_cron' ), implode( ', ', $priorities ) );
 		}
 	}

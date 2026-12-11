@@ -28,7 +28,7 @@ defined( 'ABSPATH' ) || exit;
  * not load this check; what plugins loaded before this one do while they load is not stopped. Cron is kept from a
  * process that finds the site held when it loads: one that loaded before the hold, be it another command or the
  * restore itself, which takes hold of the site when it comes to its swap, has WordPress's cron at its end like any
- * other; and a plugin or theme that starts cron from elsewhere later is not stopped. On Windows, a WordPress
+ * other; and a plugin or theme that starts cron from elsewhere is not stopped. On Windows, a WordPress
  * directory given with ".." after a link, a junction or a short name in its path cannot be told (Paths::
  * positively_gone()) and so counts as held with neither file there: the refusal says so (dotted()) and that the path
  * without ".." is told.
