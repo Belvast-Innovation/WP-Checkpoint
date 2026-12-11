@@ -121,6 +121,7 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 	 */
 	private function unlock_cron(): void {
 		global $wpdb;
+		$wpdb->query( 'COMMIT' ); // So that what another process wrote is seen, and deleted.
 		delete_transient( 'doing_cron' );
 		$wpdb->query( 'COMMIT' );
 		$this->assertFalse( $this->cron_locked() );
@@ -246,6 +247,8 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 	 * @return void
 	 */
 	private function leave_no_trace(): void {
+		global $wpdb;
+		$wpdb->query( 'COMMIT' ); // So that what the other processes wrote is seen, and deleted.
 		foreach ( RealAbspath::listing() as $left ) {
 			RealAbspath::remove( basename( $left ) );
 		}
