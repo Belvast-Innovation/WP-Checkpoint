@@ -2,11 +2,15 @@
 
 namespace WPCheckpoint\Tests\Integration;
 
+use WPCheckpoint\Backups\Estimate;
 use WPCheckpoint\Cli\HeldGuard;
+use WPCheckpoint\Jobs\JobRepository;
+use WPCheckpoint\Jobs\Loopback;
 use WPCheckpoint\Plugin;
 use WPCheckpoint\Restore\Maintenance;
 use WPCheckpoint\Tests\Fixtures\ActivePlugin;
 use WPCheckpoint\Tests\Fixtures\RealAbspath;
+use WPCheckpoint\Tests\Fixtures\StorageDirs;
 use WPCheckpoint\Tests\Fixtures\WpCli;
 use WP_UnitTestCase;
 
@@ -293,6 +297,111 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 			}
 			HeldGuard::without_cron();
 			$this->assertFalse( has_action( 'init', 'wp_cron' ), implode( ', ', $priorities ) );
+		}
+	}
+
+	/**
+	 * What became of WordPress's cron in a "wp wpcheckpoint job run" process on a site that is not held when the
+	 * process starts, and that it takes hold of as it runs ($hold), or not: as the swap does, through Maintenance::put()
+	 * and hold() with a mark and a runtime's hash (the files are the very ones a swap writes, but the runtime the hash
+	 * names is not there: nothing that judges whether the site is held reads it). It takes hold once WordPress is
+	 * loaded, as the command is about to run: the plugin's guard has let the command through by then.
+	 *
+	 * What it says, at the start of the command and as the process ends (on shutdown, before WordPress's cron, which
+	 * WordPress hooks there at 10): whether the site is held then, and how many due events WordPress would take as
+	 * ready; for the request of wp-cron.php, whether it was sent on shutdown and whether the site was held then; and
+	 * whether the process left the cron lock.
+	 *
+	 * @param bool $hold Whether the process takes hold of the site.
+	 * @return array<string, mixed>
+	 */
+	private function job_run_that_holds( bool $hold ): array {
+		global $wpdb;
+		$make                       = 'echo \WPCheckpoint\Plugin::instance()->jobs()->create( \WPCheckpoint\Jobs\EstimateJob::ID, 0 )->id;';
+		list( $status, $out, $err ) = $this->wp_watched( 'eval', $make );
+		$this->assertSame( 0, $status, "a job is made.\nstdout: {$out}\nstderr: {$err}" );
+		$this->assertSame( 1, preg_match( '/\A[0-9]+\z/', trim( $out ) ), $out . $err );
+		$id = (int) trim( $out );
+		$this->unlock_cron(); // The process that made the job left it.
+
+		$said  = 'static function ( string $when ) { fwrite( STDERR, $when . " held=" . (int) \WPCheckpoint\Restore\Maintenance::held_in( ABSPATH ) . "\n" ); }';
+		$take  = $hold ? '$f = new \WPCheckpoint\Restore\Maintenance( ABSPATH, \WPCheckpoint\Restore\Maintenance::new_mark(), hash( "sha256", "a runtime" ) ); $f->put( time() ); $f->hold();' : '';
+		$watch = '--exec=$said = ' . $said . '; '
+			. 'WP_CLI::add_hook( "before_run_command", static function () use ( $said ) { $said( "START" ); ' . $take . ' } ); '
+			. 'WP_CLI::add_wp_hook( "shutdown", static function () { $due = 0; foreach ( wp_get_ready_cron_jobs() as $hooks ) { $due += isset( $hooks[ ' . var_export( self::HOOK, true ) . ' ] ) ? 1 : 0; } fwrite( STDERR, "SHUTDOWN held=" . (int) \WPCheckpoint\Restore\Maintenance::held_in( ABSPATH ) . " due=" . $due . "\n" ); }, 9 ); '
+			. 'WP_CLI::add_wp_hook( "pre_http_request", static function ( $answer, $sent, $url ) { if ( false !== strpos( (string) $url, "/wp-cron.php" ) ) { fwrite( STDERR, "CRON shutdown=" . (int) doing_action( "shutdown" ) . " held=" . (int) \WPCheckpoint\Restore\Maintenance::held_in( ABSPATH ) . "\n" ); } return $answer; }, 9, 3 );';
+		try {
+			list( $status, $out, $err ) = $this->wp_watched( $watch, 'wpcheckpoint', 'job', 'run', (string) $id );
+			$this->assertStringNotContainsString( 'Fatal error', $out . $err, "stdout: {$out}\nstderr: {$err}" );
+			$seen = array(
+				'at the start, held'       => preg_match( '/^START held=1$/m', $err ),
+				'on shutdown, held'        => preg_match( '/^SHUTDOWN held=1 /m', $err ),
+				'on shutdown, due events'  => preg_match( '/^SHUTDOWN held=\d due=(\d+)$/m', $err, $due ) ? (int) $due[1] : null,
+				'wp-cron.php requested'    => preg_match( '#^REQUEST \S+/wp-cron\.php\?doing_wp_cron=#m', $err ),
+				'requested on shutdown'    => preg_match( '/^CRON shutdown=1 /m', $err ),
+				'requested while held'     => preg_match( '/^CRON shutdown=\d held=1$/m', $err ),
+				'the cron lock left'       => $this->cron_locked(),
+				'the site held, after'     => Maintenance::held_in( ABSPATH ),
+				'what the process said'    => "exit {$status}\nstdout: {$out}\nstderr: {$err}",
+			);
+		} finally {
+			$wpdb->query( 'COMMIT' );
+			$wpdb->delete( JobRepository::table(), array( 'id' => $id ) );
+			wp_unschedule_hook( Loopback::HOOK );
+			delete_option( Estimate::OPTION );
+			delete_site_option( Estimate::OPTION );
+			$wpdb->query( 'COMMIT' );
+			foreach ( RealAbspath::listing() as $left ) {
+				RealAbspath::remove( basename( $left ) );
+			}
+		}
+		return $seen;
+	}
+
+	public function test_a_job_run_that_takes_hold_of_the_site_as_it_runs_starts_no_cron_as_it_ends(): void {
+		$storage = StorageDirs::listing();
+		ActivePlugin::on();
+		try {
+			wp_schedule_single_event( time() - 60, self::HOOK );
+			$this->unlock_cron();
+			// The control: the same process with the site not held starts cron as it ends, and the test sees it do so.
+			$seen = $this->job_run_that_holds( false );
+			$said = array_pop( $seen );
+			$this->assertSame(
+				array(
+					'at the start, held'      => 0,
+					'on shutdown, held'       => 0,
+					'on shutdown, due events' => 1,
+					'wp-cron.php requested'   => 1,
+					'requested on shutdown'   => 1,
+					'requested while held'    => 0,
+					'the cron lock left'      => true,
+					'the site held, after'    => false,
+				),
+				$seen,
+				'The control. ' . $said
+			);
+
+			$this->unlock_cron();
+			$seen = $this->job_run_that_holds( true );
+			$said = array_pop( $seen );
+			$this->assertSame(
+				array(
+					'at the start, held'      => 0,
+					'on shutdown, held'       => 1,
+					'on shutdown, due events' => 0,
+					'wp-cron.php requested'   => 0,
+					'requested on shutdown'   => 0,
+					'requested while held'    => 0,
+					'the cron lock left'      => false,
+					'the site held, after'    => true,
+				),
+				$seen,
+				'Held as it runs. ' . $said
+			);
+		} finally {
+			$this->leave_no_trace();
+			StorageDirs::remove_made_since( $storage );
 		}
 	}
 
