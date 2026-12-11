@@ -128,13 +128,14 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 	}
 
 	/**
-	 * The states in which a site counts as held: the files put in the WordPress directory.
+	 * The states in which a site counts as held: the files put in the WordPress directory. The one of a name that ends
+	 * in "unreadable" cannot be read (left out for root, who can read it all the same).
 	 *
 	 * @return array<string, array<string, string>> File name => its code.
 	 */
 	private function held_states(): array {
 		$file = new Maintenance( ABSPATH, Maintenance::new_mark() );
-		return array(
+		$states = array(
 			'both files'          => array(
 				Maintenance::DATA => $file->data( Maintenance::held() ),
 				Maintenance::FILE => Maintenance::CODE,
@@ -142,6 +143,11 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 			'the data file alone' => array( Maintenance::DATA => $file->data( Maintenance::held() ) ),
 			'the code alone'      => array( Maintenance::FILE => Maintenance::CODE ),
 		);
+		if ( function_exists( 'posix_geteuid' ) && 0 !== posix_geteuid() ) {
+			// A time that holds nothing, were it read.
+			$states['a data file, unreadable'] = array( Maintenance::DATA => $file->data( 1800000000 ) );
+		}
+		return $states;
 	}
 
 	public function test_a_command_let_through_on_a_held_site_does_not_start_wordpress_cron(): void {
@@ -167,7 +173,11 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 				foreach ( $files as $name => $code ) {
 					RealAbspath::write( $name, $code );
 				}
-				$this->assertTrue( Maintenance::held_in( ABSPATH ), "{$state}: the control: the site is held" );
+				if ( 'unreadable' === substr( $state, -10 ) ) {
+					$this->assertTrue( chmod( rtrim( ABSPATH, '/' ) . '/' . Maintenance::DATA, 0 ) );
+					clearstatcache();
+				}
+				$this->assertNotSame( Maintenance::NONE, Maintenance::held_evidence( ABSPATH )[0], "{$state}: the control: the site is held, or cannot be told not to be" );
 				foreach ( array( $list, array( 'help', 'cron' ) ) as $args ) {
 					$this->unlock_cron();
 					$what                       = $state . ', wp ' . implode( ' ', $args );
@@ -180,6 +190,7 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 					$this->assertStringNotContainsString( 'A restore may hold this site', $err, 'Nothing to warn of. ' . $said );
 				}
 				foreach ( array_keys( $files ) as $name ) {
+					chmod( rtrim( ABSPATH, '/' ) . '/' . $name, 0644 );
 					RealAbspath::remove( $name );
 				}
 			}
@@ -249,6 +260,10 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 	private function leave_no_trace(): void {
 		global $wpdb;
 		$wpdb->query( 'COMMIT' ); // So that what the other processes wrote is seen, and deleted.
+		$data = rtrim( ABSPATH, '/' ) . '/' . Maintenance::DATA;
+		if ( file_exists( $data ) ) {
+			chmod( $data, 0644 );
+		}
 		foreach ( RealAbspath::listing() as $left ) {
 			RealAbspath::remove( basename( $left ) );
 		}
