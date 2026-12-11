@@ -47,7 +47,7 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 	 * @param string|null          $key       The pass header, or none.
 	 * @param array<string, mixed> $constants Constants defined before WordPress loads.
 	 * @param string               $query     More of the query string ("&name=value…").
-	 * @return array{loaded: bool, disable: mixed, http: string[]}
+	 * @return array{loaded: bool, disable: mixed, classes: string[], http: string[]|null} http is null where WordPress's shutdown hooks did not run.
 	 */
 	private function request( $key, array $constants, string $query = '' ): array {
 		$config = $this->dir . '/request-' . bin2hex( random_bytes( 4 ) ) . '.json';
@@ -72,7 +72,9 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 		fclose( $pipes[2] );
 		$status = proc_close( $process );
 		$this->assertSame( 1, preg_match( '/^WPCHECKPOINT-REQUEST: (\{.*\})$/m', $out, $found ), "the request said what it got to.\nexit: {$status}\nstdout: {$out}\nstderr: {$err}" );
-		return json_decode( $found[1], true );
+		$run         = json_decode( $found[1], true );
+		$run['http'] = 1 === preg_match( '/^WPCHECKPOINT-HTTP: (\[.*\])$/m', $out, $http ) ? json_decode( $http[1], true ) : null;
+		return $run;
 	}
 
 	/**
@@ -161,6 +163,7 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 			$this->assertTrue( $run['loaded'], 'let through' );
 			$this->assertFalse( $run['disable'], 'that layer taken away' );
 			$this->assertFalse( $this->cron_locked(), 'held: no cron started as the request ended' );
+			$this->assertIsArray( $run['http'], 'the control: what was asked for over HTTP is seen' );
 			$this->assertSame( array(), preg_grep( '#/wp-cron\.php#', $run['http'] ), 'and wp-cron.php was not asked for' );
 
 			// The control: once the site is not held, the same request starts cron as it ends.
