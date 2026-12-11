@@ -49,6 +49,8 @@ The integration scripts pass `WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordp
 
 A run starts only under the WordPress test library of the site's own WordPress version: `bin/wp-env-run.sh`, which the scripts go through, reads the version of the library wp-env holds, and `bin/test-integration.sh` says both versions and stops when they differ. `npx wp-env start --update` puts them in step again; it replaces the WordPress directories of both sites, the contents of their `wp-content` included, and keeps their databases. The sites do not update WordPress by themselves (`.wp-env.json`), so the version changes at that step only.
 
+CI runs the suite on the newest WordPress and on the two branches before it, the older of them being the "Requires at least" of the plugin. Which versions those are is worked out when a job starts, from what api.wordpress.org says (`php bin/wp-versions.php list` prints them); `WP_ENV_CORE` set to the address `php bin/wp-versions.php env n-1` prints makes `npx wp-env start --update` install that version and its test library here.
+
 `npx wp-env run cli wp ...` runs WP-CLI against the development site, `npx wp-env destroy` throws the containers away. Continuous integration runs the same commands on PHP 7.4, 8.1, 8.3 and 8.4 (integration tests on 8.3).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.

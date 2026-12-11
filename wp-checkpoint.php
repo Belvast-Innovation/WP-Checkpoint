@@ -4,7 +4,7 @@
  * Plugin URI:        https://wpcheckpoint.com
  * Description:       Backup, migration and safe updates. Restores are always free, every change can be undone.
  * Version:           0.1.0-dev
- * Requires at least: 6.9
+ * Requires at least: 7.0
  * Requires PHP:      7.4
  * Author:            Belvast
  * License:           GPL-2.0-or-later

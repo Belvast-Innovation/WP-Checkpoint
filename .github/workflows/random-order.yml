@@ -25,10 +25,29 @@ jobs:
       fail-fast: false
       matrix:
         site: ['single site', 'multisite']
+    # About twice the longest the suite has taken on these runners (40 minutes): see the integration job of ci.yml.
+    timeout-minutes: 75
     defaults:
       run:
         working-directory: wp-checkpoint
     steps:
+      # The first step, before anything that can fail, and as an annotation as well: a job whose log cannot be read
+      # afterwards (a runner that was lost) still says its seed where the job is shown, and the report reads it there
+      # (bin/daily-run-report.sh).
+      - name: Choose the seed
+        id: seed
+        working-directory: ${{ github.workspace }}
+        env:
+          GIVEN: ${{ inputs.seed }}
+        run: |
+          seed="${GIVEN:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}"
+          case "$seed" in
+            '' | *[!0-9]*) echo "Not a seed (digits only): $seed"; exit 1 ;;
+          esac
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "Random order seed: $seed (start this workflow by hand with it to repeat the order)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Random order seed::SEED: $seed"
+
       # wp-env mounts the plugin under its directory name, so it must be "wp-checkpoint".
       - uses: actions/checkout@v4
         with:
@@ -52,18 +71,6 @@ jobs:
           path: ~/.composer/cache
           key: composer-${{ runner.os }}-8.3-${{ hashFiles('wp-checkpoint/composer.lock') }}
           restore-keys: composer-${{ runner.os }}-8.3-
-
-      - name: Choose the seed
-        id: seed
-        env:
-          GIVEN: ${{ inputs.seed }}
-        run: |
-          seed="${GIVEN:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}"
-          case "$seed" in
-            '' | *[!0-9]*) echo "Not a seed (digits only): $seed"; exit 1 ;;
-          esac
-          echo "seed=$seed" >> "$GITHUB_OUTPUT"
-          echo "Random order seed: $seed (start this workflow by hand with it to repeat the order)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # vendor/ is bind-mounted into the wp-env containers, so installing on the host is enough.
       - run: composer install --no-interaction --no-progress --prefer-dist
@@ -100,11 +107,13 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RESULT: ${{ needs.random-order.result }}
+      JOBS: '^Integration in random order '
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       RUN_ID: ${{ github.run_id }}
     steps:
@@ -113,3 +122,54 @@ jobs:
       # one that somebody else opened under the same title is neither commented on nor closed.
       - name: Open, add to or close the issue
         run: bash bin/daily-run-report.sh
+
+  # The oldest WordPress the plugin says it runs on ("Requires at least", in its main file and in readme.txt) is the
+  # oldest the suite runs on: the third newest branch, as bin/wp-versions.php works it out from what api.wordpress.org
+  # says (ci.yml, integration-wordpress). The day a new WordPress moves that branch on, the two no longer agree: said
+  # in an issue of its own, closed by the first run that finds them the same again. When it cannot be told (the API
+  # did not answer) the job fails and no issue is touched. Runs started by hand say nothing.
+  requires:
+    name: Requires at least and the oldest WordPress the suite runs on
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      # Status 1 is "they differ"; any other failure is not an answer and ends the job here.
+      - name: Compare
+        id: compare
+        run: |
+          status=0
+          php bin/wp-versions.php requires wp-checkpoint.php readme.txt > "$RUNNER_TEMP/requires.txt" || status=$?
+          cat "$RUNNER_TEMP/requires.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$status" in
+            0) echo "result=success" >> "$GITHUB_OUTPUT" ;;
+            1) echo "result=failure" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Open, add to or close the issue
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ steps.compare.outputs.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
+          TITLE: Requires at least is not the oldest WordPress the suite runs on
+          LABEL: requires-at-least
+          SUBJECT: The daily comparison of "Requires at least" with the oldest WordPress the suite runs on
+          PASSED: '"Requires at least" is the oldest WordPress the suite runs on again'
+          HINT: ' (its summary says what each file declares and which branch is the oldest)'
+          JOBS: '^Requires at least '
+        run: |
+          NOTE="$(cat "$RUNNER_TEMP/requires.txt")" bash bin/daily-run-report.sh

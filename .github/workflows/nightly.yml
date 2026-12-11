@@ -1,0 +1,108 @@
+name: Integration on the WordPress nightly build
+
+# The integration suite, a single site, on the WordPress that is being worked on (the nightly build; during a beta or a
+# release candidate that is what it is), once a week: what the next WordPress changes for the plugin shows here before
+# its release. Not on pull requests, and not evidence that the code is ready, whichever way it ends: the build has no
+# test library of its version (wp-env checks out the branch the tests are on at that moment, and nothing shows the two
+# to be of the same moment), so the run starts only because it is asked for by name here
+# (WPCHECKPOINT_TEST_ALLOW_PRERELEASE, bin/test-integration.sh: this workflow is the only place that sets it), and its
+# summary says so.
+
+on:
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightly:
+    name: Integration (WordPress nightly build)
+    runs-on: ubuntu-latest
+    # About twice the longest the suite has taken on these runners (40 minutes): see the integration job of ci.yml.
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: wp-checkpoint
+    env:
+      WP_ENV_CORE: https://wordpress.org/nightly-builds/wordpress-latest.zip
+    steps:
+      # wp-env mounts the plugin under its directory name, so it must be "wp-checkpoint".
+      - uses: actions/checkout@v4
+        with:
+          path: wp-checkpoint
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer:v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: wp-checkpoint/package-lock.json
+
+      - name: Cache Composer packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.composer/cache
+          key: composer-${{ runner.os }}-8.3-${{ hashFiles('wp-checkpoint/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-8.3-
+
+      # vendor/ is bind-mounted into the wp-env containers, so installing on the host is enough.
+      - run: composer install --no-interaction --no-progress --prefer-dist
+      - run: npm ci
+      # The test output directory beside the repository, which .wp-env.json maps into the containers: made before wp-env
+      # starts, so that Docker does not make it as root.
+      - run: mkdir -p ../wp-checkpoint-test-output
+      - run: npx wp-env start
+
+      # With pipefail, so that the run's own status counts and not the status of the tee after it.
+      - name: Run the integration suite, asked for by name on a WordPress before its release
+        run: |
+          set -o pipefail
+          bin/wp-env-run.sh tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c 'WPCHECKPOINT_TEST_ALLOW_PRERELEASE=1 WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh' 2>&1 | tee ../wp-checkpoint-test-output/nightly.txt
+
+      # Which WordPress it was and what the run counts for, where the run is shown.
+      - name: Say what the run was on
+        if: always()
+        run: |
+          if [ -f ../wp-checkpoint-test-output/nightly.txt ]; then
+            grep -E '^(WordPress test library of this run:|Integration run summary:)' ../wp-checkpoint-test-output/nightly.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+          fi
+
+      - name: Show wp-env logs on failure
+        if: failure()
+        run: npx wp-env logs tests --watch=false
+
+  # A failed weekly run is said in an issue of its own, opened by the first failed run and added to by the next ones,
+  # closed by the first run that passes. Runs started by hand say nothing.
+  report:
+    name: Report the weekly run
+    runs-on: ubuntu-latest
+    needs: nightly
+    if: always() && github.event_name == 'schedule'
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.nightly.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      RUN_ID: ${{ github.run_id }}
+      TITLE: The weekly integration run on the WordPress nightly build fails
+      LABEL: nightly-run
+      SUBJECT: The weekly integration run on the WordPress nightly build
+      PASSED: The weekly run on the WordPress nightly build passed
+      HINT: ' (on a WordPress before its release, under the test library its branch had at that moment: not evidence that the code is ready, whichever way it ends)'
+      JOBS: '^Integration \(WordPress nightly build\)'
+    steps:
+      - uses: actions/checkout@v4
+      # The issue is the workflow's own only by its author, its label and its title together (bin/daily-run-report.sh).
+      - name: Open, add to or close the issue
+        run: bash bin/daily-run-report.sh

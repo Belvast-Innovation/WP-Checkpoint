@@ -164,7 +164,7 @@ final class ExportJobTest extends JobTestCase {
 				'porcelain' => true,
 			)
 		);
-		$this->assertSame( RunLoop::EXIT_COMPLETED, $code );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $this->said( $id ) );
 		$this->assertSame( array( (string) ExportPlan::read( $this->work( $id ), ExportPlan::PLAN )['base'] ), $this->out );
 	}
 

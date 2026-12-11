@@ -13,7 +13,7 @@
     "WP_DEBUG": true,
     "WP_DEBUG_LOG": true,
     "SCRIPT_DEBUG": true,
-    "WP_AUTO_UPDATE_CORE": false
+    "AUTOMATIC_UPDATER_DISABLED": true
   },
   "env": {
     "development": {

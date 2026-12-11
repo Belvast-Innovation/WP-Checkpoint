@@ -86,6 +86,7 @@ WORK=""
 READY=""
 BEFORE=""
 PARTIAL=""
+PRERELEASE=""
 RAN=""
 COVERAGE="WPCHECKPOINT_CLONE_SEQUENCES=300 WPCHECKPOINT_CLONE_SEQUENCES_SEED=1 WPCHECKPOINT_IDENTITY_SEQUENCES=200 WPCHECKPOINT_SWAP_SEQUENCES=45 WPCHECKPOINT_SWAP_SEQUENCES_SEED=1 WPCHECKPOINT_UNINSTALL_SEQUENCES=120 WPCHECKPOINT_UNINSTALL_SEQUENCES_SEED=1"
 
@@ -130,6 +131,9 @@ on_exit() {
 			echo "Integration run summary: PARTIAL run (${PARTIAL# }). Not evidence that the code is ready: that takes a run at the default counts on the head commit." >&2
 		else
 			echo "Integration run summary: default counts." >&2
+		fi
+		if [ -n "$PRERELEASE" ]; then
+			echo "Integration run summary: on WordPress $PRERELEASE, before its release. Not evidence that the code is ready: that takes a run on a released WordPress under the test library of its version." >&2
 		fi
 	fi
 	if [ -n "$NAMED" ]; then
@@ -297,6 +301,13 @@ fi
 # one, "X.Y" of WordPress being "X.Y.0"; a reading that is not there, or a library named by WP_TESTS_DIR that is not
 # the one wp-env mounts (the readings are not of it), cannot be judged and is refused as well.
 # (WPCHECKPOINT_TEST_CORE_VERSION_FILE names another version.php, for this script's own test.)
+#
+# A WordPress before its release (a nightly build: "X.Y-alpha-…", "X.Y-beta…", "X.Y-RC…") has no library of its
+# version: wp-env checks out the branch its tests are on at that moment, which has no tag. Such a run starts only when
+# asked for by name, WPCHECKPOINT_TEST_ALLOW_PRERELEASE=1 (the weekly workflow on the nightly build sets it, and
+# nothing else does), and only with what goes with it: no tag, and a package.json that says X.Y.0. The build and the
+# library are not shown to be of the same moment, and the run's summary says that it is not evidence that the code is
+# ready. With a release the variable changes nothing.
 LIBRARY_MOUNT=/wordpress-phpunit
 LIBRARY_UPDATE="To put them in step, on the host, in the repository wp-env runs from and with the port variables this machine uses: npx wp-env start --update (it replaces the WordPress directories of both sites, what is in their wp-content with them; the databases stay). Runs are started through bin/wp-env-run.sh, which reads the library's version."
 CORE_FILE=${WPCHECKPOINT_TEST_CORE_VERSION_FILE:-$PLUGIN/../../../wp-includes/version.php}
@@ -306,6 +317,9 @@ CORE=$(sed -n "s/^\$wp_version = '\([^']*\)';.*/\1/p" "$CORE_FILE" 2>/dev/null)
 is_release() {
 	printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' && [ "$(printf '%s\n' "$1" | grep -c .)" -eq 1 ]
 }
+is_prerelease() {
+	printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+-(alpha|beta|RC)[0-9A-Za-z.-]*$' && [ "$(printf '%s\n' "$1" | grep -c .)" -eq 1 ]
+}
 case "$CORE" in
 	*.*.*) CORE_FULL=$CORE ;;
 	*) CORE_FULL=$CORE.0 ;;
@@ -314,6 +328,16 @@ echo "WordPress test library of this run: tag ${LIBRARY_TAG:-not given}, package
 if [ -n "${WP_TESTS_DIR:-}" ] && [ "$WP_TESTS_DIR" != "$LIBRARY_MOUNT" ]; then
 	echo "WP_TESTS_DIR names a test library ($WP_TESTS_DIR) that is not the one wp-env mounts ($LIBRARY_MOUNT): the version read on the host is not its version, so it cannot be told whether it is the library of this WordPress; the run does not start." >&2
 	exit 78
+elif [ "${WPCHECKPOINT_TEST_ALLOW_PRERELEASE:-}" = 1 ] && is_prerelease "$CORE"; then
+	if [ -n "$LIBRARY_TAG" ]; then
+		echo "WordPress is $CORE, before its release, and the WordPress test library is at a tag ($LIBRARY_TAG): a release's library is not the one of a WordPress before its release; the run does not start." >&2
+		exit 78
+	elif [ "$LIBRARY_PACKAGE" != "${CORE%%-*}.0" ]; then
+		echo "WordPress is $CORE, before its release, and the WordPress test library's package.json says ${LIBRARY_PACKAGE:-nothing}, not ${CORE%%-*}.0: the tests would run under the library of another version; the run does not start." >&2
+		exit 78
+	fi
+	PRERELEASE=$CORE
+	echo "WordPress $CORE is before its release, and the run was asked for by name (WPCHECKPOINT_TEST_ALLOW_PRERELEASE=1): it starts under the library its branch has now, and is not evidence that the code is ready." >&2
 elif [ -z "$LIBRARY_TAG" ] || [ -z "$LIBRARY_PACKAGE" ]; then
 	echo "The version of the WordPress test library was not given (WPCHECKPOINT_TEST_LIBRARY_TAG and WPCHECKPOINT_TEST_LIBRARY_PACKAGE, both): it cannot be told whether it is the library of this WordPress; the run does not start. $LIBRARY_UPDATE" >&2
 	exit 78
