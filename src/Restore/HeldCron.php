@@ -28,8 +28,9 @@ defined( 'ABSPATH' ) || exit;
  * cannot be told (Maintenance::held_evidence()), every admin page says that no scheduled event runs
  * (Admin\Notices::everywhere()), as does every wp wpcheckpoint command (Plugin::half_swapped_warnings()).
  *
- * What it costs, each time it is asked (in _wp_cron(), again in spawn_cron() once that gets past the lock, with
- * ALTERNATE_WP_CRON once more in the wp-cron.php spawn_cron() runs in the same request, and whenever a plugin asks):
+ * What it costs: Maintenance and Support\Paths are loaded in every process that loads the plugin (register()). Then,
+ * each time it is asked (in _wp_cron(), again in spawn_cron() once that gets past the lock, in a request of wp-cron.php,
+ * with ALTERNATE_WP_CRON once more in the wp-cron.php spawn_cron() runs in the same request, and whenever a plugin asks):
  * whether an event is due, from the cron option, which WordPress loads with the autoloaded options (no query); only
  * then whether the site is held (Maintenance::held_evidence(): no query; the two files in the WordPress directory looked
  * at, and the directory listed once for each that is not there, to tell that it positively is not). _wp_cron() asks
@@ -78,8 +79,9 @@ final class HeldCron {
 
 	/**
 	 * Hook the rule last, so that no filter at a lower priority answers past it (one added later at PHP_INT_MAX
-	 * would). And load what it judges with now: it is asked as a process ends, and by then a swap may have moved this
-	 * plugin's directory aside, where a class not yet loaded would not be found.
+	 * would, and gets array() in place of null when nothing is due: ready()). And load what it judges with now: it is
+	 * asked as a process ends, and by then a swap may have moved this plugin's directory aside, where a class not yet
+	 * loaded would not be found.
 	 *
 	 * @return void
 	 */
@@ -90,9 +92,11 @@ final class HeldCron {
 	}
 
 	/**
-	 * No ready event while the site is held; otherwise what was given. With nothing due when it looks, WordPress is
-	 * given that (no events), not left to read the cron option again a moment later: an event that came due in between
-	 * would start with the hold not judged.
+	 * No ready event while the site is held; otherwise what was given. Where no other filter gave anything (null) and
+	 * nothing is due when it looks, WordPress is given that (no events), not left to read the cron option again a
+	 * moment later: an event that came due in between would start with the hold not judged. What another filter gives
+	 * is passed on as it is when nothing in it is due yet, and WordPress does not judge it by time again before it
+	 * uses it (wp-cron.php asks once): an event of it that comes due in that moment runs with the hold not judged.
 	 *
 	 * @param mixed $pre What pre_get_ready_cron_jobs was given (null: WordPress reads the cron option).
 	 * @return mixed

@@ -274,6 +274,7 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 		try {
 			remove_filter( 'pre_get_ready_cron_jobs', $another, 1000 );
 			$this->assertSame( array(), wp_get_ready_cron_jobs(), 'the control: in the cron option nothing is due' );
+			$this->assertSame( array(), apply_filters( 'pre_get_ready_cron_jobs', null ), 'nothing due: no events, so that WordPress does not look again a moment later' );
 			add_filter( 'pre_get_ready_cron_jobs', $another, 1000 );
 			$this->assertSame( $due, wp_get_ready_cron_jobs(), 'the control: not held, what the other filter makes ready is ready' );
 			RealAbspath::write( Maintenance::DATA, ( new Maintenance( ABSPATH, Maintenance::new_mark() ) )->data( Maintenance::held() ) );

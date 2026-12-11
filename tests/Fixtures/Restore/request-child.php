@@ -4,7 +4,9 @@
  * web server loads it (wp-load.php, the site's own tables and active plugins), with the request's headers, and with
  * constants defined first that the test site's wp-config.php does not (ALTERNATE_WP_CRON, DISABLE_WP_CRON). Prints, last,
  * a line "WPCHECKPOINT-REQUEST: {json}" saying whether WordPress got as far as wp_loaded (a maintenance page stops it
- * before), what DISABLE_WP_CRON is, and which of the plugin's classes were loaded by then; after it, once WordPress's
+ * before), what DISABLE_WP_CRON is, and with "drop_autoloader" in the config how many of the plugin's class autoloaders
+ * it took away before WordPress's shutdown hooks run (a class of the plugin's not loaded by then is not found, as
+ * when a swap has moved the plugin's directory aside); after it, once WordPress's
  * shutdown hooks (its cron among them) have run, a line "WPCHECKPOINT-HTTP: [urls]" of what the request asked for over
  * HTTP. Nothing is sent: each request is answered with an error before it goes out, so that no request of
  * wp-cron.php runs the test site's cron after the test.
@@ -38,6 +40,7 @@ foreach ( (array) ( $config['headers'] ?? array() ) as $name => $value ) {
 foreach ( (array) ( $config['constants'] ?? array() ) as $name => $value ) {
 	define( (string) $name, $value );
 }
+$GLOBALS['wpcheckpoint_child_config'] = $config;
 // Hooked before WordPress loads (WordPress takes hooks already in $wp_filter as they are).
 $GLOBALS['wpcheckpoint_child_requests'] = array();
 $GLOBALS['wp_filter']['pre_http_request'][ PHP_INT_MAX ][] = array(
@@ -56,9 +59,16 @@ $GLOBALS['wp_filter']['shutdown'][ PHP_INT_MAX ][] = array(
 );
 register_shutdown_function(
 	static function (): void {
-		// Run before WordPress's shutdown hooks (registered first), and before anything below asks for the due events:
-		// which classes of the plugin's are loaded before cron is judged.
-		$classes = array_values( array_filter( array( 'WPCheckpoint\\Restore\\Maintenance', 'WPCheckpoint\\Support\\Paths' ), static function ( $name ) { return class_exists( $name, false ); } ) );
+		// Run before WordPress's shutdown hooks (registered first), and before anything below asks for the due events.
+		$dropped = 0;
+		if ( ! empty( $GLOBALS['wpcheckpoint_child_config']['drop_autoloader'] ) ) {
+			foreach ( spl_autoload_functions() as $loader ) {
+				if ( $loader instanceof Closure && 'wp-checkpoint.php' === basename( (string) ( new ReflectionFunction( $loader ) )->getFileName() ) ) {
+					spl_autoload_unregister( $loader );
+					++$dropped;
+				}
+			}
+		}
 		while ( ob_get_level() > 0 ) {
 			ob_end_clean();
 		}
@@ -71,7 +81,7 @@ register_shutdown_function(
 				'due'     => $loaded ? array_keys( array_merge( array(), ...array_values( (array) wp_get_ready_cron_jobs() ) ) ) : null,
 				'lock'    => $loaded ? get_transient( 'doing_cron' ) : null,
 				'host'    => $loaded ? home_url() : null,
-				'classes' => $classes,
+				'dropped' => $dropped,
 			)
 		) . "\n";
 	}

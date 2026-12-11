@@ -47,9 +47,10 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 	 * @param string|null          $key       The pass header, or none.
 	 * @param array<string, mixed> $constants Constants defined before WordPress loads.
 	 * @param string               $query     More of the query string ("&name=value…").
-	 * @return array{loaded: bool, disable: mixed, classes: string[], http: string[]|null} http is null where WordPress's shutdown hooks did not run.
+	 * @param array<string, mixed> $more      More of the child's configuration (drop_autoloader).
+	 * @return array{loaded: bool, disable: mixed, dropped: int, http: string[]|null} http is null where WordPress's shutdown hooks did not run.
 	 */
-	private function request( $key, array $constants, string $query = '' ): array {
+	private function request( $key, array $constants, string $query = '', array $more = array() ): array {
 		$config = $this->dir . '/request-' . bin2hex( random_bytes( 4 ) ) . '.json';
 		file_put_contents(
 			$config,
@@ -60,7 +61,7 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 					'uri'       => '/?wpcheckpoint_nocache=' . bin2hex( random_bytes( 4 ) ) . $query,
 					'headers'   => null === $key ? array() : array( Maintenance::PASS_HEADER => $key ),
 					'constants' => $constants + array( 'ALTERNATE_WP_CRON' => true, 'WP_HTTP_BLOCK_EXTERNAL' => true ),
-				)
+				) + $more
 			)
 		);
 		$pipes   = array();
@@ -169,13 +170,14 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 			// The control: once the site is not held, the same request starts cron as it ends.
 			RealAbspath::remove( Maintenance::FILE );
 			RealAbspath::remove( Maintenance::DATA );
-			$run = $this->request( null, $plain );
+			// With the plugin's autoloader taken away as the request ends (as when a swap has moved the plugin's directory
+			// aside): what the rule judges with was loaded before, and WordPress's shutdown runs to its end.
+			$run = $this->request( null, $plain, '', array( 'drop_autoloader' => true ) );
 			$this->assertTrue( $run['loaded'] );
+			$this->assertSame( 1, $run['dropped'], 'the control: the plugin\'s autoloader was taken away' );
+			$this->assertIsArray( $run['http'], 'WordPress\'s shutdown ran to its end: ' . wp_json_encode( $run ) );
 			$this->assertTrue( $this->cron_locked(), 'not held: cron started as the request ended: ' . wp_json_encode( $run ) );
 			$this->assertNotSame( array(), preg_grep( '#/wp-cron\.php\?doing_wp_cron=#', $run['http'] ), 'and asked for wp-cron.php, which the child did not send: ' . wp_json_encode( $run ) );
-			// The rule is asked as a process ends, when a swap may have moved the plugin's directory aside: what it judges
-			// with is loaded before then.
-			$this->assertSame( array( 'WPCheckpoint\Restore\Maintenance', 'WPCheckpoint\Support\Paths' ), $run['classes'] );
 		} finally {
 			foreach ( RealAbspath::listing() as $left ) {
 				RealAbspath::remove( basename( $left ) );
