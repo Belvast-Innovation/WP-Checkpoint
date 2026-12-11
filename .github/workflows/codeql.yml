@@ -1,0 +1,48 @@
+name: CodeQL
+
+# GitHub's code scanning, set up here and not by the repository's default setup: the default setup analysed no commit
+# that Dependabot pushed, so that a check the rules of main require never came on its pull requests. This workflow
+# runs for them as for any other, and code scanning takes the results of a run for a pull request whatever the run's
+# token may write.
+#
+# Both cannot be on: while the default setup is, the results of this workflow are refused and its jobs fail.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * 3'
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    # The rules of main require a check of this name, to the letter ("Analyze (actions)"): under another name, or with
+    # a condition or a list of paths that leaves a pull request out, that pull request could never be merged
+    # (tests/unit/Tooling/WorkflowsTest.php).
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    # An analysis takes about a minute.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      # The category the default setup gave the results of the same language.
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
