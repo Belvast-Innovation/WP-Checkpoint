@@ -161,13 +161,15 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 
 			wp_schedule_single_event( time() - 60, self::HOOK );
 			$wpdb->query( 'COMMIT' );
-			// The control: with no restore, the same command leaves the lock and asks for wp-cron.php as it ends.
-			$this->unlock_cron();
-			list( $status, $out, $err ) = $this->wp_watched( ...$list );
-			$this->assertSame( 0, $status, "stdout: {$out}\nstderr: {$err}" );
-			$this->assertTrue( $this->cron_locked(), "The control: WordPress starts cron in this process.\nstdout: {$out}\nstderr: {$err}" );
-			$this->assertMatchesRegularExpression( '#^REQUEST \S+/wp-cron\.php\?doing_wp_cron=#m', $err );
-			$this->assertStringNotContainsString( 'A restore may hold this site', $err );
+			// The control: with no restore, the same commands leave the lock and ask for wp-cron.php as they end.
+			foreach ( array( $list, array( 'help', 'cron' ) ) as $args ) {
+				$this->unlock_cron();
+				list( $status, $out, $err ) = $this->wp_watched( ...$args );
+				$this->assertSame( 0, $status, "stdout: {$out}\nstderr: {$err}" );
+				$this->assertTrue( $this->cron_locked(), 'The control: WordPress starts cron in wp ' . implode( ' ', $args ) . ".\nstdout: {$out}\nstderr: {$err}" );
+				$this->assertMatchesRegularExpression( '#^REQUEST \S+/wp-cron\.php\?doing_wp_cron=#m', $err );
+				$this->assertStringNotContainsString( 'A restore may hold this site', $err );
+			}
 
 			foreach ( $this->held_states() as $state => $files ) {
 				foreach ( $files as $name => $code ) {
@@ -206,7 +208,6 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 	}
 
 	public function test_a_command_runs_with_a_warning_when_what_starts_cron_is_not_where_it_is_taken_away(): void {
-		global $wpdb;
 		// A WordPress that starts its cron from elsewhere: moved, before any plugin is loaded (ms_loaded on a network,
 		// whose plugins load before muplugins_loaded).
 		$move = '--exec=$move = static function () { if ( remove_action( "init", "wp_cron" ) ) { add_action( "wp_loaded", "wp_cron" ); } }; WP_CLI::add_wp_hook( "ms_loaded", $move ); WP_CLI::add_wp_hook( "muplugins_loaded", $move );';
@@ -218,7 +219,8 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 			$this->unlock_cron();
 			list( $status, $out, $err ) = $this->wp_watched( ...$list );
 			$this->assertSame( 0, $status, "stdout: {$out}\nstderr: {$err}" );
-			$this->assertStringNotContainsString( 'A restore may hold this site', $err, 'the site is not held: nothing is taken away and nothing said' );
+			$this->assertStringNotContainsString( 'A restore may hold this site', $err, 'the site is not held: nothing said' );
+			$this->assertTrue( $this->cron_locked(), 'and nothing taken away' );
 
 			RealAbspath::write( Maintenance::DATA, $file->data( Maintenance::held() ) );
 			$this->unlock_cron();
@@ -240,15 +242,55 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 		}
 	}
 
+	/**
+	 * What the site's configuration may say of cron, and whether the process starts it with the site not held.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public function settings_that_keep_cron_from_starting(): array {
+		return array(
+			'ALTERNATE_WP_CRON'                     => array( 'define( "ALTERNATE_WP_CRON", true );', '' ),
+			'DISABLE_WP_CRON'                       => array( 'define( "DISABLE_WP_CRON", true );', 'DISABLE_WP_CRON is defined' ),
+			'DISABLE_WP_CRON, and its hook removed' => array( 'define( "DISABLE_WP_CRON", true ); $off = static function () { remove_action( "init", "wp_cron" ); }; WP_CLI::add_wp_hook( "ms_loaded", $off ); WP_CLI::add_wp_hook( "muplugins_loaded", $off );', 'DISABLE_WP_CRON is defined' ),
+		);
+	}
+
+	/**
+	 * @dataProvider settings_that_keep_cron_from_starting
+	 *
+	 * @param string $code The setting, made before WordPress loads.
+	 * @param string $says What the process says of it.
+	 */
+	public function test_a_site_whose_settings_keep_cron_from_starting_is_not_warned_of_it( string $code, string $says ): void {
+		ActivePlugin::on();
+		try {
+			wp_schedule_single_event( time() - 60, self::HOOK );
+			RealAbspath::write( Maintenance::DATA, ( new Maintenance( ABSPATH, Maintenance::new_mark() ) )->data( Maintenance::held() ) );
+			$this->unlock_cron();
+			list( $status, $out, $err ) = $this->wp_watched( '--exec=' . $code, 'wpcheckpoint', 'job', 'list', '--format=json' );
+			$this->assertSame( 0, $status, "stdout: {$out}\nstderr: {$err}" );
+			$this->assertStringContainsString( 'says the site is held', $err, 'the control: the site is held, and what is said on standard error is read' );
+			$this->assertStringNotContainsString( 'A restore may hold this site', $err );
+			$this->assertStringNotContainsString( 'REQUEST ', $err );
+			$this->assertFalse( $this->cron_locked(), "stdout: {$out}\nstderr: {$err}" );
+			if ( '' !== $says ) {
+				$this->assertStringContainsString( $says, $err, 'the control: the setting was made' );
+			}
+		} finally {
+			$this->leave_no_trace();
+		}
+	}
+
 	public function test_what_starts_cron_is_taken_away_at_whichever_priority_it_is_hooked(): void {
 		$this->assertSame( 10, has_action( 'init', 'wp_cron' ), 'where WordPress hooks it' );
 		$this->assertTrue( HeldGuard::without_cron() );
 		$this->assertFalse( has_action( 'init', 'wp_cron' ) );
-		$this->assertFalse( HeldGuard::without_cron(), 'not there any more' );
-		foreach ( array( 0, 3 ) as $priority ) {
-			add_action( 'init', 'wp_cron', $priority );
-			$this->assertTrue( HeldGuard::without_cron(), (string) $priority );
-			$this->assertFalse( has_action( 'init', 'wp_cron' ), (string) $priority );
+		foreach ( array( array( 0 ), array( 3 ), array( 10, 20 ) ) as $priorities ) {
+			foreach ( $priorities as $priority ) {
+				add_action( 'init', 'wp_cron', $priority );
+			}
+			$this->assertTrue( HeldGuard::without_cron() );
+			$this->assertFalse( has_action( 'init', 'wp_cron' ), implode( ', ', $priorities ) );
 		}
 	}
 
