@@ -157,6 +157,45 @@ final class WorkflowsTest extends TestCase {
 		$this->assertSame( 'https://wordpress.org/latest.zip', $config['core'] );
 	}
 
+	public function test_every_wordpress_version_of_a_pull_request_runs_the_test_that_needs_the_must_use_plugins_directory_alone_first(): void {
+		$ci    = self::jobs( 'ci.yml' );
+		$suite = array(
+			'integration'           => '      - run: npm run test:integration' . "\n",
+			'integration-multisite' => '      - run: npm run test:integration:multisite' . "\n",
+			'integration-wordpress' => '      - name: Run the integration suite on that WordPress' . "\n",
+		);
+		foreach ( $suite as $id => $run ) {
+			$job   = $ci[ $id ];
+			$parts = array(
+				'      - run: npx wp-env start' . "\n",
+				'      - name: One test that needs the must-use plugins directory, alone on the new site' . "\n",
+				'          set -o pipefail' . "\n",
+				"          npx wp-env run tests-cli sh -c 'if [ -e /var/www/html/wp-content/mu-plugins ]; then echo \"The test site already has a must-use plugins directory: this step would show nothing.\"; exit 1; fi'\n",
+				' sh bin/test-integration.sh --filter test_it_sees_a_restores_loader_left_in_the_must_use_plugins_and_removes_it',
+				" 2>&1 | tee ../wp-checkpoint-test-output/mu-alone.txt\n",
+				"          grep -q 'OK (1 test, ' ../wp-checkpoint-test-output/mu-alone.txt\n",
+				$run,
+			);
+			$at    = 0;
+			foreach ( $parts as $part ) {
+				$found = strpos( $job, $part, $at );
+				$this->assertNotFalse( $found, "$id: after the parts before it, " . trim( $part ) );
+				$at = (int) $found + strlen( $part );
+			}
+			$this->assertSame( 1, substr_count( $job, '--filter test_it_sees_a_restores_loader_left_in_the_must_use_plugins_and_removes_it' ), $id );
+			// Nothing between the site's start and the step: the site is new when the step looks at it.
+			$this->assertStringContainsString( $parts[0] . $parts[1], $job, $id );
+		}
+		// The site is of the kind the job's suite runs on, and the older versions' step is checked for its version.
+		$this->assertStringContainsString( "sh -c 'WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --filter ", $ci['integration'] );
+		$this->assertStringContainsString( "sh -c 'WP_TESTS_MULTISITE=1 WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --filter ", $ci['integration-multisite'] );
+		$this->assertStringContainsString( 'sh -c "WP_TESTS_MULTISITE=$MULTISITE WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --filter ', $ci['integration-wordpress'] );
+		$this->assertSame( 2, substr_count( $ci['integration-wordpress'], "          MULTISITE: \${{ matrix.site == 'multisite' && '1' || '0' }}\n" ) );
+		$this->assertStringContainsString( 'grep -F -q "; WordPress $WPCHECKPOINT_WP_VERSION (" ../wp-checkpoint-test-output/mu-alone.txt', $ci['integration-wordpress'] );
+		// The test the steps name is there.
+		$this->assertStringContainsString( 'function test_it_sees_a_restores_loader_left_in_the_must_use_plugins_and_removes_it(', (string) file_get_contents( self::root() . '/tests/integration/LeftoversCheckTest.php' ) );
+	}
+
 	public function test_the_seed_of_a_run_in_random_order_is_said_in_the_jobs_first_step_as_the_report_reads_it(): void {
 		$report = (string) file_get_contents( self::root() . '/bin/daily-run-report.sh' );
 		$this->assertStringContainsString( "'s/^Random order seed\\t(SEED: [0-9]+)\$/\\1/p'", $report, 'the control: what the report looks for' );
