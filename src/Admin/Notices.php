@@ -8,6 +8,7 @@
 namespace WPCheckpoint\Admin;
 
 use WPCheckpoint\Jobs\JobRepository;
+use WPCheckpoint\Restore\HeldCron;
 use WPCheckpoint\Support\AutoUpdateHold;
 use WPCheckpoint\Support\CloneClassifier;
 use WPCheckpoint\Support\Directories;
@@ -201,7 +202,9 @@ final class Notices {
 
 	/**
 	 * The notices shown on every admin page, keyed by id: that the latest restore this installation manages ended
-	 * with the site put back (PutBackNotice). One statement on the jobs table at most, and the storage directories
+	 * with the site put back (PutBackNotice), and that WordPress's scheduled events do not run while the site is held
+	 * or cannot be told not to be (Restore\HeldCron::notice(): the two files in the WordPress directory, no query). One
+	 * statement on the jobs table at most, and the storage directories
 	 * are not resolved for it (that looks at the file system, and may choose a new directory when the site moved:
 	 * not what opening the dashboard does): which jobs are this installation's is told by the tokens of the stored
 	 * state, taken only when that state is of this WordPress directory (Directories::settled_tokens(): none for a
@@ -213,7 +216,9 @@ final class Notices {
 	public function everywhere(): array {
 		$job    = JobRepository::latest_restore( Directories::settled_tokens() );
 		$notice = null === $job ? array() : PutBackNotice::notice( $job );
-		return array() === $notice ? array() : array( PutBackNotice::ID => $notice );
+		$out    = array() === $notice ? array() : array( PutBackNotice::ID => $notice );
+		$cron   = HeldCron::notice();
+		return array() === $cron ? $out : $out + array( HeldCron::NOTICE => $cron );
 	}
 
 	/**

@@ -11,8 +11,10 @@ use WP_UnitTestCase;
 /**
  * A request the maintenance file lets through for a restore's checks runs no cron, on a site with ALTERNATE_WP_CRON
  * (where WordPress runs the due events in the request itself): the file's code defines DISABLE_WP_CRON, and, that
- * layer taken away (DISABLE_WP_CRON already false), the plugin has no cron job be ready. The control: the same request
- * once the site is not held runs the due event.
+ * layer taken away (DISABLE_WP_CRON already false), the plugin has no cron job be ready while the site is held
+ * (Restore\HeldCron). The control: the same request once the site is not held runs the due event. Without
+ * ALTERNATE_WP_CRON, a request let through would start cron as it ends (a lock, and a request of wp-cron.php): it does
+ * not while the site is held, and does once it is not.
  *
  * Each request is a PHP process of its own that loads WordPress as the web server does (request-child.php: the test
  * site's tables and active plugins, with the constants the test site's wp-config.php does not define), so that a
@@ -125,6 +127,54 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 				RealAbspath::remove( basename( $left ) );
 			}
 			wp_clear_scheduled_hook( self::HOOK );
+			ActivePlugin::off();
+		}
+	}
+
+	/**
+	 * Whether WordPress's cron lock is in the options table (read past any cache).
+	 *
+	 * @return bool
+	 */
+	private function cron_locked(): bool {
+		global $wpdb;
+		$wpdb->query( 'COMMIT' );
+		return null !== $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = '_transient_doing_cron'" );
+	}
+
+	public function test_a_request_let_through_starts_no_cron_as_it_ends(): void {
+		global $wpdb;
+		$key   = bin2hex( random_bytes( 32 ) );
+		$file  = new Maintenance( ABSPATH, Maintenance::new_mark() );
+		$plain = array(
+			'ALTERNATE_WP_CRON' => false, // WordPress starts its cron on shutdown: a lock, and a request of wp-cron.php.
+			'DISABLE_WP_CRON'   => false, // The file's code would define it: that layer taken away.
+		);
+		ActivePlugin::on();
+		try {
+			wp_schedule_single_event( time() - 60, self::HOOK );
+			RealAbspath::write( Maintenance::DATA, $file->data( Maintenance::held(), hash( 'sha256', $key ) ) );
+			RealAbspath::write( Maintenance::FILE, Maintenance::CODE );
+			delete_transient( 'doing_cron' );
+			$wpdb->query( 'COMMIT' );
+			$run = $this->request( $key, $plain );
+			$this->assertTrue( $run['loaded'], 'let through' );
+			$this->assertFalse( $run['disable'], 'that layer taken away' );
+			$this->assertFalse( $this->cron_locked(), 'held: no cron started as the request ended' );
+
+			// The control: once the site is not held, the same request starts cron as it ends.
+			RealAbspath::remove( Maintenance::FILE );
+			RealAbspath::remove( Maintenance::DATA );
+			$run = $this->request( null, $plain );
+			$this->assertTrue( $run['loaded'] );
+			$this->assertTrue( $this->cron_locked(), 'not held: cron started as the request ended: ' . wp_json_encode( $run ) );
+		} finally {
+			foreach ( RealAbspath::listing() as $left ) {
+				RealAbspath::remove( basename( $left ) );
+			}
+			wp_clear_scheduled_hook( self::HOOK );
+			delete_transient( 'doing_cron' );
+			$wpdb->query( 'COMMIT' );
 			ActivePlugin::off();
 		}
 	}
