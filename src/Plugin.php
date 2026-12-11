@@ -304,7 +304,6 @@ final class Plugin {
 		return $out;
 	}
 
-
 	/**
 	 * The job whose maintenance file is in the WordPress directory, when that job no longer holds the site (its row
 	 * recorded the file's mark: Job::$site_mark); null otherwise. A job abandoned from another installation holds the

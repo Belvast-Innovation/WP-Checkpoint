@@ -257,18 +257,30 @@ final class CliHeldGuardTest extends WP_UnitTestCase {
 	}
 
 	public function test_the_rule_answers_last_whatever_another_filter_makes_ready(): void {
-		$this->assertSame( PHP_INT_MAX, has_filter( 'pre_get_ready_cron_jobs', array( HeldCron::class, 'ready' ) ), 'hooked last, in this process as in every other the plugin loads in' );
+		$this->assertSame( PHP_INT_MAX, has_filter( 'pre_get_ready_cron_jobs', array( HeldCron::class, 'ready' ) ), 'hooked last' );
 		$due     = array( time() - 60 => array( self::HOOK => array() ) );
 		$another = static function () use ( $due ) {
 			return $due;
 		};
+		// In the cron option nothing is due: what is due is only what the other filter gives, and that is what is judged.
+		$option = static function () {
+			return array(
+				time() + 3600 => array( self::HOOK => array() ),
+				'version'     => 2,
+			);
+		};
+		add_filter( 'pre_option_cron', $option );
 		add_filter( 'pre_get_ready_cron_jobs', $another, 1000 );
 		try {
+			remove_filter( 'pre_get_ready_cron_jobs', $another, 1000 );
+			$this->assertSame( array(), wp_get_ready_cron_jobs(), 'the control: in the cron option nothing is due' );
+			add_filter( 'pre_get_ready_cron_jobs', $another, 1000 );
 			$this->assertSame( $due, wp_get_ready_cron_jobs(), 'the control: not held, what the other filter makes ready is ready' );
 			RealAbspath::write( Maintenance::DATA, ( new Maintenance( ABSPATH, Maintenance::new_mark() ) )->data( Maintenance::held() ) );
 			$this->assertSame( array(), wp_get_ready_cron_jobs(), 'held: nothing is ready' );
 		} finally {
 			remove_filter( 'pre_get_ready_cron_jobs', $another, 1000 );
+			remove_filter( 'pre_option_cron', $option );
 			foreach ( RealAbspath::listing() as $left ) {
 				RealAbspath::remove( basename( $left ) );
 			}

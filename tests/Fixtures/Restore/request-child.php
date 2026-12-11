@@ -4,7 +4,8 @@
  * web server loads it (wp-load.php, the site's own tables and active plugins), with the request's headers, and with
  * constants defined first that the test site's wp-config.php does not (ALTERNATE_WP_CRON, DISABLE_WP_CRON). Prints, last,
  * a line "WPCHECKPOINT-REQUEST: {json}" saying whether WordPress got as far as wp_loaded (a maintenance page stops it
- * before) and what DISABLE_WP_CRON is.
+ * before), what DISABLE_WP_CRON is, and what the request asked for over HTTP: nothing is sent (each request is answered
+ * with an error before it goes out, so that no request of wp-cron.php runs the test site's cron after the test).
  *
  * Usage: php request-child.php <config.json> (abspath, host, uri, headers: name => value, constants: name => value)
  *
@@ -35,6 +36,15 @@ foreach ( (array) ( $config['headers'] ?? array() ) as $name => $value ) {
 foreach ( (array) ( $config['constants'] ?? array() ) as $name => $value ) {
 	define( (string) $name, $value );
 }
+// Hooked before WordPress loads (WordPress takes hooks already in $wp_filter as they are).
+$GLOBALS['wpcheckpoint_child_requests'] = array();
+$GLOBALS['wp_filter']['pre_http_request'][ PHP_INT_MAX ][] = array(
+	'function'      => static function ( $answer, $args, $url ) {
+		$GLOBALS['wpcheckpoint_child_requests'][] = (string) $url;
+		return new WP_Error( 'wpcheckpoint_test', 'Not sent from a test request.' );
+	},
+	'accepted_args' => 3,
+);
 register_shutdown_function(
 	static function (): void {
 		while ( ob_get_level() > 0 ) {
@@ -49,6 +59,9 @@ register_shutdown_function(
 				'due'     => $loaded ? array_keys( array_merge( array(), ...array_values( (array) wp_get_ready_cron_jobs() ) ) ) : null,
 				'lock'    => $loaded ? get_transient( 'doing_cron' ) : null,
 				'host'    => $loaded ? home_url() : null,
+				'http'    => $GLOBALS['wpcheckpoint_child_requests'],
+				// Run before WordPress's shutdown hooks (registered first): which classes are loaded before cron is judged.
+				'classes' => array_values( array_filter( array( 'WPCheckpoint\\Restore\\Maintenance', 'WPCheckpoint\\Support\\Paths' ), static function ( $name ) { return class_exists( $name, false ); } ) ),
 			)
 		) . "\n";
 	}

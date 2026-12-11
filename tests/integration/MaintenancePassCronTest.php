@@ -47,7 +47,7 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 	 * @param string|null          $key       The pass header, or none.
 	 * @param array<string, mixed> $constants Constants defined before WordPress loads.
 	 * @param string               $query     More of the query string ("&name=value…").
-	 * @return array{loaded: bool, disable: mixed}
+	 * @return array{loaded: bool, disable: mixed, http: string[]}
 	 */
 	private function request( $key, array $constants, string $query = '' ): array {
 		$config = $this->dir . '/request-' . bin2hex( random_bytes( 4 ) ) . '.json';
@@ -161,6 +161,7 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 			$this->assertTrue( $run['loaded'], 'let through' );
 			$this->assertFalse( $run['disable'], 'that layer taken away' );
 			$this->assertFalse( $this->cron_locked(), 'held: no cron started as the request ended' );
+			$this->assertSame( array(), preg_grep( '#/wp-cron\.php#', $run['http'] ), 'and wp-cron.php was not asked for' );
 
 			// The control: once the site is not held, the same request starts cron as it ends.
 			RealAbspath::remove( Maintenance::FILE );
@@ -168,6 +169,10 @@ final class MaintenancePassCronTest extends WP_UnitTestCase {
 			$run = $this->request( null, $plain );
 			$this->assertTrue( $run['loaded'] );
 			$this->assertTrue( $this->cron_locked(), 'not held: cron started as the request ended: ' . wp_json_encode( $run ) );
+			$this->assertNotSame( array(), preg_grep( '#/wp-cron\.php\?doing_wp_cron=#', $run['http'] ), 'and asked for wp-cron.php, which the child did not send: ' . wp_json_encode( $run ) );
+			// The rule is asked as a process ends, when a swap may have moved the plugin's directory aside: what it judges
+			// with is loaded before then.
+			$this->assertSame( array( 'WPCheckpoint\Restore\Maintenance', 'WPCheckpoint\Support\Paths' ), $run['classes'] );
 		} finally {
 			foreach ( RealAbspath::listing() as $left ) {
 				RealAbspath::remove( basename( $left ) );

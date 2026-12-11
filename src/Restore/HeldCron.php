@@ -7,6 +7,8 @@
 
 namespace WPCheckpoint\Restore;
 
+use WPCheckpoint\Support\Paths;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -22,16 +24,20 @@ defined( 'ABSPATH' ) || exit;
  * event run <hook>" and "--all" read the cron option itself, and are refused by Cli\HeldGuard while the site is held.
  *
  * Held is as Maintenance::held_in() tells, what cannot be told included. What that leaves standing is said where it can
- * be seen: a held site answers every request with the maintenance page, and where a file that cannot be read leaves it
- * up, every admin page says that no scheduled event runs (Admin\Notices::everywhere()), as does every wp wpcheckpoint
- * command (Plugin::half_swapped_warnings()).
+ * be seen: a held site answers every request with the maintenance page, and where the site is up while held or while it
+ * cannot be told (Maintenance::held_evidence()), every admin page says that no scheduled event runs
+ * (Admin\Notices::everywhere()), as does every wp wpcheckpoint command (Plugin::half_swapped_warnings()).
  *
- * What it costs, each time WordPress asks (at most twice a process: in _wp_cron(), and in spawn_cron() when that
- * gets past the lock):
+ * What it costs, each time it is asked (in _wp_cron(), again in spawn_cron() once that gets past the lock, with
+ * ALTERNATE_WP_CRON once more in the wp-cron.php spawn_cron() runs in the same request, and whenever a plugin asks):
  * whether an event is due, from the cron option, which WordPress loads with the autoloaded options (no query); only
  * then whether the site is held (Maintenance::held_evidence(): no query; the two files in the WordPress directory looked
- * at, and where one is not there the directory listed to tell that it positively is not). Not kept for the process:
- * the site may be taken hold of after it is first asked.
+ * at, and the directory listed once for each that is not there, to tell that it positively is not). _wp_cron() asks
+ * before it looks at the lock, so while an event stays due (a site whose request of wp-cron.php fails) that is paid in
+ * every request. Not kept for the process: the site may be taken hold of after it is first asked.
+ *
+ * Known limit: a process that took its due events before the site was held (a run of wp-cron.php, a request with
+ * ALTERNATE_WP_CRON) goes on running them while it is held.
  */
 final class HeldCron {
 
@@ -51,9 +57,10 @@ final class HeldCron {
 
 	/**
 	 * The admin notice while the rule keeps cron from starting, or array() when it does not. Not to be dismissed: it
-	 * goes as soon as the site is not held. Seen only where the admin is up while the site is held: a held site answers
-	 * with the maintenance page, but a .maintenance that cannot be read, or a held data file with no .maintenance and
-	 * no loader, leaves it up, with no event run.
+	 * goes as soon as the site is not held. Seen only where the admin is up while the site is held or cannot be told not
+	 * to be: a held site answers with the maintenance page (and a .maintenance that cannot be read is a fatal error in
+	 * WordPress's own check of it), but a .maintenance that is a link to something else, or a data file that is held
+	 * or cannot be read with no .maintenance and no loader next to it, leaves it up, with no event run.
 	 *
 	 * @return array<string, mixed>
 	 */
@@ -70,23 +77,32 @@ final class HeldCron {
 	}
 
 	/**
-	 * Hook the rule last, so that what it answers is what WordPress gets.
+	 * Hook the rule last, so that no filter at a lower priority answers past it (one added later at PHP_INT_MAX
+	 * would). And load what it judges with now: it is asked as a process ends, and by then a swap may have moved this
+	 * plugin's directory aside, where a class not yet loaded would not be found.
 	 *
 	 * @return void
 	 */
 	public static function register(): void {
+		class_exists( Maintenance::class );
+		class_exists( Paths::class );
 		add_filter( 'pre_get_ready_cron_jobs', array( self::class, 'ready' ), PHP_INT_MAX );
 	}
 
 	/**
-	 * No ready event while the site is held; otherwise what was given.
+	 * No ready event while the site is held; otherwise what was given. With nothing due when it looks, WordPress is
+	 * given that (no events), not left to read the cron option again a moment later: an event that came due in between
+	 * would start with the hold not judged.
 	 *
 	 * @param mixed $pre What pre_get_ready_cron_jobs was given (null: WordPress reads the cron option).
 	 * @return mixed
 	 */
 	public static function ready( $pre ) {
-		if ( ! defined( 'ABSPATH' ) || ! self::due( null === $pre ? _get_cron_array() : $pre, microtime( true ) ) ) {
+		if ( ! defined( 'ABSPATH' ) ) {
 			return $pre;
+		}
+		if ( ! self::due( null === $pre ? _get_cron_array() : $pre, microtime( true ) ) ) {
+			return null === $pre ? array() : $pre;
 		}
 		return Maintenance::held_in( (string) ABSPATH ) ? array() : $pre;
 	}
