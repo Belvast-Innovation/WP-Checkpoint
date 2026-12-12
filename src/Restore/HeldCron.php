@@ -23,17 +23,19 @@ defined( 'ABSPATH' ) || exit;
  * in spawn_cron(). WP-CLI's "wp cron event run --due-now" (2.12 and 3.0) reads the due events through it too; "wp cron
  * event run <hook>" and "--all" read the cron option itself, and are refused by Cli\HeldGuard while the site is held.
  *
- * Held is as Maintenance::held_in() tells, what cannot be told included. What that leaves standing is said where it can
- * be seen: a held site answers every request with the maintenance page, and where the site is up while held or while it
- * cannot be told (Maintenance::held_evidence()), every admin page says that no scheduled event runs
- * (Admin\Notices::everywhere()), as does every wp wpcheckpoint command (Plugin::half_swapped_warnings()).
+ * Held is as Maintenance::held_evidence() tells, what cannot be told included, with one exception for this rule only
+ * (held()): neither file is there as lstat() sees it, and the WordPress directory only cannot be listed. What that
+ * leaves standing is said where it can be seen: a held site answers every request with the maintenance page, and where
+ * the site is up while held() says held, every admin page says that no scheduled event runs (Admin\Notices::everywhere()),
+ * as does every wp wpcheckpoint command (Plugin::half_swapped_warnings()).
  *
  * What it costs: Maintenance and Support\Paths are loaded in every process that loads the plugin (register()). Then,
  * each time it is asked (in _wp_cron(), again in spawn_cron() once that gets past the lock, in a request of wp-cron.php,
  * with ALTERNATE_WP_CRON once more in the wp-cron.php spawn_cron() runs in the same request, and whenever a plugin asks):
  * whether an event is due, from the cron option, which WordPress loads with the autoloaded options (no query); only
  * then whether the site is held (Maintenance::held_evidence(): no query; the two files in the WordPress directory looked
- * at, and the directory listed once for each that is not there, to tell that it positively is not). _wp_cron() asks
+ * at, and the directory listed once for each that is not there, to tell that it positively is not; where that cannot be
+ * told, held() looks at the directory and the two files once more and lists it once). _wp_cron() asks
  * before it looks at the lock, so while an event stays due (a site whose request of wp-cron.php fails) that is paid in
  * every request. Not kept for the process: the site may be taken hold of after it is first asked.
  *
@@ -53,7 +55,7 @@ final class HeldCron {
 	 * @return string
 	 */
 	public static function said(): string {
-		return __( 'WordPress\'s scheduled events (WP-Cron) do not run on this site while a restore holds it, or while whether one does cannot be told (a file of it in the WordPress directory cannot be read, or is a link). They run again once the restore ends, or once that file can be read or is removed. wp wpcheckpoint job list shows whether a restore holds the site.', 'wp-checkpoint' );
+		return __( 'WordPress\'s scheduled events (WP-Cron) do not run on this site while a restore holds it, or while whether one does cannot be told (a file of it in the WordPress directory cannot be read or is a link, or the directory cannot be listed while one of its files is there). They run again once the restore ends, or once that can be told. wp wpcheckpoint job list shows whether a restore holds the site.', 'wp-checkpoint' );
 	}
 
 	/**
@@ -66,7 +68,17 @@ final class HeldCron {
 	 * @return array<string, mixed>
 	 */
 	public static function notice(): array {
-		if ( ! defined( 'ABSPATH' ) || ! Maintenance::held_in( (string) ABSPATH ) ) {
+		return defined( 'ABSPATH' ) ? self::notice_in( (string) ABSPATH ) : array();
+	}
+
+	/**
+	 * What notice() gives, for a WordPress directory.
+	 *
+	 * @param string $dir The WordPress directory.
+	 * @return array<string, mixed>
+	 */
+	public static function notice_in( string $dir ): array {
+		if ( ! self::held( $dir ) ) {
 			return array();
 		}
 		return array(
@@ -102,13 +114,67 @@ final class HeldCron {
 	 * @return mixed
 	 */
 	public static function ready( $pre ) {
-		if ( ! defined( 'ABSPATH' ) ) {
-			return $pre;
-		}
+		return defined( 'ABSPATH' ) ? self::ready_in( $pre, (string) ABSPATH ) : $pre;
+	}
+
+	/**
+	 * What ready() gives, for a WordPress directory.
+	 *
+	 * @param mixed  $pre What pre_get_ready_cron_jobs was given.
+	 * @param string $dir The WordPress directory.
+	 * @return mixed
+	 */
+	public static function ready_in( $pre, string $dir ) {
 		if ( ! self::due( null === $pre ? _get_cron_array() : $pre, microtime( true ) ) ) {
 			return null === $pre ? array() : $pre;
 		}
-		return Maintenance::held_in( (string) ABSPATH ) ? array() : $pre;
+		return self::held( $dir ) ? array() : $pre;
+	}
+
+	/**
+	 * Whether the rule keeps cron from starting for a WordPress directory: what Maintenance::held_evidence() tells
+	 * (given, or read here), what cannot be told counted as held, except where neither file is there as lstat() sees
+	 * it and only the directory cannot be listed (not_there()). The exception is this rule's alone: the swap, the WP-CLI
+	 * guard and the warnings still need the directory listed without the file (Paths::positively_gone()).
+	 *
+	 * @param string                           $dir      The WordPress directory (ABSPATH).
+	 * @param array{0: string, 1: string}|null $evidence Maintenance::held_evidence() of it, when already read.
+	 * @return bool
+	 */
+	public static function held( string $dir, ?array $evidence = null ): bool {
+		$evidence = $evidence ?? Maintenance::held_evidence( $dir );
+		if ( Maintenance::NONE === $evidence[0] ) {
+			return false;
+		}
+		return Maintenance::UNKNOWN !== $evidence[0] || ! self::not_there( $dir );
+	}
+
+	/**
+	 * Whether neither file is in a directory that can be searched but not listed. This plugin runs in the WordPress
+	 * directory, so the directory can be entered: WordPress's own files were opened through it. Where it can be
+	 * entered, lstat() of a name in it that finds nothing finds nothing because nothing is there, not because the file
+	 * may not be looked at; a host that lets the directory be entered but not listed (mode 0711 for a user who is not
+	 * its owner) would otherwise keep cron from starting for good. That the directory can be entered is not taken from
+	 * where the plugin runs: it is looked at now, by lstat() of the directory's "." (which needs the right to enter
+	 * it). The listing is looked at last: this is only for a directory that cannot be listed (where it can be, the
+	 * listing already told). A file that is there, as lstat() sees it, is judged as Maintenance tells (held, or not to
+	 * be told); a link is there.
+	 *
+	 * @param string $dir Directory.
+	 * @return bool
+	 */
+	private static function not_there( string $dir ): bool {
+		$dir = rtrim( $dir, '/\\' );
+		clearstatcache( true );
+		if ( '' === $dir || false === @lstat( $dir . DIRECTORY_SEPARATOR . '.' ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would name the path.
+			return false;
+		}
+		foreach ( array( Maintenance::DATA, Maintenance::FILE ) as $name ) {
+			if ( false !== @lstat( $dir . DIRECTORY_SEPARATOR . $name ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
+				return false;
+			}
+		}
+		return ! is_array( @scandir( $dir ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
 	}
 
 	/**

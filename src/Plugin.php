@@ -298,7 +298,7 @@ final class Plugin {
 				$out[] = __( 'A restore\'s maintenance file is up and does not lapse (.maintenance in the WordPress directory): visitors see the maintenance page. The jobs could not be read: do not remove that file until wp wpcheckpoint job list shows no restore that holds the site.', 'wp-checkpoint' );
 			}
 		}
-		if ( Restore\Maintenance::NONE !== $evidence[0] ) {
+		if ( defined( 'ABSPATH' ) && Restore\HeldCron::held( (string) ABSPATH, $evidence ) ) {
 			$out[] = Restore\HeldCron::said();
 		}
 		return $out;
