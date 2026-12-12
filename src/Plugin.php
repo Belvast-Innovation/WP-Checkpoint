@@ -301,7 +301,11 @@ final class Plugin {
 		// replaced, not readable) holds the site as well, and so does what cannot be told.
 		$evidence = defined( 'ABSPATH' ) ? Restore\Maintenance::held_evidence( (string) ABSPATH ) : array( Restore\Maintenance::NONE, '' );
 		$file_up  = Restore\Maintenance::HELD === $evidence[0] && ( Restore\Maintenance::BY_DATA !== $evidence[1] || true === Restore\Maintenance::code_in( (string) ABSPATH ) );
-		if ( Restore\Maintenance::UNKNOWN === $evidence[0] ) {
+		if ( Restore\Maintenance::UNKNOWN === $evidence[0] && Restore\Maintenance::UNTOLD_LISTING === $evidence[1] ) {
+			// The files may well not be there: nothing to make readable or to remove. Why, in the engine's words.
+			/* translators: %s: why a file in the directory cannot be looked up by its name (English) */
+			$out[] = sprintf( __( 'Whether a restore holds this site cannot be told: the WordPress directory cannot be listed by the user running WP-CLI, and %s, so that no maintenance file of a restore is there cannot be shown. It is taken as held: WP-CLI runs only wp wpcheckpoint commands here until this user can list the directory (or WP-CLI runs as the user the site\'s files belong to). wp wpcheckpoint job list shows whether a restore holds the site.', 'wp-checkpoint' ), Restore\Maintenance::unseen_words( Restore\Maintenance::listing_why( (string) ABSPATH ) ) );
+		} elseif ( Restore\Maintenance::UNKNOWN === $evidence[0] ) {
 			$out[] = Restore\Maintenance::UNTOLD_DATA === $evidence[1]
 				? __( 'Whether a restore holds this site cannot be told: .wpcheckpoint-maintenance.php in the WordPress directory cannot be read, or is a link. It is taken as held: WP-CLI runs only wp wpcheckpoint commands here until the file can be read or is removed. wp wpcheckpoint job list shows whether a restore holds the site.', 'wp-checkpoint' )
 				: __( 'Whether a restore holds this site cannot be told: .maintenance in the WordPress directory cannot be read, or is a link. It is taken as held: WP-CLI runs only wp wpcheckpoint commands here until the file can be read or is removed. wp wpcheckpoint job list shows whether a restore holds the site.', 'wp-checkpoint' );

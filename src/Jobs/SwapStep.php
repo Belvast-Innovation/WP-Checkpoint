@@ -985,7 +985,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			}
 		}
 		if ( Maintenance::UNKNOWN === $state ) {
-			throw new TransientFailure( 'Whether a maintenance file is in place cannot be told; the swap waits.' );
+			throw new TransientFailure( 'Whether a maintenance file is in place cannot be told; the swap waits.' . $file->untold_note() );
 		}
 		if ( Maintenance::OTHER === $state ) {
 			$context->logger()->info( 'Another maintenance file is in place; the swap waits for it to go' );
@@ -3517,7 +3517,8 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		if ( Paths::positively_gone( $path ) ) {
 			return false;
 		}
-		throw new TransientFailure( sprintf( 'Whether %s is there cannot be told now.', $path ) );
+		$why = Paths::unseen_why( $path );
+		throw new TransientFailure( sprintf( 'Whether %s is there cannot be told now.', $path ) . ( '' === $why ? '' : ' The directory it is in cannot be listed by the user this runs as, and ' . Maintenance::unseen_words( $why ) . ': let this user list that directory, then retry.' ) );
 	}
 
 	/**

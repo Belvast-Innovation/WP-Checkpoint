@@ -31,7 +31,7 @@ final class MaintenanceReadersTest extends TestCase {
 		'src/Cli/HeldGuard.php'       => array(
 			array(
 				'reader' => 1,
-				'name'   => 11,
+				'name'   => 13,
 			),
 			array( 'unit:test_whether_a_restore_holds_the_site_is_one_judgment_that_no_fixed_code_answers_past', 'the names are in its messages' ),
 		),
@@ -100,11 +100,8 @@ final class MaintenanceReadersTest extends TestCase {
 			array( 'db:test_a_deactivation_takes_the_loader_only_where_both_files_positively_name_no_restore', 'unit:test_whether_a_restore_holds_the_site_is_one_judgment_that_no_fixed_code_answers_past', 'held_evidence() for the warnings, the WP-CLI guard\'s judgment (their words: CliHeldGuardTest); not in the matrix: code_in() chooses the warning\'s words and mark_in() finds the job for it (nothing is written or deleted by them); the names are in messages' ),
 		),
 		'src/Restore/HeldCron.php'    => array(
-			array(
-				'reader' => 1,
-				'name'   => 2,
-			),
-			array( 'unit:test_whether_a_restore_holds_the_site_is_one_judgment_that_no_fixed_code_answers_past', 'held_evidence(), the WP-CLI guard\'s judgment, for whether cron may start and for the notice that it does not (CliHeldGuardTest, MaintenancePassCronTest); not in the matrix: held() lets cron start where lstat() finds neither file in a directory that can be entered and not listed, the names for it (HeldCronTest); nothing is written or deleted by it' ),
+			array( 'reader' => 1 ),
+			array( 'unit:test_whether_a_restore_holds_the_site_is_one_judgment_that_no_fixed_code_answers_past', 'held_evidence(), the WP-CLI guard\'s judgment, for whether cron may start and for the notice that it does not (CliHeldGuardTest, MaintenancePassCronTest, HeldCronTest); nothing is written or deleted by it' ),
 		),
 		'src/Restore/Loader.php'      => array(
 			array(
@@ -114,7 +111,7 @@ final class MaintenanceReadersTest extends TestCase {
 			array( 'unit:test_every_reading_of_the_two_files_is_one_of_three_states', 'unit:test_the_fixture_tells_what_the_fixed_codes_would_answer' ),
 		),
 		'src/Restore/Maintenance.php' => array(
-			array( 'name' => 24 ),
+			array( 'name' => 28 ),
 			array( 'METHODS, method by method', 'unit:test_the_fixture_tells_what_the_fixed_codes_would_answer' ),
 		),
 		'src/Support/AtomicFile.php'  => array(
@@ -142,6 +139,10 @@ final class MaintenanceReadersTest extends TestCase {
 		'held_for'      => 'unit:test_the_held_times_are_one_set_for_the_loader_the_maintenance_code_and_the_plugin',
 		'is_held_time'  => 'unit:test_the_held_times_are_one_set_for_the_loader_the_maintenance_code_and_the_plugin',
 		'held_evidence' => 'unit:test_whether_a_restore_holds_the_site_is_one_judgment_that_no_fixed_code_answers_past',
+		'listing_why'   => 'not in the matrix: why held_evidence() said UNTOLD_LISTING, for the words (MaintenanceListingTest)',
+		'listing_note'  => 'not in the matrix: words (MaintenanceListingTest)',
+		'untold_note'   => 'not in the matrix: words (MaintenanceListingTest)',
+		'unseen_words'  => 'not in the matrix: words; reads neither file',
 		'held_in'       => 'unit:test_whether_a_restore_holds_the_site_is_one_judgment_that_no_fixed_code_answers_past',
 		'mark_in'       => 'not in the matrix: finds a job by the file\'s mark, for a notice and for the take-down of a file left (remove() judges the file again)',
 		'code_in'       => 'unit:test_every_reading_of_the_two_files_is_one_of_three_states',

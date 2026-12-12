@@ -152,8 +152,11 @@ final class Paths {
 	 * not even one that differs only in case. A path with "." or ".."
 	 * segments is answered as its resolved spelling is (resolved_dots()), or not told when it has none; one with a
 	 * NUL byte is never gone. Only ancestors that do not
-	 * exist are climbed past: one that exists but cannot be listed
-	 * (permissions, open_basedir) is no evidence, and neither is reaching
+	 * exist are climbed past. Below one that exists but cannot be listed,
+	 * the look-up by name of the entry under it is the evidence, only where
+	 * every condition of lstat_tells() holds (not Windows, the directory can
+	 * be entered now, a path PHP looks up, no open_basedir failure);
+	 * otherwise it is no evidence (unseen_why() says which), and neither is reaching
 	 * the root of a network share (\\server\share, or //server/share) or
 	 * of the file system without a listing, nor a relative path: false.
 	 * What a listing cannot show is not covered: a mount that is not
@@ -165,17 +168,77 @@ final class Paths {
 	 * @return bool
 	 */
 	public static function positively_gone( string $path, array &$listings = array() ): bool {
+		return self::GONE === self::gone_or_why( $path, $listings );
+	}
+
+	/**
+	 * Why a path that lstat() does not find is not told to be gone only because a directory that is there cannot be
+	 * listed (the first such directory on the climb of positively_gone()): UNSEEN_ENTER, UNSEEN_WINDOWS,
+	 * UNSEEN_BASEDIR or UNSEEN_LONG (lstat_tells()). '' when it is told gone, when it is there, or when it is not
+	 * told for another reason (a relative path, a spelling that cannot be resolved, nothing above it there).
+	 *
+	 * @param string $path Path.
+	 * @return string
+	 */
+	public static function unseen_why( string $path ): string {
+		$listings = array();
+		$why      = self::gone_or_why( $path, $listings );
+		return in_array( $why, array( self::UNSEEN_ENTER, self::UNSEEN_WINDOWS, self::UNSEEN_BASEDIR, self::UNSEEN_LONG ), true ) ? $why : '';
+	}
+
+	/**
+	 * What gone_or_why() answers: gone; not told (there, or no evidence either way).
+	 */
+	const GONE     = 'gone';
+	const NOT_TOLD = 'not_told';
+
+	/**
+	 * Why lstat() is no evidence below a directory that is there and cannot be listed: it cannot be entered now; the
+	 * server is Windows; the look-up failed on open_basedir; the path is too long for PHP to look it up.
+	 */
+	const UNSEEN_ENTER   = 'enter';
+	const UNSEEN_WINDOWS = 'windows';
+	const UNSEEN_BASEDIR = 'open_basedir';
+	const UNSEEN_LONG    = 'long';
+
+	/**
+	 * Tests: whether lstat_tells() takes the server for Windows (null: as it is).
+	 *
+	 * @var bool|null
+	 */
+	private static $windows_for_lstat = null;
+
+	/**
+	 * Tests: have lstat_tells() take the server for Windows or not (null: as it is), giving back the one before.
+	 *
+	 * @param bool|null $windows Whether to.
+	 * @return bool|null
+	 */
+	public static function replace_windows_for_lstat( $windows ) {
+		$before                  = self::$windows_for_lstat;
+		self::$windows_for_lstat = $windows;
+		return $before;
+	}
+
+	/**
+	 * The body of positively_gone(): GONE, NOT_TOLD, or why lstat() was no evidence (UNSEEN_*).
+	 *
+	 * @param string                                 $path     Path.
+	 * @param array<string, array<int, string>|null> $listings Listings by directory (null: not listable).
+	 * @return string
+	 */
+	private static function gone_or_why( string $path, array &$listings ): string {
 		$path     = rtrim( self::normalize( $path ), '/' );
 		$drive    = self::is_windows() && 1 === preg_match( '#^[A-Za-z]:/#', $path );
 		$absolute = '' !== $path && ( '/' === $path[0] || $drive );
 		if ( ! $absolute || false !== strpos( $path, "\0" ) || false !== @lstat( $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
-			return false;
+			return self::NOT_TOLD;
 		}
 		// The climb is lexical: through a "." or ".." segment it would list a directory the path does not lie in.
 		if ( 1 === preg_match( '#(^|/)\.{1,2}(/|$)#', $path ) ) {
 			$path = self::resolved_dots( $path );
 			if ( null === $path || false !== @lstat( $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
-				return false;
+				return self::NOT_TOLD;
 			}
 		}
 		$child  = $path;
@@ -187,15 +250,56 @@ final class Paths {
 			}
 			$listed = $listings[ $parent ];
 			if ( null !== $listed ) {
-				return ! in_array( strtolower( basename( $child ) ), $listed, true );
+				return in_array( strtolower( basename( $child ) ), $listed, true ) ? self::NOT_TOLD : self::GONE;
 			}
 			if ( false !== @lstat( $parent ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
-				return false; // There but not listable: nothing above it says anything about $path.
+				// There but not listable: nothing above it says anything about $path; only a look-up by name in it.
+				return self::lstat_tells( $parent, $child );
 			}
 			$child  = $parent;
 			$parent = self::parent_of( $child );
 		}
-		return false;
+		return self::NOT_TOLD;
+	}
+
+	/**
+	 * Below a directory that is there and cannot be listed, whether lstat() of the entry under it finding nothing
+	 * means that nothing is there (GONE), or why it does not (UNSEEN_*). Where the directory can be entered, a
+	 * look-up by name that finds nothing finds nothing because nothing is there, not because the name may not be
+	 * looked at (a host that lets the WordPress directory be entered but not listed: 0711 for a user who is not its
+	 * owner). Every one of these must hold, looked at now:
+	 * - not Windows: there a failed lstat() can be a denied one;
+	 * - the directory can be entered: is_executable() of it (access(), which asks the file system for the right to
+	 *   enter it, on a thread-safe PHP too) and lstat() of its "." (which needs that right where PHP does not answer
+	 *   it from the spelling);
+	 * - the path is shorter than PHP looks up (PHP_MAXPATHLEN): a longer one fails before the file system is asked;
+	 * - the look-up of the entry did not fail on open_basedir (error_get_last() after it): under open_basedir, PHP
+	 *   resolves the whole path first, and a link to a place outside it is not found though it is there.
+	 * What a look-up by name cannot show is not covered, as for a listing: a mount not mounted right now. On a file
+	 * system that ignores case the look-up finds a name that differs only in case: "there", the safe direction.
+	 *
+	 * @param string $dir   The directory that is there and cannot be listed.
+	 * @param string $entry The path of the entry below it that lstat() does not find.
+	 * @return string
+	 */
+	private static function lstat_tells( string $dir, string $entry ): string {
+		if ( null === self::$windows_for_lstat ? self::is_windows() : self::$windows_for_lstat ) {
+			return self::UNSEEN_WINDOWS;
+		}
+		clearstatcache( true, $dir );
+		if ( ! @is_executable( $dir ) || false === @lstat( rtrim( $dir, '/' ) . '/.' ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see positively_gone().
+			return self::UNSEEN_ENTER;
+		}
+		if ( strlen( $entry ) >= PHP_MAXPATHLEN ) {
+			return self::UNSEEN_LONG;
+		}
+		clearstatcache( true, $entry );
+		error_clear_last();
+		if ( false !== @lstat( $entry ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see positively_gone().
+			return self::NOT_TOLD; // There after all (it came meanwhile).
+		}
+		$error = error_get_last();
+		return null !== $error && false !== stripos( (string) $error['message'], 'open_basedir' ) ? self::UNSEEN_BASEDIR : self::GONE;
 	}
 
 	/**

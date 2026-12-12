@@ -267,22 +267,22 @@ final class PathsTest extends TestCase {
 		$this->assertFalse( Paths::positively_gone( $this->root . '/base/nothing/../gone' ), 'nor for a path that is not there either' );
 		$this->assertTrue( Paths::positively_gone( $this->root . '/base/./nothing' ), 'a "." is dropped' );
 		$this->assertFalse( Paths::positively_gone( $this->root . "/base/nothing\0x" ), 'a NUL byte: no answer from the file system' );
-		// Ancestors that could not be listed, up to a root that is there: no evidence.
-		$listings = array(
-			'/a/b' => null,
-			'/a'   => null,
-			'/'    => null,
-		);
-		$this->assertFalse( Paths::positively_gone( '/a/b/c', $listings ) );
-		// An ancestor that is there but cannot be listed (an automount's view: its parent's listing does not show
-		// it) stops the climb: nothing above it is evidence.
+		// An ancestor that is there but cannot be listed (seeded here as not listable; its parent's listing, which
+		// does not show it, as an automount's view) stops the climb: nothing above it is evidence, only the look-up by
+		// name below it, where every condition of it holds (PathsUnlistedTest has each on real directories).
 		// Seeded listings are looked up by the normalised path (forward slashes on Windows too).
 		$root = Paths::normalize( $this->root );
 		$view = array(
 			$root . '/base/sub' => null,
 			$root . '/base'     => array( '.', '..', 'file.txt' ),
 		);
-		$this->assertFalse( Paths::positively_gone( $this->root . '/base/sub/missing', $view ) );
+		$this->assertSame( ! Paths::is_windows(), Paths::positively_gone( $this->root . '/base/sub/missing', $view ), 'the look-up by name, not the listing above' );
+		$before = Paths::replace_windows_for_lstat( true );
+		try {
+			$this->assertFalse( Paths::positively_gone( $this->root . '/base/sub/missing', $view ), 'as on Windows: no evidence' );
+		} finally {
+			Paths::replace_windows_for_lstat( $before );
+		}
 		// The control: an ancestor that is not there is climbed past, and the listing above it answers.
 		$view = array( $root . '/base' => array( '.', '..', 'file.txt' ) );
 		$this->assertTrue( Paths::positively_gone( $this->root . '/base/nothing/missing', $view ) );

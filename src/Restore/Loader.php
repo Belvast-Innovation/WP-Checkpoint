@@ -266,7 +266,8 @@ final class Loader {
 		}
 		if ( 'unknown' === $look[0] ) {
 			if ( is_callable( $note ) ) {
-				call_user_func( $note, 'Whether the restore\'s must-use plugin is still in place cannot be told; nothing was removed.' );
+				$why = Paths::unseen_why( self::path( $dir ) );
+				call_user_func( $note, 'Whether the restore\'s must-use plugin is still in place cannot be told; nothing was removed.' . ( '' === $why ? '' : ' The must-use plugins directory cannot be listed by the user this runs as, and ' . Maintenance::unseen_words( $why ) . ': let this user list that directory, then retry.' ) );
 			}
 			return false;
 		}

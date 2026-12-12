@@ -86,12 +86,13 @@ final class Maintenance {
 	/**
 	 * What held_evidence() answers with: held, and by what; or why it cannot be told.
 	 */
-	const HELD        = 'held';
-	const BY_DATA     = 'data';
-	const BY_CODE     = 'code';
-	const BY_SINGLE   = 'single';
-	const UNTOLD_DATA = 'untold_data';
-	const UNTOLD_FILE = 'untold_file';
+	const HELD           = 'held';
+	const BY_DATA        = 'data';
+	const BY_CODE        = 'code';
+	const BY_SINGLE      = 'single';
+	const UNTOLD_DATA    = 'untold_data';
+	const UNTOLD_FILE    = 'untold_file';
+	const UNTOLD_LISTING = 'untold_listing';
 
 	/**
 	 * Most bytes read of either file: ours are far shorter, so a longer one is someone else's.
@@ -412,7 +413,9 @@ final class Maintenance {
 	 * - BY_SINGLE: the single file of the earlier form with a held time.
 	 * Not told: the data file cannot be read or is a link (UNTOLD_DATA: it may hold a held time), or .maintenance
 	 * cannot be read or is a link while the data file names no held time (UNTOLD_FILE: it may be the single file, or
-	 * the code with nothing next to it).
+	 * the code with nothing next to it); or either of them, in that order, is not found by its name in a directory
+	 * that cannot be listed, where the look-up by name is no evidence that it is not there (UNTOLD_LISTING; why:
+	 * Paths::unseen_why() of it, listing_why()).
 	 *
 	 * The directory is taken as it is spelled, as by every other reader of the two files (WP-CLI's --path may be
 	 * spelled with "." and ".." segments or through a link): whether a file is positively not there is told for such
@@ -438,12 +441,91 @@ final class Maintenance {
 			if ( 'data' === $told[0] ) {
 				return array( self::NONE, '' ); // The code reads a time that is not a held one: it lapses.
 			}
-			return self::UNKNOWN === $told[0] ? array( self::UNKNOWN, self::UNTOLD_DATA ) : array( self::HELD, self::BY_CODE );
+			return self::UNKNOWN === $told[0] ? array( self::UNKNOWN, self::untold( $dir . DIRECTORY_SEPARATOR . self::DATA, self::UNTOLD_DATA ) ) : array( self::HELD, self::BY_CODE );
 		}
 		if ( self::UNKNOWN === $told[0] ) {
-			return array( self::UNKNOWN, self::UNTOLD_DATA );
+			return array( self::UNKNOWN, self::untold( $dir . DIRECTORY_SEPARATOR . self::DATA, self::UNTOLD_DATA ) );
 		}
-		return $untold ? array( self::UNKNOWN, self::UNTOLD_FILE ) : array( self::NONE, '' );
+		return $untold ? array( self::UNKNOWN, self::untold( $path, self::UNTOLD_FILE ) ) : array( self::NONE, '' );
+	}
+
+	/**
+	 * Why a file that cannot be told of cannot be: UNTOLD_LISTING when it is not found by its name and only the
+	 * directory's listing could have told (Paths::unseen_why()), else the reason given (it is there and cannot be read,
+	 * or is a link).
+	 *
+	 * @param string $path   The file.
+	 * @param string $reason UNTOLD_DATA or UNTOLD_FILE.
+	 * @return string
+	 */
+	private static function untold( string $path, string $reason ): string {
+		clearstatcache( true, $path );
+		return false === @lstat( $path ) && '' !== Paths::unseen_why( $path ) ? self::UNTOLD_LISTING : $reason; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would name the path.
+	}
+
+	/**
+	 * Why the two files cannot be told of in a directory, where held_evidence() says UNTOLD_LISTING: Paths::unseen_why()
+	 * of the first of them it cannot see (the data file, then .maintenance), or '' when it can see both.
+	 *
+	 * @param string $dir Directory (ABSPATH).
+	 * @return string
+	 */
+	public static function listing_why( string $dir ): string {
+		$dir = rtrim( $dir, '/\\' );
+		foreach ( array( self::DATA, self::FILE ) as $name ) {
+			$path = $dir . DIRECTORY_SEPARATOR . $name;
+			clearstatcache( true, $path );
+			if ( false === @lstat( $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see untold().
+				$why = Paths::unseen_why( $path );
+				if ( '' !== $why ) {
+					return $why;
+				}
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * What the engine's messages of "cannot be told" add where the reason is that the directory cannot be listed
+	 * (listing_why()) of this file's directory, or '' otherwise. English, as the messages it is added to; no user name
+	 * or path: those stay out of what is copied and shared.
+	 *
+	 * @return string
+	 */
+	public function untold_note(): string {
+		return self::listing_note( $this->dir );
+	}
+
+	/**
+	 * What listing_note() says, for a directory.
+	 *
+	 * @param string $dir Directory (ABSPATH).
+	 * @return string
+	 */
+	public static function listing_note( string $dir ): string {
+		$why = self::listing_why( $dir );
+		return '' === $why ? '' : ' The WordPress directory cannot be listed by the user this runs as, and ' . self::unseen_words( $why ) . ', so that a file of it is not there cannot be shown: let this user list the directory, then retry.';
+	}
+
+	/**
+	 * What a message adds about why a directory that cannot be listed leaves a file there unseen (Paths::unseen_why()).
+	 * English, as the refusals and the engine's messages it is added to.
+	 *
+	 * @param string $why Paths::UNSEEN_* .
+	 * @return string
+	 */
+	public static function unseen_words( string $why ): string {
+		switch ( $why ) {
+			case Paths::UNSEEN_ENTER:
+				return 'it cannot be entered either, so a file in it cannot be looked up by its name';
+			case Paths::UNSEEN_WINDOWS:
+				return 'on Windows a file that is not found by its name may be one that may not be looked at';
+			case Paths::UNSEEN_BASEDIR:
+				return 'open_basedir keeps the file\'s name from being looked up (it may be a link to a place outside open_basedir)';
+			case Paths::UNSEEN_LONG:
+				return 'its path is too long for PHP to look the file up';
+		}
+		return 'a file in it cannot be looked up by its name';
 	}
 
 	/**
@@ -731,7 +813,7 @@ final class Maintenance {
 		}
 		$state = $this->state();
 		if ( self::OTHER === $state || self::UNKNOWN === $state ) {
-			throw new \RuntimeException( self::OTHER === $state ? 'Another maintenance file is in place.' : 'Whether a maintenance file is in place cannot be told.' );
+			throw new \RuntimeException( self::OTHER === $state ? 'Another maintenance file is in place.' : 'Whether a maintenance file is in place cannot be told.' . self::listing_note( $this->dir ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- fixed English, no user data; what shows it escapes it.
 		}
 		$runtime = null === $this->runtime ? $this->runtime_hash() : $this->runtime;
 		if ( '' !== $runtime && 1 !== preg_match( '/\A[0-9a-f]{64}\z/', $runtime ) ) {
@@ -824,7 +906,7 @@ final class Maintenance {
 	public function let_go( int $time, $confirm = null ): string {
 		$told = self::data_at( $this->data_path() );
 		if ( self::UNKNOWN === self::look( $this->path() )[0] || self::UNKNOWN === $told[0] ) {
-			throw new \RuntimeException( 'What is in place of the maintenance file or its data file cannot be told.' );
+			throw new \RuntimeException( 'What is in place of the maintenance file or its data file cannot be told.' . self::listing_note( $this->dir ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- fixed English, no user data; what shows it escapes it.
 		}
 		$state = $this->state();
 		if ( self::OURS === $state || self::BARE === $state ) {

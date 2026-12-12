@@ -47,9 +47,10 @@ final class HeldGuard {
 	 * @param string[]|null               $args     The command's words (WP-CLI's runner arguments), null when they cannot be read.
 	 * @param array{0: string, 1: string} $evidence Whether a restore holds the site (Maintenance::held_evidence()).
 	 * @param string                      $dotted   What dotted() says of the WordPress directory: added where it cannot be told.
+	 * @param string                      $why      Where it says UNTOLD_LISTING, why (Maintenance::listing_why()).
 	 * @return string
 	 */
-	public static function refusal( $args, array $evidence, string $dotted = '' ): string {
+	public static function refusal( $args, array $evidence, string $dotted = '', string $why = '' ): string {
 		if ( Maintenance::NONE === $evidence[0] ) {
 			return '';
 		}
@@ -68,6 +69,9 @@ final class HeldGuard {
 				return 'Whether a restore holds this site cannot be told, and it is taken as held: .wpcheckpoint-maintenance.php in the WordPress directory cannot be read by the user running WP-CLI, or is a link. WP-CLI runs no command here but wp wpcheckpoint (and wp help) until it can be told: make the file readable to this user, or run WP-CLI as the user the site\'s files belong to. wp wpcheckpoint job list shows whether a restore holds the site; if none does, remove the file.' . $dotted;
 			case Maintenance::UNTOLD_FILE:
 				return 'Whether a restore holds this site cannot be told, and it is taken as held: .maintenance in the WordPress directory cannot be read by the user running WP-CLI, or is a link, and may be a restore\'s. WP-CLI runs no command here but wp wpcheckpoint (and wp help) until it can be told: make the file readable to this user, or run WP-CLI as the user the site\'s files belong to. wp wpcheckpoint job list shows whether a restore holds the site; if none does and the file is not wanted, remove it.' . $dotted;
+			case Maintenance::UNTOLD_LISTING:
+				// The files may well not be there: nothing to make readable or to remove.
+				return 'Whether a restore holds this site cannot be told, and it is taken as held: the WordPress directory cannot be listed by the user running WP-CLI, and ' . Maintenance::unseen_words( $why ) . ', so that no maintenance file of a restore (.maintenance, .wpcheckpoint-maintenance.php) is there cannot be shown. WP-CLI runs no command here but wp wpcheckpoint (and wp help) until it can be told: let this user list the WordPress directory, or run WP-CLI as the user the site\'s files belong to. wp wpcheckpoint job list shows whether a restore holds the site.' . $dotted;
 		}
 		return 'A restore holds this site: its maintenance file is up and does not lapse (.maintenance in the WordPress directory), and the site\'s tables and directories may be half swapped.' . $until . ' If no restore holds the site, remove .maintenance and .wpcheckpoint-maintenance.php from the WordPress directory.';
 	}
@@ -109,7 +113,7 @@ final class HeldGuard {
 		} catch ( \Throwable $e ) {
 			$args = null; // Not read: refused, as any command would be.
 		}
-		$why = self::refusal( $args, $evidence, self::dotted( (string) ABSPATH, Paths::is_windows() ) );
+		$why = self::refusal( $args, $evidence, self::dotted( (string) ABSPATH, Paths::is_windows() ), Maintenance::UNTOLD_LISTING === $evidence[1] ? Maintenance::listing_why( (string) ABSPATH ) : '' );
 		if ( '' !== $why ) {
 			\WP_CLI::error( $why );
 		}

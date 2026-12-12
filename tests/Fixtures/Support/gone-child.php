@@ -1,11 +1,12 @@
 <?php
 /**
- * Paths::positively_gone() in a process of its own, so a test can run it under an open_basedir restriction.
+ * Paths::positively_gone() and Paths::unseen_why() in a process of its own, so a test can run them under an
+ * open_basedir restriction.
  *
  * Usage: php gone-child.php <cases.json> [<open_basedir>]. The restriction is set here, before anything is loaded,
  * rather than with -d: on Windows its separator ";" would start a comment in the -d value (an INI line). The cases
  * file is read before it is set, so it may lie anywhere. Cases: {"label": "path", ...}. Prints JSON:
- * {"open_basedir": the restriction in effect, "gone": {"label": true|false, ...}}.
+ * {"open_basedir": the restriction in effect, "gone": {"label": true|false, ...}, "why": {"label": "", ...}}.
  *
  * @package WPCheckpoint
  */
@@ -23,12 +24,15 @@ if ( isset( $argv[2] ) && ( '' === $argv[2] || false === ini_set( 'open_basedir'
 	exit( 3 );
 }
 $gone = array();
+$why  = array();
 foreach ( $cases as $label => $path ) {
 	$gone[ $label ] = \WPCheckpoint\Support\Paths::positively_gone( (string) $path );
+	$why[ $label ]  = \WPCheckpoint\Support\Paths::unseen_why( (string) $path );
 }
 echo json_encode(
 	array(
 		'open_basedir' => (string) ini_get( 'open_basedir' ),
 		'gone'         => $gone,
+		'why'          => $why,
 	)
 ), "\n";

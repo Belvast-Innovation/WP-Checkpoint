@@ -11,9 +11,9 @@ use Yoast\PHPUnitPolyfills\TestCases\TestCase;
 /**
  * Whether WordPress may find an event due in what it reads, the only time the hold is judged (HeldCron::ready()): a time
  * at or before now, or a key that is not a time; nothing for an empty array or one of times still to come. And the
- * cron rule's one exception (HeldCron::held()), on real directories: one that can be entered but not listed (mode 0111:
- * what 0711 is to a user who is not its owner; its owner, who runs the test, could list 0711) with neither file in it
- * lets cron start, and the swap's own judgment of the same directory still cannot tell.
+ * cron rule (HeldCron::held()), on real directories: one that can be entered but not listed (mode 0111: what 0711 is to
+ * a user who is not its owner; its owner, who runs the test, could list 0711) with neither file in it lets cron start,
+ * as the swap's own judgment of the same directory says (one rule: Paths::positively_gone()).
  */
 final class HeldCronTest extends TestCase {
 
@@ -55,7 +55,7 @@ final class HeldCronTest extends TestCase {
 		$this->assertTrue( HeldCron::due( 'not an array', $now ), 'what another filter gave in place of the array' );
 	}
 
-	public function test_a_directory_that_can_be_entered_and_not_listed_lets_cron_start_with_neither_file_in_it_and_the_swap_still_cannot_tell(): void {
+	public function test_a_directory_that_can_be_entered_and_not_listed_lets_cron_start_with_neither_file_in_it_as_the_swap_judges_it(): void {
 		$this->can_hide();
 		$site = $this->site( 'empty' );
 
@@ -69,14 +69,15 @@ final class HeldCronTest extends TestCase {
 		$this->assertSame( self::due_events(), HeldCron::ready_in( self::due_events(), $site ), 'what WordPress is given: the due event' );
 		$this->assertSame( array(), HeldCron::notice_in( $site ), 'and no notice that cron does not run' );
 
-		// The swap's judgment, the WP-CLI guard's and the warnings' is not changed: no listing, no positive evidence.
-		$this->assertSame( array( Maintenance::UNKNOWN, Maintenance::UNTOLD_DATA ), Maintenance::held_evidence( $site ) );
-		$this->assertTrue( Maintenance::held_in( $site ) );
-		$this->assertSame( Maintenance::UNKNOWN, ( new Maintenance( $site, Maintenance::new_mark() ) )->state(), 'what the swap reads before it writes' );
-		$this->assertNull( Maintenance::code_in( $site ) );
+		// One judgment (Paths::positively_gone()): the swap's, the WP-CLI guard's and the warnings' is the same.
+		$this->assertSame( array( Maintenance::NONE, '' ), Maintenance::held_evidence( $site ) );
+		$this->assertFalse( Maintenance::held_in( $site ) );
+		$this->assertSame( Maintenance::NONE, ( new Maintenance( $site, Maintenance::new_mark() ) )->state(), 'what the swap reads before it writes' );
+		$this->assertFalse( Maintenance::code_in( $site ) );
 
 		// Evidence given is used as it is: held is held (read again, the files here would let cron start).
 		$this->assertTrue( HeldCron::held( $site, array( Maintenance::HELD, Maintenance::BY_DATA ) ) );
+		$this->assertTrue( HeldCron::held( $site, array( Maintenance::UNKNOWN, Maintenance::UNTOLD_LISTING ) ), 'what cannot be told counts as held' );
 	}
 
 	public function test_in_a_directory_that_cannot_be_listed_a_file_that_is_there_still_holds_cron(): void {
@@ -94,11 +95,12 @@ final class HeldCronTest extends TestCase {
 		$this->assertSame( HeldCron::said(), HeldCron::notice_in( $held )['message'] ?? null );
 		$this->assertFalse( HeldCron::notice_in( $held )['dismissible'] ?? null );
 
-		// .maintenance alone, this plugin's code: whether its data file is there cannot be told; held.
+		// .maintenance alone, this plugin's code: its data file is positively not there (looked up by name), so the
+		// code answers every request with nothing to let it lapse; held.
 		$code = $this->site( 'code' );
 		$this->assertNotFalse( file_put_contents( $code . DIRECTORY_SEPARATOR . Maintenance::FILE, Maintenance::CODE ) );
 		chmod( $code, 0111 );
-		$this->assertSame( Maintenance::UNKNOWN, Maintenance::held_evidence( $code )[0] );
+		$this->assertSame( array( Maintenance::HELD, Maintenance::BY_CODE ), Maintenance::held_evidence( $code ) );
 		$this->assertTrue( HeldCron::held( $code ), 'a file that is there is not "neither file"' );
 
 		// The data file alone, a link (to nothing): it is there, as lstat() sees it.
@@ -109,14 +111,14 @@ final class HeldCronTest extends TestCase {
 		$this->assertTrue( HeldCron::held( $link ) );
 	}
 
-	public function test_the_exception_is_only_for_a_directory_that_can_be_entered_and_that_cannot_be_listed(): void {
+	public function test_a_directory_that_cannot_be_entered_or_that_lists_a_name_differing_by_case_still_holds_cron(): void {
 		$this->can_hide();
 
 		// Cannot be entered: lstat() of a name in it finds nothing whether the file is there or not.
 		$shut = $this->site( 'shut' );
 		chmod( $shut, 0 );
 		$this->assertFalse( @lstat( $shut . DIRECTORY_SEPARATOR . '.' ), 'the directory cannot be entered' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		$this->assertSame( Maintenance::UNKNOWN, Maintenance::held_evidence( $shut )[0] );
+		$this->assertSame( array( Maintenance::UNKNOWN, Maintenance::UNTOLD_LISTING ), Maintenance::held_evidence( $shut ) );
 		$this->assertTrue( HeldCron::held( $shut ) );
 
 		// Listed, with a name that differs from .maintenance only by case (a case-insensitive file system would read

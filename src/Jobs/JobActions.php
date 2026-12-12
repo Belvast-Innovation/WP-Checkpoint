@@ -459,6 +459,12 @@ final class JobActions {
 		} catch ( \RuntimeException $e ) {
 			$gone = false;
 		}
+		$unseen = $held['assessment']['file_told'] ? '' : Maintenance::listing_why( $this->held->abspath() );
+		if ( '' !== $unseen ) {
+			// The files may well not be there: nothing to make readable or to remove.
+			/* translators: %s: why a file in the directory cannot be looked up by its name (English) */
+			return self::outcome( false, sprintf( __( 'Whether this job\'s maintenance file is in this WordPress directory cannot be told: the directory cannot be listed by the user this runs as, and %s. So the job was not abandoned; nothing was changed. Let this user list the WordPress directory (or run this as the user the site\'s files belong to), then try again.', 'wp-checkpoint' ), Maintenance::unseen_words( $unseen ) ) );
+		}
 		if ( ! $held['assessment']['file_told'] ) {
 			return self::outcome( false, __( 'Whether this job\'s maintenance file is in this WordPress directory cannot be told (.maintenance or .wpcheckpoint-maintenance.php there cannot be read, or is a link), so the job was not abandoned; nothing was changed. Make them readable, or remove a link, and try again.', 'wp-checkpoint' ) );
 		}

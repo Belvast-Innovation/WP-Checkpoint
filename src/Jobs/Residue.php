@@ -364,14 +364,21 @@ final class Residue {
 
 	/**
 	 * The maintenance file's temporary files left in a directory (maintenance_dir()), and its data file
-	 * (maintenance_data: whether it is an orphan is the caller's to decide).
+	 * (maintenance_data: whether it is an orphan is the caller's to decide). Where the directory cannot be listed, the
+	 * data file and the files of a run without WordPress, looked up by name; the temporary files are not found there.
 	 *
 	 * @param string $dir Directory.
 	 * @return array<int, array{kind: string, path: string, id: int, mtime: int}>
 	 */
 	public static function scan_maintenance( string $dir ): array {
 		$out     = array();
-		$entries = '' === $dir ? false : @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an unreadable directory is simply nothing to reap.
+		$entries = '' === $dir ? false : @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- not listed: the fixed names are looked up.
+		if ( false === $entries && '' !== $dir ) {
+			// A directory that cannot be listed: the names that are not random, each looked up (lstat() below finds
+			// what is there; what it does not find is not here to reap, whether or not that can be told). The
+			// temporary names are random and are found only by a listing.
+			$entries = array_merge( array( self::MAINTENANCE_DATA_NAME ), self::MAINTENANCE_WEB_NAMES );
+		}
 		foreach ( is_array( $entries ) ? $entries : array() as $name ) {
 			$data = self::MAINTENANCE_DATA_NAME === $name;
 			$web  = in_array( $name, self::MAINTENANCE_WEB_NAMES, true );
@@ -392,14 +399,20 @@ final class Residue {
 	/**
 	 * The swap's must-use plugin and its temporary files in a directory (the must-use plugins directory): regular files
 	 * under the loader's name or one of its temporary names (Deleter::LOADER_NAMES). Whether the file under the loader's
-	 * own name is this plugin's is told by its contents, when it is deleted.
+	 * own name is this plugin's is told by its contents, when it is deleted. Where the directory cannot be listed, the
+	 * loader's own name, looked up; its temporary names are not found there.
 	 *
 	 * @param string $dir The must-use plugins directory ('' for none).
 	 * @return array<int, array{kind: string, path: string, id: int, mtime: int}>
 	 */
 	public static function scan_loader( string $dir ): array {
 		$out     = array();
-		$entries = '' === $dir ? false : @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- no such directory, or unreadable: nothing to reap.
+		$entries = '' === $dir ? false : @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- not listed: the loader's own name is looked up.
+		if ( false === $entries && '' !== $dir ) {
+			// A directory that cannot be listed (or is not there): the loader's own name, looked up (lstat() below);
+			// its temporary names are random and are found only by a listing.
+			$entries = array( \WPCheckpoint\Restore\Loader::NAME );
+		}
 		foreach ( is_array( $entries ) ? $entries : array() as $name ) {
 			if ( 1 !== preg_match( \WPCheckpoint\Support\Deleter::LOADER_NAMES, (string) $name ) ) {
 				continue;

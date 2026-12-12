@@ -327,11 +327,11 @@ final class HeldSite {
 	}
 
 	/**
-	 * This WordPress directory.
+	 * This WordPress directory (JobActions says why its files cannot be told of in it).
 	 *
 	 * @return string
 	 */
-	private function abspath(): string {
+	public function abspath(): string {
 		return (string) ( $this->parts['abspath'] ?? ABSPATH );
 	}
 
