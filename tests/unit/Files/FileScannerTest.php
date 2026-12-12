@@ -705,6 +705,38 @@ final class FileScannerTest extends TestCase {
 		$this->assertSame( array( 'uploads' ), $state['unread_roots'] );
 	}
 
+	/**
+	 * Every path recorded as unreadable goes to the sink the scan step writes its list with, in order and past the
+	 * MAX_LISTED the state keeps, and is counted: the count is what the manifest says, the sink what it names.
+	 */
+	public function test_every_unreadable_path_is_counted_and_handed_on_past_the_ones_the_state_keeps(): void {
+		Permissions::require_enforced();
+		$expected = array();
+		for ( $i = 0; $i < FileScanner::MAX_LISTED + 10; $i++ ) {
+			$this->put( sprintf( 'c/f%03d.txt', $i ) );
+			chmod( sprintf( '%s/c/f%03d.txt', $this->root, $i ), 0000 );
+			$expected[] = sprintf( 'wp-content/f%03d.txt', $i );
+		}
+		$this->put( 'c/zz.txt' );
+		$handed  = array();
+		$scanner = new FileScanner(
+			array( array( 'group' => 'other-content', 'path' => $this->root . '/c', 'prefix' => 'wp-content' ) ),
+			new Exclusions( array(), array() ),
+			PHP_INT_SIZE,
+			Manifest::DEFAULT_CHUNK,
+			array(
+				'unread' => static function ( string $p ) use ( &$handed ): void {
+					$handed[] = $p;
+				},
+			)
+		);
+		list( $lines, $state ) = $this->run_all( $scanner, true );
+		$this->assertSame( array( 'wp-content/zz.txt' ), $this->paths( $lines ) );
+		$this->assertSame( $expected, $handed );
+		$this->assertSame( count( $expected ), $state['unread_paths'] );
+		$this->assertCount( FileScanner::MAX_LISTED, $state['lists']['unreadable'], 'the state keeps the first of them' );
+	}
+
 	public function test_sibling_names_that_collide_by_case_or_unicode_form_are_reported_once(): void {
 		$this->put( 'c/Readme.md' );
 		$this->put( 'c/readme.md' );
