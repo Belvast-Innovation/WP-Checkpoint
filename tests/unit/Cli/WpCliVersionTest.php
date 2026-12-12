@@ -147,6 +147,49 @@ final class WpCliVersionTest extends TestCase {
 				)
 			)
 		);
+		// The limit matters only where a visitor's request would put the site back: a job no such request takes on
+		// stays held whatever its takeovers, and is said as one; with it, a job at the limit says nothing for either.
+		$checked = self::job(
+			array(
+				'phase'   => 'committed',
+				'post'    => 'forget',
+				'verdict' => SiteCheck::PASSED,
+			),
+			array( 'takeovers' => Runner::MAX_TAKEOVERS )
+		);
+		$this->assertStringEndsWith( 'from where it stands, no visitor\'s request puts the site back.', self::said( $checked ) );
+		$this->assertStringEndsWith( 'the user running WP-CLI is not the owner of the site\'s files, so a visitor\'s request cannot put the site back.', self::said( self::job( $dirs, array( 'takeovers' => Runner::MAX_TAKEOVERS ), array( 'recorded' => array( SwapStep::OWNER_RECORD => true ) ) ) ) );
+		$this->assertSame(
+			'',
+			WpCliVersion::held(
+				array(
+					array(
+						'job'  => $checked,
+						'here' => true,
+					),
+					array(
+						'job'  => self::job( $dirs, array( 'id' => 9, 'takeovers' => Runner::MAX_TAKEOVERS ) ),
+						'here' => true,
+					),
+				),
+				self::WROTE + 60,
+				WebJobs::GRACE_SECONDS,
+				false
+			)
+		);
+		// The lease up to and including its last second (the claim takes only one that ran out before now).
+		$this->assertStringEndsWith(
+			'Restore job 7 is at work on the site in another process.',
+			self::said(
+				self::job(
+					$dirs,
+					array(
+						'lock_token'   => 'abc',
+						'locked_until' => self::WROTE + 60,
+					)
+				)
+			)
+		);
 		// A column the code needs is missing: the Runner fails the job rather than put the site back.
 		$this->assertSame( '', self::said( self::job( $dirs, array( 'missing_columns' => array( 'wp_run_at' ) ) ) ) );
 	}
