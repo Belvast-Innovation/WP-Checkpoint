@@ -145,10 +145,17 @@ final class WpCliMinimumTest extends WP_UnitTestCase {
 			$this->assertStringContainsString( 'need WP-CLI 2.12 or newer', $err );
 			$this->assertStringNotContainsString( 'Meanwhile', $err );
 
-			$at = function ( array $cursor, int $locked_until = 0 ) use ( $wpdb, $table, $id ): void {
+			// On a network the swap records the network before it enters the site, and a run without WordPress takes on
+			// only a job that has it (WebRun): recorded here as the swap would.
+			$options = array( 'base' => 'example-20260918-100000-a1b2' );
+			if ( is_multisite() ) {
+				$options['recorded'] = array( SwapStep::NETWORK_RECORD => get_current_network_id() );
+			}
+			$at = function ( array $cursor, int $locked_until = 0 ) use ( $wpdb, $table, $id, $options ): void {
 				$wpdb->update(
 					$table,
 					array(
+						'options_json' => wp_json_encode( $options ),
 						'status'       => 'running',
 						'step'         => SwapStep::ID,
 						'cursor_json'  => wp_json_encode( $cursor ),
