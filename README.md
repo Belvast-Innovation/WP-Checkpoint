@@ -51,6 +51,8 @@ A run starts only under the WordPress test library of the site's own WordPress v
 
 CI runs the suite on the newest WordPress and on the two branches before it, the older of them being the "Requires at least" of the plugin. Which versions those are is worked out when a job starts, from what api.wordpress.org says (`php bin/wp-versions.php list` prints them); `WP_ENV_CORE` set to the address `php bin/wp-versions.php env n-1` prints makes `npx wp-env start --update` install that version and its test library here.
 
+The plugin's WP-CLI commands need WP-CLI 2.12 or newer and refuse to run under an older one. The tests that start WP-CLI run with the container's own `wp`, or with a pinned release: `sh bin/wp-cli-pinned.sh 2.12.0` on the host fetches it once into the test output directory, and `WPCHECKPOINT_TEST_WP_CLI=2.12.0` in the container command makes the run use it. One test runs a WP-CLI older than 2.12 to see the plugin's commands refuse: the container's own `wp` when it is that old (the PHP 7.4 image's 2.7.1), or the pinned one `WPCHECKPOINT_TEST_OLD_WP_CLI=2.7.1` names (fetched the same way); with neither, it is skipped.
+
 `npx wp-env run cli wp ...` runs WP-CLI against the development site, `npx wp-env destroy` throws the containers away. Continuous integration runs the same commands on PHP 7.4, 8.1, 8.3 and 8.4 (integration tests on 8.3).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.

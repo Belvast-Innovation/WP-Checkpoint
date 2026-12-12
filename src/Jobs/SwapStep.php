@@ -3851,6 +3851,18 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		if ( is_string( $answer ) ) {
 			return $answer;
 		}
+		return self::unverified_policy( $options );
+	}
+
+	/**
+	 * The restore policy for a restored site that could not be checked ("keep", "undo", or "ask"), from the job's
+	 * options: what a run made without WordPress judges by (RollbackEligibility::judge()), and what a refusal of an
+	 * older WP-CLI reads to say what comes next (Cli\WpCliVersion).
+	 *
+	 * @param array<string, mixed> $options The job's options.
+	 * @return string
+	 */
+	public static function unverified_policy( array $options ): string {
 		try {
 			return (string) ( RestoreJob::options( $options )['policy'][ RestoreJob::UNVERIFIED ] ?? 'ask' );
 		} catch ( \InvalidArgumentException $e ) {
