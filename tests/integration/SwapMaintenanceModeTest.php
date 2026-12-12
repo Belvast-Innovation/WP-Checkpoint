@@ -6,6 +6,7 @@ use WPCheckpoint\Jobs\Job;
 use WPCheckpoint\Jobs\JobRepository;
 use WPCheckpoint\Jobs\SwapCheckStep;
 use WPCheckpoint\Plugin;
+use WPCheckpoint\Restore\HeldCron;
 use WPCheckpoint\Restore\Maintenance;
 use WPCheckpoint\Tests\Fixtures\Leftovers;
 use WPCheckpoint\Tests\Fixtures\RealAbspath;
@@ -174,8 +175,9 @@ final class SwapMaintenanceModeTest extends SwapTestCase {
 			$file->hold();
 			$this->assertTrue( $this->maintenance_mode() );
 			$warnings = Plugin::instance()->half_swapped_warnings();
-			$this->assertCount( 1, $warnings );
+			$this->assertCount( 2, $warnings, 'the held file, and that no scheduled event runs' );
 			$this->assertStringContainsString( 'maintenance file is up and does not lapse', $warnings[0] );
+			$this->assertSame( HeldCron::said(), $warnings[1] );
 			$this->assertStringContainsString( 'No restore holds the site now; check with wp wpcheckpoint job list, and if none does, remove that file', $warnings[0] );
 		} finally {
 			$file->remove();
@@ -318,9 +320,10 @@ final class SwapMaintenanceModeTest extends SwapTestCase {
 		$job = $this->at_swap();
 		$this->killed_at( $job, 'committed', 1 );
 		$warnings = Plugin::instance()->half_swapped_warnings();
-		$this->assertCount( 2, $warnings, 'the job at its last step, and the held file' );
+		$this->assertCount( 3, $warnings, 'the job at its last step, the held file, and that no scheduled event runs' );
 		$this->assertStringContainsString( 'is at its last step (the restored site is swapped in)', $warnings[0] );
 		$this->assertStringContainsString( 'visitors see the maintenance page until the restore above ends', $warnings[1] );
+		$this->assertSame( HeldCron::said(), $warnings[2] );
 		$this->assertSame( Job::COMPLETED, $this->cli_run( $job )->status );
 		$this->assertSame( array(), Plugin::instance()->half_swapped_warnings(), 'the control: nothing once it ended' );
 	}
@@ -573,8 +576,9 @@ final class SwapMaintenanceModeTest extends SwapTestCase {
 					throw new \RuntimeException( 'the jobs table is away' );
 				}
 			);
-			$this->assertCount( 1, $unread );
+			$this->assertCount( 2, $unread, 'the held file, and that no scheduled event runs' );
 			$this->assertStringContainsString( 'The jobs could not be read: do not remove that file', $unread[0] );
+			$this->assertSame( HeldCron::said(), $unread[1] );
 			$this->assertStringNotContainsString( 'if none does, remove that file', $unread[0] );
 			$gone = Plugin::instance()->half_swapped_warnings(
 				static function (): array {
