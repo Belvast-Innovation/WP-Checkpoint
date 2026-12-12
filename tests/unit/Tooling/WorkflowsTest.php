@@ -242,7 +242,7 @@ final class WorkflowsTest extends TestCase {
 	public function test_the_code_scanning_checks_have_the_names_the_rules_of_main_require_and_no_pull_request_is_left_out(): void {
 		// What the rules of main (the ruleset "Protect main", a setting on GitHub) require of this workflow: while no job
 		// reports a check of that name, no pull request can be merged.
-		$required = array( 'Analyze (actions)' );
+		$required = array( 'Analyze (actions)', 'Analyze (javascript-typescript)' );
 
 		// The names the jobs report: the job's name once for each language of its matrix.
 		$jobs = self::jobs( 'codeql.yml' );
