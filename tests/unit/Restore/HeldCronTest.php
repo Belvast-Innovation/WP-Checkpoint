@@ -75,7 +75,7 @@ final class HeldCronTest extends TestCase {
 		$this->assertSame( Maintenance::UNKNOWN, ( new Maintenance( $site, Maintenance::new_mark() ) )->state(), 'what the swap reads before it writes' );
 		$this->assertNull( Maintenance::code_in( $site ) );
 
-		// Evidence given is used as it is: held is held, and the files are not read again for it.
+		// Evidence given is used as it is: held is held (read again, the files here would let cron start).
 		$this->assertTrue( HeldCron::held( $site, array( Maintenance::HELD, Maintenance::BY_DATA ) ) );
 	}
 

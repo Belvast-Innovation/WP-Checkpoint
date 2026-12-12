@@ -59,9 +59,8 @@ final class HeldCron {
 	}
 
 	/**
-	 * The admin notice while the rule keeps cron from starting, or array() when it does not. Not to be dismissed: it
-	 * goes as soon as the site is not held. Seen only where the admin is up while the site is held or cannot be told not
-	 * to be: a held site answers with the maintenance page (and a .maintenance that cannot be read is a fatal error in
+	 * The admin notice while the rule keeps cron from starting (held()), or array() when it does not. Not to be
+	 * dismissed: it goes as soon as the rule lets cron start. Seen only where the admin is up while held() says held: a held site answers with the maintenance page (and a .maintenance that cannot be read is a fatal error in
 	 * WordPress's own check of it), but a .maintenance that is a link to something else, or a data file that is held
 	 * or cannot be read with no .maintenance and no loader next to it, leaves it up, with no event run.
 	 *
@@ -155,21 +154,27 @@ final class HeldCron {
 	 * entered, lstat() of a name in it that finds nothing finds nothing because nothing is there, not because the file
 	 * may not be looked at; a host that lets the directory be entered but not listed (mode 0711 for a user who is not
 	 * its owner) would otherwise keep cron from starting for good. That the directory can be entered is not taken from
-	 * where the plugin runs: it is looked at now, by lstat() of the directory's "." (which needs the right to enter
-	 * it). The listing is looked at last: this is only for a directory that cannot be listed (where it can be, the
-	 * listing already told). A file that is there, as lstat() sees it, is judged as Maintenance tells (held, or not to
-	 * be told); a link is there.
+	 * where the plugin runs: it is looked at now, by is_executable() of the directory (access(), which asks for the
+	 * right to enter it; on Windows it is false for a directory, so there is no exception there: a failed lstat() can
+	 * be a denied one) and by lstat() of its ".". The listing is looked at last: this is only for a directory that
+	 * cannot be listed (where it can be, the listing already told). A file that is there, as lstat() sees it, is judged
+	 * as Maintenance tells (held, or not to be told); a link is there. Known limit: under open_basedir, lstat() of a
+	 * link to a place outside it finds nothing, so a link there is taken as nothing (the swap writes no links).
 	 *
 	 * @param string $dir Directory.
 	 * @return bool
 	 */
 	private static function not_there( string $dir ): bool {
 		$dir = rtrim( $dir, '/\\' );
-		clearstatcache( true );
-		if ( '' === $dir || false === @lstat( $dir . DIRECTORY_SEPARATOR . '.' ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would name the path.
+		if ( '' === $dir ) {
+			return false;
+		}
+		clearstatcache( true, $dir );
+		if ( ! @is_executable( $dir ) || false === @lstat( $dir . DIRECTORY_SEPARATOR . '.' ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would name the path.
 			return false;
 		}
 		foreach ( array( Maintenance::DATA, Maintenance::FILE ) as $name ) {
+			clearstatcache( true, $dir . DIRECTORY_SEPARATOR . $name );
 			if ( false !== @lstat( $dir . DIRECTORY_SEPARATOR . $name ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
 				return false;
 			}

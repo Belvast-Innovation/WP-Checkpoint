@@ -202,8 +202,8 @@ final class Notices {
 
 	/**
 	 * The notices shown on every admin page, keyed by id: that the latest restore this installation manages ended
-	 * with the site put back (PutBackNotice), and that WordPress's scheduled events do not run while the site is held
-	 * or cannot be told not to be (Restore\HeldCron::notice(): the two files in the WordPress directory, no query).
+	 * with the site put back (PutBackNotice), and that WordPress's scheduled events do not run while the cron rule
+	 * takes the site as held (Restore\HeldCron::notice(): the two files in the WordPress directory, no query).
 	 * One statement on the jobs table at most, and the storage directories
 	 * are not resolved for it (that looks at the file system, and may choose a new directory when the site moved:
 	 * not what opening the dashboard does): which jobs are this installation's is told by the tokens of the stored
