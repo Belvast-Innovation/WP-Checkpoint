@@ -210,8 +210,8 @@ jobs:
         run: sh bin/wp-cli-pinned.sh 2.12.0
       - name: Run the integration suite
         env:
-          WP_CLI: ${{ matrix.php == '7.4' && 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 ' || '' }}
-        run: bin/wp-env-run.sh tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c "${WP_CLI}WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh"
+          PIN_WP_CLI: ${{ matrix.php == '7.4' && 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 ' || '' }}
+        run: bin/wp-env-run.sh tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c "${PIN_WP_CLI}WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh"
 
       - name: Show wp-env logs on failure
         if: failure()
@@ -262,14 +262,18 @@ jobs:
       # starts, so that Docker does not make it as root. The pinned phar goes into it.
       - run: mkdir -p ../wp-checkpoint-test-output
       - run: sh bin/wp-cli-pinned.sh 2.12.0
+      # The WP-CLI older than 2.12 that the group's test of the plugin's refusal runs (WpCliMinimumTest): this image's
+      # own wp is newer, so the pinned 2.7.1, and the test must run rather than be skipped.
+      - run: sh bin/wp-cli-pinned.sh 2.7.1
       - run: npx wp-env start
       # With pipefail, so that the run's own status counts and not the status of the tee after it. The step says so
-      # when the run was not made with that WP-CLI or ran no test, rather than pass for nothing.
+      # when the run was not made with those WP-CLIs or ran no test, rather than pass for nothing.
       - name: Run the group with the pinned WP-CLI
         run: |
           set -o pipefail
-          bin/wp-env-run.sh tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --group wp-cli' 2>&1 | tee ../wp-checkpoint-test-output/wp-cli-2.txt
+          bin/wp-env-run.sh tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_OLD_WP_CLI=2.7.1 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --group wp-cli' 2>&1 | tee ../wp-checkpoint-test-output/wp-cli-2.txt
           grep -q '^WP-CLI of this run: WP-CLI 2\.12\.0 ' ../wp-checkpoint-test-output/wp-cli-2.txt
+          grep -q '^Older WP-CLI of this run: WP-CLI 2\.7\.1 ' ../wp-checkpoint-test-output/wp-cli-2.txt
           grep -Eq '^OK \([0-9]+ tests, ' ../wp-checkpoint-test-output/wp-cli-2.txt
 
       - name: Show wp-env logs on failure
@@ -434,10 +438,10 @@ jobs:
       - name: Run the integration suite on that WordPress
         env:
           MULTISITE: ${{ matrix.site == 'multisite' && '1' || '0' }}
-          WP_CLI: ${{ matrix.php == '7.4' && 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 ' || '' }}
+          PIN_WP_CLI: ${{ matrix.php == '7.4' && 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 ' || '' }}
         run: |
           set -o pipefail
-          bin/wp-env-run.sh tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c "${WP_CLI}WP_TESTS_MULTISITE=$MULTISITE WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh" 2>&1 | tee ../wp-checkpoint-test-output/wordpress.txt
+          bin/wp-env-run.sh tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c "${PIN_WP_CLI}WP_TESTS_MULTISITE=$MULTISITE WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh" 2>&1 | tee ../wp-checkpoint-test-output/wordpress.txt
           grep -F -q "; WordPress $WPCHECKPOINT_WP_VERSION (" ../wp-checkpoint-test-output/wordpress.txt
 
       - name: Show wp-env logs on failure

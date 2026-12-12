@@ -321,7 +321,11 @@ if [ -n "$WPCHECKPOINT_TEST_OLD_WP" ]; then
 	fi
 fi
 if [ -z "$WPCHECKPOINT_TEST_OLD_WP" ]; then
-	echo "Older WP-CLI of this run: none (the container's own wp is not older than 2.12, and WPCHECKPOINT_TEST_OLD_WP_CLI names none)." >&2
+	if [ -n "$OWN_WP" ]; then
+		echo "Older WP-CLI of this run: none (the container's own wp is not older than 2.12, and WPCHECKPOINT_TEST_OLD_WP_CLI names none)." >&2
+	else
+		echo "Older WP-CLI of this run: none (no wp of the container's own, and WPCHECKPOINT_TEST_OLD_WP_CLI names none)." >&2
+	fi
 fi
 export WPCHECKPOINT_TEST_OLD_WP
 

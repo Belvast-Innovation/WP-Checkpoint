@@ -22,7 +22,7 @@ Only its own automatic update, and only while a restore is in progress. WP Check
 
 = Which WP-CLI do WP Checkpoint's commands need? =
 
-WP-CLI 2.12 or newer. Under an older WP-CLI, `wp wpcheckpoint …` refuses to run, says which version it found, and asks you to run `wp cli update` (or to put a newer `wp-cli.phar` in place of the old one) and try again; other WP-CLI commands are not affected. A restore's swap runs only through WP-CLI, so if a restore holds the site when that happens, the refusal also says what comes next for it, from what WP Checkpoint has recorded: whether a visitor's request is to put the site back as it was once no run has written to the restore for 10 minutes (and from what time), or whether the site stays held until a newer WP-CLI goes on with the restore. When that cannot be read, it says nothing about it rather than guess.
+WP-CLI 2.12 or newer. Under an older WP-CLI, `wp wpcheckpoint …` refuses to run, says which version it found, and asks you to run `wp cli update` (or to put a newer `wp-cli.phar` in place of the old one) and try again; other WP-CLI commands are not affected. A restore's swap runs only through WP-CLI, so if a restore holds the site when that happens, the refusal also says what comes next for it, from what WP Checkpoint has recorded: whether a visitor's request is to put the site back as it was once WP-CLI (or WordPress) has not worked on the restore for 10 minutes (and from what time), or whether the site stays held until a newer WP-CLI goes on with the restore. When that cannot be told, it says nothing about it rather than guess.
 
 = Can I run WP-CLI commands while a restore is in progress? =
 

@@ -9,6 +9,7 @@ namespace WPCheckpoint\Cli;
 
 use WPCheckpoint\Jobs\Job;
 use WPCheckpoint\Jobs\RollbackEligibility;
+use WPCheckpoint\Jobs\Runner;
 use WPCheckpoint\Jobs\SwapStep;
 use WPCheckpoint\Jobs\WebJobs;
 
@@ -21,16 +22,23 @@ defined( 'ABSPATH' ) || exit;
  *
  * While a restore holds the site, such a refusal leaves it held until a newer WP-CLI comes, the restore's own commands
  * included. The refusal then says, from what the jobs table records (read only), what comes next for each job that
- * holds the site (held()): one at work in another process; one a visitor's request is to put back, by its row
- * (WebJobs::takes_on(), at the swap step, RollbackEligibility::judge() not leaving it, its swap not recording that
- * WP-CLI's user is not the owner of the site's files), after the grace period counted from the last write of a run in
- * WordPress; or one that stays held until a newer WP-CLI goes on with it. When anything of that cannot be read (the
- * jobs, a row, a column of a row) or a job is managed by another installation, nothing of it is said: no guess.
+ * holds the site (held()): one at work in another process (its lease, on the database's clock); one a visitor's
+ * request is to put back, by its row (WebJobs::takes_on(), at the swap step, RollbackEligibility::judge() not leaving
+ * it, its swap not recording that WP-CLI's user is not the owner of the site's files, its network recorded as WebRun
+ * asks), after the grace period counted from the last write of a run in WordPress; or one that stays held until a
+ * newer WP-CLI goes on with it. Nothing of it is said when anything of that cannot be told: the jobs, a row or a
+ * column of one cannot be read, a column is missing (the Runner fails such a job, it does not put it back), a job is
+ * managed by another installation, or a job's takeovers are at the limit with this claim counted (the Runner leaves
+ * such a job to WP-CLI unless its position moved since, which the row alone does not tell). No guess.
  *
- * What a visitor's request then does is decided by that request, on the files it finds (WebJobs::here()) and its
- * count of takeovers: the words say what it is to do, and that it looks at the restore's files first.
+ * What a visitor's request then does is decided by that request, on the files it finds (WebJobs::here()): the words
+ * say what it is to do, and that it looks at the restore's files first.
  *
  * Not translated: this runs on plugins_loaded, before WordPress loads translations (as HeldGuard's refusals).
+ *
+ * Known limits: when WP-CLI's runner arguments cannot be read, whether the command is the plugin's cannot be told and
+ * it runs (no other command may be refused for it). Reading the jobs goes through the storage directories as every
+ * command of the plugin's does under a newer WP-CLI (JobRepository::manages(), holding_site()).
  */
 final class WpCliVersion {
 
@@ -82,44 +90,52 @@ final class WpCliVersion {
 
 	/**
 	 * What comes next for the jobs that hold the site, from their rows ('' when nothing holds it or something cannot be
-	 * told: the jobs could not be read, a row or a column of one cannot be, a job is another installation's).
+	 * told: see the class).
 	 *
-	 * @param array<int, array{job: Job, here: bool}>|null $jobs  The jobs that hold the site, each with whether this
-	 *                                                            installation manages it; null when they could not be read.
-	 * @param int                                          $now   Unix time, for the lock.
-	 * @param int                                          $grace Seconds a visitor's request waits after a run in WordPress last wrote the job.
+	 * @param array<int, array{job: Job, here: bool}>|null $jobs      The jobs that hold the site, each with whether this
+	 *                                                                installation manages it; null when they could not be read.
+	 * @param int                                          $now       Unix time on the database's clock, for the lease.
+	 * @param int                                          $grace     Seconds a visitor's request waits after a run in WordPress last wrote the job.
+	 * @param bool                                         $multisite Whether the site is a network.
 	 * @return string
 	 */
-	public static function held( $jobs, int $now, int $grace ): string {
+	public static function held( $jobs, int $now, int $grace, bool $multisite ): string {
 		if ( ! is_array( $jobs ) || array() === $jobs ) {
 			return '';
 		}
 		$lines = array();
 		foreach ( $jobs as $entry ) {
 			$job = $entry['job'] ?? null;
-			if ( ! $job instanceof Job || true !== ( $entry['here'] ?? null ) || array() !== $job->unreadable_columns ) {
+			if ( ! $job instanceof Job || true !== ( $entry['here'] ?? null ) || array() !== $job->unreadable_columns || array() !== $job->missing_columns ) {
 				return '';
 			}
-			$lines[] = self::next( $job, $now, $grace );
+			if ( ! $job->is_locked( $now ) && $job->takeovers + ( '' !== $job->lock_token ? 1 : 0 ) >= Runner::MAX_TAKEOVERS ) {
+				return ''; // Left to WP-CLI by the Runner, or not, by whether its position moved since: not told here.
+			}
+			$lines[] = self::next( $job, $now, $grace, $multisite );
 		}
-		return 'Meanwhile a restore holds this site, and WP-CLI runs none of its commands. ' . implode( ' ', $lines );
+		return 'Meanwhile a restore holds this site, and this WP-CLI cannot run the commands that finish it or put it back. ' . implode( ' ', $lines );
 	}
 
 	/**
 	 * What comes next for one job that holds the site, from its row.
 	 *
-	 * @param Job $job   The job.
-	 * @param int $now   Unix time, for the lock.
-	 * @param int $grace Seconds a visitor's request waits after a run in WordPress last wrote the job.
+	 * @param Job  $job       The job.
+	 * @param int  $now       Unix time on the database's clock, for the lease.
+	 * @param int  $grace     Seconds a visitor's request waits after a run in WordPress last wrote the job.
+	 * @param bool $multisite Whether the site is a network.
 	 * @return string
 	 */
-	private static function next( Job $job, int $now, int $grace ): string {
+	private static function next( Job $job, int $now, int $grace, bool $multisite ): string {
 		if ( $job->is_locked( $now ) ) {
 			return sprintf( 'Restore job %d is at work on the site in another process.', $job->id );
 		}
 		$recorded = is_array( $job->options['recorded'] ?? null ) ? $job->options['recorded'] : array();
 		$owner    = true === ( $recorded[ SwapStep::OWNER_RECORD ] ?? false );
-		if ( ! $owner && SwapStep::ID === $job->step && WebJobs::takes_on( $job ) ) {
+		$network  = $recorded[ SwapStep::NETWORK_RECORD ] ?? null;
+		// As WebRun asks before it runs the job: on a network, the network the swap recorded; on a single site, none.
+		$recorded_as = $multisite ? is_int( $network ) : null === $network;
+		if ( ! $owner && $recorded_as && SwapStep::ID === $job->step && WebJobs::takes_on( $job ) ) {
 			list( $do ) = RollbackEligibility::judge( $job->cursor, SwapStep::unverified_policy( $job->options ) );
 			if ( RollbackEligibility::LEAVE !== $do ) {
 				$when = $job->wp_run_at > 0 ? sprintf( ' after %1$s UTC (%2$d minutes after a run in WordPress last wrote the job)', gmdate( 'Y-m-d H:i', $job->wp_run_at + $grace ), (int) ( $grace / 60 ) ) : '';
@@ -135,9 +151,10 @@ final class WpCliVersion {
 	 * (WP_CLI::error(): the process exits). The command's words are read as HeldGuard reads them.
 	 *
 	 * @param callable $holding function(): array<int, array{job: Job, here: bool}>|null, the jobs that hold the site (held()).
+	 * @param callable $clock   function(): int, the database's clock (JobRepository::now()), for the leases.
 	 * @return void
 	 */
-	public static function enforce( callable $holding ): void {
+	public static function enforce( callable $holding, callable $clock ): void {
 		if ( ! class_exists( '\WP_CLI' ) ) {
 			return;
 		}
@@ -155,9 +172,11 @@ final class WpCliVersion {
 		}
 		try {
 			$jobs = call_user_func( $holding );
+			$now  = (int) call_user_func( $clock );
 		} catch ( \Throwable $e ) {
 			$jobs = null;
+			$now  = 0;
 		}
-		\WP_CLI::error( self::refusal( $args, $version, self::held( $jobs, time(), WebJobs::GRACE_SECONDS ) ) );
+		\WP_CLI::error( self::refusal( $args, $version, self::held( $jobs, $now, WebJobs::GRACE_SECONDS, is_multisite() ) ) );
 	}
 }

@@ -5,6 +5,7 @@ namespace WPCheckpoint\Tests\Unit\Cli;
 use WPCheckpoint\Cli\WpCliVersion;
 use WPCheckpoint\Jobs\Job;
 use WPCheckpoint\Jobs\RestoreJob;
+use WPCheckpoint\Jobs\Runner;
 use WPCheckpoint\Jobs\SwapStep;
 use WPCheckpoint\Jobs\WebJobs;
 use WPCheckpoint\Restore\SiteCheck;
@@ -94,11 +95,12 @@ final class WpCliVersionTest extends TestCase {
 	/**
 	 * What held() says of one job.
 	 *
-	 * @param Job  $job  The job.
-	 * @param bool $here Whether this installation manages it.
+	 * @param Job  $job       The job.
+	 * @param bool $here      Whether this installation manages it.
+	 * @param bool $multisite Whether the site is a network.
 	 * @return string
 	 */
-	private static function said( Job $job, bool $here = true ): string {
+	private static function said( Job $job, bool $here = true, bool $multisite = false ): string {
 		return WpCliVersion::held(
 			array(
 				array(
@@ -107,12 +109,62 @@ final class WpCliVersionTest extends TestCase {
 				),
 			),
 			self::WROTE + 60,
-			WebJobs::GRACE_SECONDS
+			WebJobs::GRACE_SECONDS,
+			$multisite
 		);
 	}
 
+	public function test_a_job_whose_takeovers_are_at_the_limit_or_whose_columns_are_missing_is_not_told(): void {
+		$dirs = array( 'phase' => 'dirs' );
+		$this->assertStringContainsString( 'is to put the site back', self::said( self::job( $dirs, array( 'takeovers' => Runner::MAX_TAKEOVERS - 1 ) ) ), 'the control: below the limit, with no lease to count' );
+		// At the limit: the Runner leaves it to WP-CLI unless its position moved since, which the row does not tell.
+		$this->assertSame( '', self::said( self::job( $dirs, array( 'takeovers' => Runner::MAX_TAKEOVERS ) ) ) );
+		// One below, with a lease run out: the next claim counts one more (or starts again, if the position moved).
+		$this->assertSame(
+			'',
+			self::said(
+				self::job(
+					$dirs,
+					array(
+						'takeovers'    => Runner::MAX_TAKEOVERS - 1,
+						'lock_token'   => 'abc',
+						'locked_until' => self::WROTE,
+					)
+				)
+			)
+		);
+		// The same row with its lease live: at work in another process, as said.
+		$this->assertStringEndsWith(
+			'Restore job 7 is at work on the site in another process.',
+			self::said(
+				self::job(
+					$dirs,
+					array(
+						'takeovers'    => Runner::MAX_TAKEOVERS - 1,
+						'lock_token'   => 'abc',
+						'locked_until' => self::WROTE + 120,
+					)
+				)
+			)
+		);
+		// A column the code needs is missing: the Runner fails the job rather than put the site back.
+		$this->assertSame( '', self::said( self::job( $dirs, array( 'missing_columns' => array( 'wp_run_at' ) ) ) ) );
+	}
+
+	public function test_the_network_the_swap_recorded_is_asked_as_the_run_without_wordpress_asks_it(): void {
+		$dirs   = array( 'phase' => 'dirs' );
+		$stays  = 'from where it stands, no visitor\'s request puts the site back.';
+		$put    = 'is to put the site back as it was';
+		$on     = array( 'recorded' => array( SwapStep::NETWORK_RECORD => 1 ) );
+		$this->assertStringContainsString( $put, self::said( self::job( $dirs ), true, false ), 'a single site, no network recorded' );
+		$this->assertStringContainsString( $put, self::said( self::job( $dirs, array(), $on ), true, true ), 'a network, its network recorded' );
+		$this->assertStringEndsWith( $stays, self::said( self::job( $dirs ), true, true ), 'a network, none recorded' );
+		$this->assertStringEndsWith( $stays, self::said( self::job( $dirs, array(), $on ), true, false ), 'a single site, a network recorded' );
+		$this->assertStringEndsWith( $stays, self::said( self::job( $dirs, array(), array( 'recorded' => array( SwapStep::NETWORK_RECORD => '1' ) ) ), true, true ), 'a network, a network that is not a number' );
+	}
+
 	public function test_a_swap_a_visitors_request_puts_back_is_said_with_the_time_from_which_it_may(): void {
-		$lead = 'Meanwhile a restore holds this site, and WP-CLI runs none of its commands. ';
+		$lead = 'Meanwhile a restore holds this site, and this WP-CLI cannot run the commands that finish it or put it back. ';
 		$back = 'Restore job 7: a visitor\'s request after 2026-12-12 10:40 UTC (10 minutes after a run in WordPress last wrote the job) is to put the site back as it was, once it finds the restore\'s files in place; WP-CLI 2.12 or newer can go on with the job before then (wp wpcheckpoint job list says how).';
 		foreach ( array(
 			'enter'                       => array( 'phase' => 'enter' ),
@@ -212,11 +264,11 @@ final class WpCliVersionTest extends TestCase {
 	public function test_nothing_is_said_when_anything_of_it_cannot_be_told_and_each_job_is_said_in_turn(): void {
 		$dirs = self::job( array( 'phase' => 'dirs' ) );
 		$this->assertNotSame( '', self::said( $dirs ), 'the control: said' );
-		$this->assertSame( '', WpCliVersion::held( null, self::WROTE, WebJobs::GRACE_SECONDS ), 'the jobs could not be read' );
-		$this->assertSame( '', WpCliVersion::held( array(), self::WROTE, WebJobs::GRACE_SECONDS ), 'no job holds the site' );
+		$this->assertSame( '', WpCliVersion::held( null, self::WROTE, WebJobs::GRACE_SECONDS, false ), 'the jobs could not be read' );
+		$this->assertSame( '', WpCliVersion::held( array(), self::WROTE, WebJobs::GRACE_SECONDS, false ), 'no job holds the site' );
 		$this->assertSame( '', self::said( $dirs, false ), 'managed by another installation' );
 		$this->assertSame( '', self::said( self::job( array( 'phase' => 'dirs' ), array( 'unreadable_columns' => array( 'cursor_json' ) ) ) ), 'a column cannot be read' );
-		$this->assertSame( '', WpCliVersion::held( array( array( 'job' => null, 'here' => true ) ), self::WROTE, WebJobs::GRACE_SECONDS ), 'not a job' );
+		$this->assertSame( '', WpCliVersion::held( array( array( 'job' => null, 'here' => true ) ), self::WROTE, WebJobs::GRACE_SECONDS, false ), 'not a job' );
 
 		$other     = self::job( array( 'phase' => 'committed', 'post' => 'forget', 'verdict' => SiteCheck::PASSED ), array( 'id' => 9 ) );
 		$two       = array(
@@ -229,11 +281,11 @@ final class WpCliVersionTest extends TestCase {
 				'here' => true,
 			),
 		);
-		$said      = WpCliVersion::held( $two, self::WROTE + 60, WebJobs::GRACE_SECONDS );
+		$said      = WpCliVersion::held( $two, self::WROTE + 60, WebJobs::GRACE_SECONDS, false );
 		$this->assertStringContainsString( 'Restore job 7: a visitor\'s request after', $said );
 		$this->assertStringContainsString( ' Restore job 9 holds the site until WP-CLI 2.12 or newer', $said );
 		$two[1]['here'] = false;
-		$this->assertSame( '', WpCliVersion::held( $two, self::WROTE + 60, WebJobs::GRACE_SECONDS ), 'one of two cannot be told: neither is said' );
+		$this->assertSame( '', WpCliVersion::held( $two, self::WROTE + 60, WebJobs::GRACE_SECONDS, false ), 'one of two cannot be told: neither is said' );
 	}
 
 	public function test_what_a_run_without_wordpress_asks_of_the_row_is_what_acquire_asks(): void {

@@ -168,7 +168,12 @@ final class Plugin {
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			// Under a WP-CLI older than 2.12 the plugin's commands refuse to run, and say what comes next for a restore
 			// that holds the site (Cli\WpCliVersion); other commands are not touched.
-			Cli\WpCliVersion::enforce( array( $this, 'holding_for_wp_cli' ) );
+			Cli\WpCliVersion::enforce(
+				array( $this, 'holding_for_wp_cli' ),
+				function (): int {
+					return $this->jobs()->now();
+				}
+			);
 			\WP_CLI::add_command( 'wpcheckpoint job', new JobCommand( $this->job_actions(), $this->job_presenter(), $this->directories() ) );
 			\WP_CLI::add_command( 'wpcheckpoint verify', new VerifyCommand( $this->job_presenter(), $this->directories() ) );
 			\WP_CLI::add_command( 'wpcheckpoint export', new ExportCommand( $this->job_actions(), $this->job_presenter(), $this->directories() ) );

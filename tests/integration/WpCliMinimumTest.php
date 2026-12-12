@@ -100,7 +100,6 @@ final class WpCliMinimumTest extends WP_UnitTestCase {
 			$this->assertSame( 1, $status, "refused.\nstdout: {$out}\nstderr: {$err}" );
 			$this->assertSame( '', $out, 'nothing ran' );
 			$this->assertStringContainsString( "Error: WP Checkpoint's commands need WP-CLI 2.12 or newer, and this is WP-CLI {$version}. Run wp cli update (or put a newer wp-cli.phar in place of this one), then run the command again.", $err );
-			$this->assertStringNotContainsString( 'Meanwhile', $err, 'no restore holds the site: nothing said of one' );
 
 			list( $status, $out, $err ) = $this->run_wp( $this->old, 'wpcheckpoint', 'export' );
 			$this->assertSame( 1, $status, "every command of the plugin's.\nstdout: {$out}\nstderr: {$err}" );
@@ -138,6 +137,14 @@ final class WpCliMinimumTest extends WP_UnitTestCase {
 			$id = (int) trim( $out );
 			$this->assertGreaterThan( 0, $id, $out );
 			$wpdb->query( 'COMMIT' ); // So that the row is seen.
+
+			// Not holding the site yet (queued, untouched): the refusal says nothing of a held site. The same command
+			// says it below, once the row holds the site.
+			list( $status, $out, $err ) = $this->run_wp( $this->old, 'wpcheckpoint', 'job', 'list' );
+			$this->assertSame( 1, $status, "refused.\nstdout: {$out}\nstderr: {$err}" );
+			$this->assertStringContainsString( 'need WP-CLI 2.12 or newer', $err );
+			$this->assertStringNotContainsString( 'Meanwhile', $err );
+
 			$at = function ( array $cursor ) use ( $wpdb, $table, $id ): void {
 				$wpdb->update(
 					$table,
@@ -160,7 +167,7 @@ final class WpCliMinimumTest extends WP_UnitTestCase {
 			$this->assertSame( 1, $status, "refused.\nstdout: {$out}\nstderr: {$err}" );
 			$this->assertSame( '', $out, 'nothing ran' );
 			$this->assertStringContainsString( 'need WP-CLI 2.12 or newer', $err );
-			$this->assertStringContainsString( "Meanwhile a restore holds this site, and WP-CLI runs none of its commands. Restore job {$id}: a visitor's request after 2026-12-12 10:40 UTC (10 minutes after a run in WordPress last wrote the job) is to put the site back as it was, once it finds the restore's files in place;", $err );
+			$this->assertStringContainsString( "Meanwhile a restore holds this site, and this WP-CLI cannot run the commands that finish it or put it back. Restore job {$id}: a visitor's request after 2026-12-12 10:40 UTC (10 minutes after a run in WordPress last wrote the job) is to put the site back as it was, once it finds the restore's files in place;", $err );
 
 			// One no visitor's request puts back: swapped in and checked.
 			$at(

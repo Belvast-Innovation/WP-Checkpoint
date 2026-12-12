@@ -163,7 +163,7 @@ final class WorkflowsTest extends TestCase {
 		// the pinned 2.12.0, and the image's own is the older WP-CLI the test that sees them refuse must run.
 		$ci    = self::jobs( 'ci.yml' );
 		$fetch = "      - if: matrix.php == '7.4'\n        run: sh bin/wp-cli-pinned.sh 2.12.0\n";
-		$env   = "          WP_CLI: \${{ matrix.php == '7.4' && 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 ' || '' }}\n";
+		$env   = "          PIN_WP_CLI: \${{ matrix.php == '7.4' && 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 ' || '' }}\n";
 		$jobs  = array();
 		foreach ( $ci as $id => $job ) {
 			if ( 1 === preg_match( "/^\s+php: \[[^\]]*'7\.4'/m", $job ) || 1 === preg_match( "/php: '7\.4'/", $job ) ) {
@@ -175,10 +175,16 @@ final class WorkflowsTest extends TestCase {
 			$job = $ci[ $id ];
 			$this->assertSame( 1, substr_count( $job, $fetch ), $id );
 			$this->assertSame( 1, substr_count( $job, $env ), $id );
-			$this->assertSame( 1, substr_count( $job, 'sh -c "${WP_CLI}' ), $id . ': the suite runs with them' );
+			$this->assertSame( 1, substr_count( $job, 'sh -c "${PIN_WP_CLI}' ), $id . ': the suite runs with them' );
 			$this->assertLessThan( strpos( $job, '      - name: ' . $step . "\n" ), strpos( $job, $fetch ), $id . ': fetched before the suite runs' );
-			$this->assertLessThan( strpos( $job, 'sh -c "${WP_CLI}' ), strpos( $job, '      - name: ' . $step . "\n" ), $id );
+			$this->assertLessThan( strpos( $job, 'sh -c "${PIN_WP_CLI}' ), strpos( $job, '      - name: ' . $step . "\n" ), $id );
 		}
+		// The job of the group "wp-cli" on WP-CLI 2.12 runs the test of the refusal with the pinned 2.7.1, which must
+		// run there (that image's own wp is newer), and checks it was handed on.
+		$group = $ci['integration-wp-cli-2'];
+		$this->assertSame( 1, substr_count( $group, "      - run: sh bin/wp-cli-pinned.sh 2.7.1\n" ) );
+		$this->assertSame( 1, substr_count( $group, "sh -c 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_OLD_WP_CLI=2.7.1 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 " ) );
+		$this->assertSame( 1, substr_count( $group, "grep -q '^Older WP-CLI of this run: WP-CLI 2\\.7\\.1 ' ../wp-checkpoint-test-output/wp-cli-2.txt\n" ) );
 		// The control: the pattern finds the PHP versions of a job that has none of 7.4.
 		$this->assertSame( 0, preg_match( "/^\s+php: \[[^\]]*'7\.4'/m", $ci['integration-wp-cli-2'] ) );
 	}
