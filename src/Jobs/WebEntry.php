@@ -128,11 +128,13 @@ final class WebEntry {
 	}
 
 	/**
-	 * Whether wp-config.php says the site is a network.
+	 * Whether wp-config.php says the site is a network, as a run without WordPress reads it (MULTISITE alone; not
+	 * WordPress's is_multisite(), which also takes SUBDOMAIN_INSTALL, VHOST or SUNRISE for one). A refusal of an older
+	 * WP-CLI reads it too, to say what such a run will do (Cli\WpCliVersion).
 	 *
 	 * @return bool
 	 */
-	private static function multisite(): bool {
+	public static function multisite(): bool {
 		return defined( 'MULTISITE' ) && (bool) constant( 'MULTISITE' );
 	}
 

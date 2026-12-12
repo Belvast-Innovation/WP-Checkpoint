@@ -177,7 +177,8 @@ final class WpCliPinnedScriptTest extends TestCase {
 	public function test_the_script_pins_the_versions_with_the_sums_of_their_releases(): void {
 		// Written out here as well: a pin changed in the script alone fails this test, and is looked at.
 		$script = (string) file_get_contents( dirname( __DIR__, 3 ) . '/bin/wp-cli-pinned.sh' );
-		$this->assertStringContainsString( 'PINS="2.12.0 be928f6b8ca1e8dfb9d2f4b75a13aa4aee0896f8a9a0a1c45cd5d2c98605e6172e6d014dda2e27f88c98befc16c040cbb2bd1bfa121510ea5cdf5f6a30fe8832' . "\n", $script );
+		$this->assertStringContainsString( 'PINS="2.7.1 956b5e3e1a076bd5441c082ee754e3ff4517ec965b93c621f455c2bf5719358c36e67d52f676492700b59d42cacb34a50d382535c035f19da7a0b98bc41860de' . "\n", $script );
+		$this->assertStringContainsString( "\n" . '2.12.0 be928f6b8ca1e8dfb9d2f4b75a13aa4aee0896f8a9a0a1c45cd5d2c98605e6172e6d014dda2e27f88c98befc16c040cbb2bd1bfa121510ea5cdf5f6a30fe8832' . "\n", $script );
 		$this->assertStringContainsString( "\n" . '3.0.1 1483f4d6e463633adf961044b8dee3d231e74a5b44351cc37705ae42d48314262bd8f026218347211fab8b515d270f678d9665b97359de90c050403c70b6b66d"' . "\n", $script );
 		$this->assertStringContainsString( "URL='https://github.com/wp-cli/wp-cli/releases/download/v%s/wp-cli-%s.phar'\n", $script );
 	}

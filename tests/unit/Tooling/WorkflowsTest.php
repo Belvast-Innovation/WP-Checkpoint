@@ -8,7 +8,10 @@ use PHPUnit\Framework\TestCase;
  * What the workflows must keep: the run on a WordPress before its release is asked for in one place only, every job
  * that runs the integration suite has a time limit of its own, the older WordPress versions are worked out and not
  * written, the seed of a run in random order is said in the job's first step, each scheduled check has an issue of its
- * own, and the code scanning reports the checks main requires on every pull request. Read from the files as text: the
+ * own, the code scanning reports the checks main requires on every pull request, and from the fetch of a pinned WP-CLI
+ * on every step of the job that runs tests starts it (save the older one handed to the test of the plugin's refusal;
+ * a step that runs tests is one naming bin/test-integration.sh, npm run test:integration or phpunit, and one that runs
+ * them by any other name is not looked at). Read from the files as text: the
  * jobs of a workflow are the blocks under "jobs:" that begin two spaces in, their comment lines left out (the comment
  * before a job is about the next one).
  */
@@ -158,10 +161,185 @@ final class WorkflowsTest extends TestCase {
 		$this->assertSame( 'https://wordpress.org/latest.zip', $config['core'] );
 	}
 
+	public function test_the_jobs_on_php_7_4_run_the_suite_with_the_pinned_wp_cli_2_12_and_must_run_the_test_of_an_older_one(): void {
+		// The image of PHP 7.4 has WP-CLI 2.7.1, older than the plugin's commands accept: there the suite's tests start
+		// the pinned 2.12.0, and the image's own is the older WP-CLI the test that sees them refuse must run.
+		$ci    = self::jobs( 'ci.yml' );
+		$fetch = "      - if: matrix.php == '7.4'\n        run: sh bin/wp-cli-pinned.sh 2.12.0\n";
+		$env   = "          PIN_WP_CLI: \${{ matrix.php == '7.4' && 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 ' || '' }}\n";
+		$jobs  = array();
+		foreach ( $ci as $id => $job ) {
+			if ( 1 === preg_match( "/^\s+php: \[[^\]]*'7\.4'/m", $job ) || 1 === preg_match( "/php: '7\.4'/", $job ) ) {
+				$jobs[] = $id;
+			}
+		}
+		$this->assertSame( array( 'static', 'integration', 'integration-wordpress' ), $jobs, 'the jobs on PHP 7.4' );
+		$alone = '      - name: One test that needs the must-use plugins directory, alone on the new site' . "\n";
+		$pin   = "          PIN_WP_CLI: \${{ matrix.php == '7.4' && 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 ' || '' }}\n";
+		foreach ( array( 'integration' => 'Run the integration suite', 'integration-wordpress' => 'Run the integration suite on that WordPress' ) as $id => $step ) {
+			$job = $ci[ $id ];
+			$this->assertSame( 1, substr_count( $job, $fetch ), $id );
+			$this->assertSame( 1, substr_count( $job, $env ), $id );
+			// The test run alone before the suite starts the pinned one too (without the older one, which it does not run).
+			$this->assertSame( 1, substr_count( $job, $pin ), $id );
+			$this->assertSame( 2, substr_count( $job, 'sh -c "${PIN_WP_CLI}' ), $id . ': the test alone and the suite run with them' );
+			$this->assertLessThan( strpos( $job, $alone ), strpos( $job, $fetch ), $id . ': fetched before the first step that runs tests' );
+			$this->assertLessThan( strpos( $job, $pin ), strpos( $job, $alone ), $id );
+			$this->assertLessThan( strpos( $job, '      - name: ' . $step . "\n" ), strpos( $job, $pin ), $id );
+			$this->assertLessThan( strrpos( $job, 'sh -c "${PIN_WP_CLI}' ), strpos( $job, '      - name: ' . $step . "\n" ), $id );
+		}
+		// The job of the group "wp-cli" on WP-CLI 2.12 runs the test of the refusal with the pinned 2.7.1, which must
+		// run there (that image's own wp is newer), and checks it was handed on.
+		$group = $ci['integration-wp-cli-2'];
+		$this->assertSame( 1, substr_count( $group, "      - run: sh bin/wp-cli-pinned.sh 2.7.1\n" ) );
+		$this->assertSame( 1, substr_count( $group, "sh -c 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 WPCHECKPOINT_TEST_OLD_WP_CLI=2.7.1 WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1 " ) );
+		$this->assertSame( 1, substr_count( $group, "grep -q '^Older WP-CLI of this run: WP-CLI 2\\.7\\.1 ' ../wp-checkpoint-test-output/wp-cli-2.txt\n" ) );
+		// The control: the pattern finds the PHP versions of a job that has none of 7.4.
+		$this->assertSame( 0, preg_match( "/^\s+php: \[[^\]]*'7\.4'/m", $ci['integration-wp-cli-2'] ) );
+	}
+
+	/**
+	 * The steps of a job, in order: each begins at a line "      - " and runs to the next.
+	 *
+	 * @param string $job The job's text.
+	 * @return string[]
+	 */
+	private static function steps( string $job ): array {
+		$steps = array();
+		foreach ( explode( "\n", $job ) as $line ) {
+			if ( 0 === strpos( $line, '      - ' ) ) {
+				$steps[] = '';
+			}
+			if ( array() !== $steps ) {
+				$steps[ count( $steps ) - 1 ] .= $line . "\n";
+			}
+		}
+		return $steps;
+	}
+
+	/**
+	 * Whether a step's command starts the pinned WP-CLI of that version, under the condition it was fetched on: the
+	 * command names it (WPCHECKPOINT_TEST_WP_CLI=<version>) and the step runs on the same condition as the fetch; or a
+	 * variable of the step's env holds it on exactly that condition (${{ <condition> && '…' || '' }}) and the command
+	 * puts that variable in (${NAME}).
+	 *
+	 * @param string $step      The step's text.
+	 * @param string $version   The pinned version.
+	 * @param string $condition The fetch's "if", or '' when it has none.
+	 */
+	private static function carries( string $step, string $version, string $condition ): bool {
+		$word = 'WPCHECKPOINT_TEST_WP_CLI=' . $version . ' ';
+		if ( 1 !== preg_match( '/^ +(?:- )?run: /m', $step, $found, PREG_OFFSET_CAPTURE ) ) {
+			return false;
+		}
+		$head = substr( $step, 0, (int) $found[0][1] );
+		$run  = substr( $step, (int) $found[0][1] );
+		$own  = 1 === preg_match( '/^ +(?:- )?if: (.+)$/m', $head, $if ) ? $if[1] : '';
+		if ( $own === $condition && false !== strpos( $run, $word ) ) {
+			return true;
+		}
+		if ( '' === $condition || ( '' !== $own && $own !== $condition ) ) {
+			return false;
+		}
+		preg_match_all( "/^          ([A-Z_]+): \\$\\{\\{ (.+?) && '([^']*)' \\|\\| '' \\}\\}$/m", $head, $vars, PREG_SET_ORDER );
+		foreach ( $vars as $var ) {
+			if ( $var[2] === $condition && false !== strpos( $var[3], $word ) && false !== strpos( $run, '${' . $var[1] . '}' ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Where a job's steps leave out a WP-CLI it pinned: from the step that fetches a version (sh bin/wp-cli-pinned.sh)
+	 * on, every step that runs tests must start it, unless the job hands that version on as the older one the test of
+	 * the plugin's refusal runs (WPCHECKPOINT_TEST_OLD_WP_CLI=<version>).
+	 *
+	 * @param string $job The job's text.
+	 * @return array{0: string[], 1: string[]} The steps that leave one out, and what was seen of each fetch.
+	 */
+	private static function pinned_left_out( string $job ): array {
+		$problems = array();
+		$seen     = array();
+		$steps    = self::steps( $job );
+		foreach ( $steps as $i => $step ) {
+			if ( 1 !== preg_match( '#^ +(?:- )?run: sh bin/wp-cli-pinned\.sh (\S+)$#m', $step, $pin ) ) {
+				continue;
+			}
+			$version   = $pin[1];
+			$condition = 1 === preg_match( '/^ +(?:- )?if: (.+)$/m', $step, $if ) ? $if[1] : '';
+			if ( false !== strpos( $job, 'WPCHECKPOINT_TEST_OLD_WP_CLI=' . $version . ' ' ) ) {
+				$seen[] = $version . ': the older one';
+				continue;
+			}
+			$carried = 0;
+			foreach ( array_slice( $steps, $i + 1, null, true ) as $j => $later ) {
+				if ( 0 === preg_match( '#bin/test-integration\.sh|npm run test:integration|phpunit#', $later ) ) {
+					continue;
+				}
+				if ( self::carries( $later, $version, $condition ) ) {
+					++$carried;
+				} else {
+					$first      = strtok( trim( $later ), "\n" );
+					$problems[] = "$version left out by step $j: $first";
+				}
+			}
+			$seen[] = $version . ': ' . $carried;
+		}
+		return array( $problems, $seen );
+	}
+
+	public function test_from_the_fetch_of_a_pinned_wp_cli_on_every_step_that_runs_tests_starts_it(): void {
+		$seen = array();
+		foreach ( self::workflows() as $file ) {
+			foreach ( self::jobs( $file ) as $id => $job ) {
+				list( $problems, $fetches ) = self::pinned_left_out( $job );
+				$this->assertSame( array(), $problems, "$file, $id" );
+				if ( array() !== $fetches ) {
+					$seen[ "$file $id" ] = $fetches;
+				}
+			}
+		}
+		// The control: every fetch there is was found, and the steps after it that run tests were looked at.
+		$this->assertSame(
+			array(
+				'ci.yml integration'           => array( '2.12.0: 2' ),
+				'ci.yml integration-wp-cli-2'  => array( '2.12.0: 1', '2.7.1: the older one' ),
+				'ci.yml integration-wordpress' => array( '2.12.0: 2' ),
+			),
+			$seen
+		);
+	}
+
+	public function test_a_step_that_leaves_out_the_pinned_wp_cli_is_found(): void {
+		$fetch = "      - if: matrix.php == '7.4'\n        run: sh bin/wp-cli-pinned.sh 2.12.0\n";
+		$env   = "        env:\n          PIN: \${{ matrix.php == '7.4' && 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 ' || '' }}\n";
+		$suite = "        run: wp sh -c \"\${PIN}sh bin/test-integration.sh\"\n";
+		$step  = "      - name: Tests\n";
+		$cases = array(
+			'carried by the env'               => array( $fetch . $step . $env . $suite, 0 ),
+			'a step before the fetch'          => array( "      - run: sh bin/test-integration.sh\n" . $fetch . $step . $env . $suite, 0 ),
+			'the older one'                    => array( "      - run: sh bin/wp-cli-pinned.sh 2.7.1\n      - run: sh -c 'WPCHECKPOINT_TEST_OLD_WP_CLI=2.7.1 sh bin/test-integration.sh'\n", 0 ),
+			'named, on the same condition'     => array( $fetch . "      - if: matrix.php == '7.4'\n        run: sh -c 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 sh bin/test-integration.sh'\n", 0 ),
+			'named, fetched without condition' => array( "      - run: sh bin/wp-cli-pinned.sh 2.12.0\n      - run: sh -c 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 sh bin/test-integration.sh --group wp-cli'\n", 0 ),
+			'left out'                         => array( $fetch . "      - run: sh bin/test-integration.sh --filter one\n" . $step . $env . $suite, 1 ),
+			'left out by npm'                  => array( $fetch . "      - run: npm run test:integration\n", 1 ),
+			'another version'                  => array( $fetch . $step . str_replace( '2.12.0', '3.0.1', $env ) . $suite, 1 ),
+			'another condition'                => array( $fetch . $step . str_replace( "'7.4'", "'8.3'", $env ) . $suite, 1 ),
+			'the env not put in'               => array( $fetch . $step . $env . "        run: wp sh -c \"sh bin/test-integration.sh\"\n", 1 ),
+			'named, without the condition'     => array( $fetch . "      - run: sh -c 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 sh bin/test-integration.sh'\n", 1 ),
+			'the older one is another version' => array( "      - run: sh bin/wp-cli-pinned.sh 2.12.0\n      - run: sh -c 'WPCHECKPOINT_TEST_OLD_WP_CLI=2.7.1 sh bin/test-integration.sh'\n", 1 ),
+		);
+		foreach ( $cases as $name => $case ) {
+			list( $problems ) = self::pinned_left_out( $case[0] );
+			$this->assertCount( $case[1], $problems, $name . ': ' . implode( '; ', $problems ) );
+		}
+	}
+
 	public function test_every_wordpress_version_of_a_pull_request_runs_the_test_that_needs_the_must_use_plugins_directory_alone_first(): void {
 		$ci    = self::jobs( 'ci.yml' );
 		$suite = array(
-			'integration'           => '      - run: npm run test:integration' . "\n",
+			'integration'           => '      - name: Run the integration suite' . "\n",
 			'integration-multisite' => '      - run: npm run test:integration:multisite' . "\n",
 			'integration-wordpress' => '      - name: Run the integration suite on that WordPress' . "\n",
 		);
@@ -188,9 +366,9 @@ final class WorkflowsTest extends TestCase {
 			$this->assertStringContainsString( $parts[0] . $parts[1], $job, $id );
 		}
 		// The site is of the kind the job's suite runs on, and the older versions' step is checked for its version.
-		$this->assertStringContainsString( "sh -c 'WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --filter ", $ci['integration'] );
+		$this->assertStringContainsString( 'sh -c "${PIN_WP_CLI}WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --filter ', $ci['integration'] );
 		$this->assertStringContainsString( "sh -c 'WP_TESTS_MULTISITE=1 WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --filter ", $ci['integration-multisite'] );
-		$this->assertStringContainsString( 'sh -c "WP_TESTS_MULTISITE=$MULTISITE WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --filter ', $ci['integration-wordpress'] );
+		$this->assertStringContainsString( 'sh -c "${PIN_WP_CLI}WP_TESTS_MULTISITE=$MULTISITE WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --filter ', $ci['integration-wordpress'] );
 		$this->assertSame( 2, substr_count( $ci['integration-wordpress'], "          MULTISITE: \${{ matrix.site == 'multisite' && '1' || '0' }}\n" ) );
 		$this->assertStringContainsString( 'grep -F -q "; WordPress $WPCHECKPOINT_WP_VERSION (" ../wp-checkpoint-test-output/mu-alone.txt', $ci['integration-wordpress'] );
 		// The test the steps name is there.

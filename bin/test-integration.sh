@@ -59,7 +59,9 @@
 #
 # The run says the WP-CLI its tests start (wp --version and where it is), before anything else it says of the test
 # site. WPCHECKPOINT_TEST_WP_CLI=<version> runs them with the pinned phar of that version in place of the container's
-# own wp (bin/wp-cli-pinned.sh <version>, on the host, fetches it once).
+# own wp (bin/wp-cli-pinned.sh <version>, on the host, fetches it once). It then says the WP-CLI older than 2.12 that
+# one test starts to see the plugin's commands refuse (WPCHECKPOINT_TEST_OLD_WP_CLI=<version> names a pinned one; else
+# the container's own wp, when it is that old).
 #
 # Then it says the WordPress test library's version and WordPress's, and does not start unless they are the same
 # (status 78; the reason is at the check below).
@@ -276,6 +278,7 @@ done
 # WPCHECKPOINT_TEST_WP_CLI names a pinned version instead of the container's own: the phar bin/wp-cli-pinned.sh
 # fetched into the test output directory, checked again here (its SHA-512) and put first on the PATH. Not there, not
 # the pinned content, or not saying that version: the run does not start.
+OWN_WP=$(command -v wp 2>/dev/null || true)
 if [ -n "${WPCHECKPOINT_TEST_WP_CLI:-}" ]; then
 	PINNED=$(sh "$PLUGIN/bin/wp-cli-pinned.sh" --verify "$WPCHECKPOINT_TEST_WP_CLI" "$OUTPUT") || exit 1
 	PATH="$PINNED:$PATH"
@@ -292,6 +295,39 @@ if WP=$(command -v wp 2>/dev/null) && [ -n "$WP" ]; then
 else
 	echo "WP-CLI of this run: none (no wp on the PATH)." >&2
 fi
+
+# A WP-CLI older than 2.12, for the test that the plugin's commands refuse to run under it (WpCliMinimumTest), handed
+# to the tests as WPCHECKPOINT_TEST_OLD_WP and said here. WPCHECKPOINT_TEST_OLD_WP_CLI names a pinned version (checked
+# as above: not there, not the pinned content, not saying that version, or not older than 2.12, and the run does not
+# start); without it, the container's own wp when that is older than 2.12 (the PHP 7.4 image's 2.7.1), as it was before
+# a pinned one went first on the PATH. None: that test is skipped, or fails where WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1.
+WPCHECKPOINT_TEST_OLD_WP=""
+if [ -n "${WPCHECKPOINT_TEST_OLD_WP_CLI:-}" ]; then
+	OLD_DIR=$(sh "$PLUGIN/bin/wp-cli-pinned.sh" --verify "$WPCHECKPOINT_TEST_OLD_WP_CLI" "$OUTPUT") || exit 1
+	WPCHECKPOINT_TEST_OLD_WP="$OLD_DIR/wp"
+elif [ -n "$OWN_WP" ]; then
+	WPCHECKPOINT_TEST_OLD_WP=$OWN_WP
+fi
+if [ -n "$WPCHECKPOINT_TEST_OLD_WP" ]; then
+	OLD_SAID=$("$WPCHECKPOINT_TEST_OLD_WP" --version 2>/dev/null | sed -n '/^WP-CLI /{p;q;}')
+	OLD_VERSION=${OLD_SAID#WP-CLI }
+	if [ -n "$OLD_VERSION" ] && php -r 'exit( version_compare( $argv[1], "2.12.0", "<" ) ? 0 : 1 );' "$OLD_VERSION"; then
+		echo "Older WP-CLI of this run: $OLD_SAID ($WPCHECKPOINT_TEST_OLD_WP)" >&2
+	elif [ -n "${WPCHECKPOINT_TEST_OLD_WP_CLI:-}" ]; then
+		echo "The pinned WP-CLI $WPCHECKPOINT_TEST_OLD_WP_CLI was asked for as one older than 2.12, and it says ${OLD_SAID:-nothing}; the run does not start." >&2
+		exit 1
+	else
+		WPCHECKPOINT_TEST_OLD_WP=""
+	fi
+fi
+if [ -z "$WPCHECKPOINT_TEST_OLD_WP" ]; then
+	if [ -n "$OWN_WP" ]; then
+		echo "Older WP-CLI of this run: none (the container's own wp is not older than 2.12, and WPCHECKPOINT_TEST_OLD_WP_CLI names none)." >&2
+	else
+		echo "Older WP-CLI of this run: none (no wp of the container's own, and WPCHECKPOINT_TEST_OLD_WP_CLI names none)." >&2
+	fi
+fi
+export WPCHECKPOINT_TEST_OLD_WP
 
 # The WordPress test library is the one of the WordPress the tests load, or the run does not start (status 78): a
 # library of another version tests another WordPress than the one that is there (a newer library puts the options

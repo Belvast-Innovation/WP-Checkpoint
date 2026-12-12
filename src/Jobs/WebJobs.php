@@ -414,6 +414,18 @@ final class WebJobs implements RunnerRepository {
 	}
 
 	/**
+	 * Whether a run made without WordPress takes on a job, by its row alone: it holds the site, it is queued, running
+	 * or paused, and it waits for no answer. What acquire() asks of the row before the evidence of the files (here())
+	 * and the claim; a refusal of an older WP-CLI reads it to say what comes next (Cli\WpCliVersion).
+	 *
+	 * @param Job $job Job.
+	 * @return bool
+	 */
+	public static function takes_on( Job $job ): bool {
+		return in_array( $job->status, array( Job::QUEUED, Job::RUNNING, Job::PAUSED ), true ) && ! $job->awaiting_answer() && Job::SITE_UNTOUCHED !== $job->site_state;
+	}
+
+	/**
 	 * Take a job that holds the site, on the evidence (here()): the claim's statement, with who manages it as read,
 	 * the mark the maintenance file carries, and no write of a run in WordPress in the last GRACE_SECONDS: the cut-off is
 	 * read from the database's clock before (now(): local time when it cannot be read), and compared in the statement
@@ -425,7 +437,7 @@ final class WebJobs implements RunnerRepository {
 	 */
 	public function acquire( int $id, int $lease = JobRepository::LOCK_SECONDS ) {
 		$job = $this->find( $id );
-		if ( null === $job || ! in_array( $job->status, array( Job::QUEUED, Job::RUNNING, Job::PAUSED ), true ) || $job->awaiting_answer() || Job::SITE_UNTOUCHED === $job->site_state || '' !== $this->here( $job ) ) {
+		if ( null === $job || ! self::takes_on( $job ) || '' !== $this->here( $job ) ) {
 			return null;
 		}
 		// Read before the claim, so that a failure to read it leaves no lease behind: a claim that counts no takeover
