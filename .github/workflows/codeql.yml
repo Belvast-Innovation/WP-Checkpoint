@@ -20,9 +20,9 @@ permissions:
 
 jobs:
   analyze:
-    # The rules of main require a check of this name, to the letter ("Analyze (actions)"): under another name, or with
-    # a condition or a list of paths that leaves a pull request out, that pull request could never be merged
-    # (tests/unit/Tooling/WorkflowsTest.php).
+    # The rules of main require the checks of this name for each language, to the letter ("Analyze (actions)",
+    # "Analyze (javascript-typescript)"): under another name, or with a condition or a list of paths that leaves a pull
+    # request out, that pull request could never be merged (tests/unit/Tooling/WorkflowsTest.php).
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
     # An analysis takes about a minute.
