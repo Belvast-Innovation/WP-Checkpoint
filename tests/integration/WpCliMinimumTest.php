@@ -52,15 +52,24 @@ final class WpCliMinimumTest extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Run a WP-CLI on the test site: exit status, standard output, standard error (read apart).
+	 * Run a WP-CLI on the test site as the kind of site the suite runs on (as CliHeldGuardTest's wp_watched(): the test
+	 * site's wp-config.php is a single site's whatever the suite runs as, so in a multisite run the constants of a
+	 * network are defined before WordPress loads, and the process finds the network's storage directory): exit status,
+	 * standard output, standard error (read apart).
 	 *
 	 * @param string $wp      The wp command.
 	 * @param string ...$args Arguments.
 	 * @return array{0: int, 1: string, 2: string}
 	 */
 	private function run_wp( string $wp, string ...$args ): array {
+		$before = array( $wp, '--path=' . ABSPATH );
+		if ( is_multisite() && array( '--version' ) !== $args ) {
+			$network  = get_network();
+			$before[] = '--url=' . $network->domain . $network->path;
+			$before[] = '--exec=define( "MULTISITE", true ); define( "SUBDOMAIN_INSTALL", false ); define( "DOMAIN_CURRENT_SITE", ' . var_export( $network->domain, true ) . ' ); define( "PATH_CURRENT_SITE", ' . var_export( $network->path, true ) . ' ); define( "SITE_ID_CURRENT_SITE", ' . (int) $network->id . ' ); define( "BLOG_ID_CURRENT_SITE", ' . (int) $network->site_id . ' );';
+		}
 		$pipes   = array();
-		$process = proc_open( array_merge( array( $wp, '--path=' . ABSPATH ), $args ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes );
+		$process = proc_open( array_merge( $before, $args ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes );
 		$this->assertIsResource( $process );
 		$out = (string) stream_get_contents( $pipes[1] );
 		$err = (string) stream_get_contents( $pipes[2] );
