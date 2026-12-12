@@ -7,6 +7,7 @@
 
 namespace WPCheckpoint\Files;
 
+use WPCheckpoint\Support\Listing;
 use WPCheckpoint\Support\Paths;
 
 defined( 'ABSPATH' ) || exit;
@@ -30,7 +31,7 @@ final class ScanRoots {
 	 * @param string[]              $groups      Content groups (subset of GROUPS).
 	 * @param string                $storage_dir The plugin's storage directory, never scanned.
 	 * @param array<string, string> $overrides   Group => absolute directory (tests); defaults come from WordPress.
-	 * @return array{roots: array<int, array{group: string, path: string, prefix: string, skip: string[], also_skip: string[], collide: string[], hold: string[], refuse: string}>, warnings: string[], states: array<string, string>, sources: array<string, string>}
+	 * @return array{roots: array<int, array{group: string, path: string, prefix: string, skip: string[], also_skip: string[], collide: string[], hold: string[], refuse: string}>, warnings: string[], states: array<string, string>, sources: array<string, string>, unseen: string[]}
 	 */
 	public static function resolve( array $groups, string $storage_dir = '', array $overrides = array() ): array {
 		return self::resolve_dirs( array_merge( self::wordpress_directories(), $overrides ), $groups, $storage_dir );
@@ -43,7 +44,7 @@ final class ScanRoots {
 	 * @param array<string, string> $dirs        Directories.
 	 * @param string[]              $groups      Content groups (subset of GROUPS).
 	 * @param string                $storage_dir The plugin's storage directory, never scanned.
-	 * @return array{roots: array<int, array{group: string, path: string, prefix: string, skip: string[], also_skip: string[], collide: string[], hold: string[], refuse: string}>, warnings: string[], states: array<string, string>, sources: array<string, string>}
+	 * @return array{roots: array<int, array{group: string, path: string, prefix: string, skip: string[], also_skip: string[], collide: string[], hold: string[], refuse: string}>, warnings: string[], states: array<string, string>, sources: array<string, string>, unseen: string[]}
 	 */
 	public static function resolve_dirs( array $dirs, array $groups, string $storage_dir = '' ): array {
 		$warnings = array();
@@ -51,6 +52,7 @@ final class ScanRoots {
 		$others   = array();
 		$states   = array();
 		$sources  = array();
+		$unseen   = array();
 		foreach ( self::GROUPS as $group ) {
 			$path = rtrim( Paths::normalize( (string) $dirs[ $group ] ), '/' );
 			if ( ! in_array( $group, $groups, true ) ) {
@@ -63,9 +65,17 @@ final class ScanRoots {
 				$sources[ $group ] = $path; // Where this site has the group, whether or not it is there now.
 			}
 			if ( '' === $path || ! is_dir( $path ) ) {
-				$warnings[] = 'The directory of the "' . $group . '" group does not exist and was not backed up.';
 				// Not there by positive evidence, or not read: which of the two the backup's manifest says of the group.
-				$states[ $group ] = Paths::positively_gone( $path ) ? self::ABSENT : self::UNREAD;
+				$kind             = '' === $path ? Listing::OTHER : Listing::kind( $path );
+				$states[ $group ] = Listing::GONE === $kind ? self::ABSENT : self::UNREAD;
+				if ( Listing::UNKNOWN === $kind ) {
+					// Not something else at its path, not gone: it cannot be looked at. The scan names it as a group whose
+					// own directory could not be read (FileScanStep, FileScanner::unseen_roots()).
+					$unseen[]   = $group;
+					$warnings[] = 'The directory of the "' . $group . '" group cannot be looked at and was not backed up.';
+				} else {
+					$warnings[] = 'The directory of the "' . $group . '" group does not exist and was not backed up.';
+				}
 				continue;
 			}
 			$chosen[ $group ] = $path;
@@ -177,6 +187,7 @@ final class ScanRoots {
 			'states'   => $states,
 			'sources'  => $sources,
 			'warnings' => $warnings,
+			'unseen'   => $unseen,
 		);
 	}
 

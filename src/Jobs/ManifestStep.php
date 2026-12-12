@@ -432,15 +432,17 @@ final class ManifestStep implements Step {
 				throw new \RuntimeException( 'The list of unreadable paths could not be opened.' );
 			}
 			try {
-				$read   = 0;
-				$total  = 0;
-				$listed = 0;
-				while ( $read < $bytes && $listed < Manifest::MAX_UNREAD_PATHS ) {
+				$read  = 0;
+				$total = 0;
+				$lines = 0;
+				// No more lines than paths may be listed, whatever is skipped: the reading is bounded by the caps.
+				while ( $read < $bytes && $lines < Manifest::MAX_UNREAD_PATHS ) {
 					// A line holds one JSON string of a path; a path longer than any is not listed (it is in "more").
 					$line = stream_get_line( $handle, 8 * Manifest::MAX_STRING + 2, "\n" );
 					if ( false === $line ) {
 						throw new \RuntimeException( 'The list of unreadable paths could not be read.' );
 					}
+					++$lines;
 					$read += strlen( $line ) + 1;
 					$p     = json_decode( $line, true );
 					if ( ! is_string( $p ) ) {
@@ -454,7 +456,6 @@ final class ManifestStep implements Step {
 					}
 					$paths[] = $p;
 					$total  += strlen( $p );
-					++$listed;
 				}
 			} finally {
 				fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- see above.

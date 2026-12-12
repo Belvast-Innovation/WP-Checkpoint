@@ -144,6 +144,14 @@ final class FileScanner {
 	private $unread;
 
 	/**
+	 * Listings of directories already made in this unit for Listing::kind() (of a name it cannot look at, whose
+	 * directory it lists to see whether the name is gone): each directory once per unit, however many such names.
+	 *
+	 * @var array<string, array<int, string>|null>
+	 */
+	private $listings = array();
+
+	/**
 	 * Per root: the skipped directories by comparison key. 'skip' and 'also' as SKIP, by Links::key() (the real
 	 * path, or the spelling when it does not resolve); 'collide' as COLLIDE, by the real path of the directory the
 	 * entry is in and the entry's own name (never where a link of that name leads).
@@ -287,7 +295,8 @@ final class FileScanner {
 				$this->warn( $state, 'invalid_patterns', 'An exclusion pattern could not be used: ' . $glob );
 			}
 		}
-		$handled = 0;
+		$handled        = 0;
+		$this->listings = array(); // A unit's own: a listing made in an earlier unit may be out of date.
 		while ( $handled < self::UNIT_ENTRIES ) {
 			if ( array() === $state['stack'] ) {
 				if ( (int) $state['root'] >= count( $this->roots ) ) {
@@ -561,7 +570,7 @@ final class FileScanner {
 			}
 			return $frame;
 		}
-		$kind = Listing::kind( $abs );
+		$kind = Listing::kind( $abs, $this->listings );
 		if ( Listing::REGULAR !== $kind ) {
 			if ( Listing::UNKNOWN === $kind ) {
 				// Listed, and not to be looked at: not one that went away since the listing.
@@ -665,6 +674,22 @@ final class FileScanner {
 	 */
 	private function archive_path( array $root, string $rel ): string {
 		return '' === $rel ? $root['prefix'] : $root['prefix'] . '/' . $rel;
+	}
+
+	/**
+	 * Name the groups whose own directory could not be looked at when the roots were resolved (ScanRoots's "unseen":
+	 * they get no root, so the scan never comes to them): each is a group whose directory could not be read, and its
+	 * path is not in the backup. Called once, as the scan starts.
+	 *
+	 * @param array<string, mixed> $state  State (updated).
+	 * @param string[]             $groups Groups.
+	 * @return void
+	 */
+	public function unseen_roots( array &$state, array $groups ): void {
+		foreach ( $groups as $group ) {
+			$this->record( $state, 'unreadable', ScanRoots::prefix( (string) $group ) );
+			$this->unread_root( $state, (string) $group );
+		}
 	}
 
 	/**

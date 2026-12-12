@@ -149,6 +149,19 @@ final class ManifestUnreadTest extends TestCase {
 	}
 
 	/**
+	 * Lines that are not listed (a path longer than any the manifest takes) count toward the caps: the reading stops
+	 * there, it does not go on through the list for a path it can take.
+	 */
+	public function test_no_more_lines_are_read_than_paths_could_be_listed(): void {
+		$paths = array_fill( 0, Manifest::MAX_UNREAD_PATHS, 'wp-content/' . str_repeat( 'x', Manifest::MAX_STRING ) );
+		$paths[] = 'wp-content/after.txt';
+		$this->scanned( $paths );
+		$unread = ManifestStep::unread( $this->work )['unread'];
+		$this->assertSame( array(), $unread['paths'] );
+		$this->assertSame( Manifest::MAX_UNREAD_PATHS + 1, $unread['more'] );
+	}
+
+	/**
 	 * However long the list, taking the manifest's part of it holds a bounded part of it in memory: the caps, not the
 	 * list (a list of 400,000 paths, about 16 MB, read within 4 MB).
 	 */

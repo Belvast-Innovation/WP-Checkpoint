@@ -211,6 +211,50 @@ final class FileScanStepTest extends JobTestCase {
 	}
 
 	/**
+	 * A scan an earlier version began (its checkpoint without the list of unreadable paths) and this one finishes: what
+	 * it read before the update is not in the list, so the summary says nothing of the list and the manifest does not
+	 * call the backup complete. The control: the same scan begun here says it.
+	 */
+	public function test_a_scan_an_earlier_version_began_does_not_say_how_many_entries_it_could_not_read(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		global $wpdb;
+		$closed = sprintf( '%s/wp-content/uploads/2024/f%04d.txt', $this->site, 0 );
+		chmod( $closed, 0000 );
+		try {
+			$this->types->add( new FixtureJobType( 'scan-only', array( $this->step() ) ) );
+			$run = function ( bool $as_before ): Job {
+				global $wpdb;
+				$job    = $this->repo->create( 'scan-only' );
+				$result = $this->runner( 1 )->tick( $job->id, $this->now );
+				$this->assertSame( TickResult::MORE, $result->status, 'the scan spans ticks' );
+				if ( $as_before ) {
+					$table  = $wpdb->prefix . 'wpcheckpoint_jobs';
+					$cursor = json_decode( (string) $wpdb->get_var( $wpdb->prepare( "SELECT cursor_json FROM `{$table}` WHERE id = %d", $job->id ) ), true ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+					$this->assertSame( 1, $cursor['scan']['unread_paths'], 'the control: the unreadable file was read before the update' );
+					unset( $cursor['unread'], $cursor['scan']['unread_paths'], $cursor['scan']['unread_roots'] );
+					$this->assertSame( 1, $wpdb->update( $table, array( 'cursor_json' => wp_json_encode( $cursor ) ), array( 'id' => $job->id ) ) );
+				}
+				for ( $ticks = 1; TickResult::MORE === $result->status && $ticks < 200; $ticks++ ) {
+					$result = $this->runner( 3 )->tick( $job->id, $this->now );
+				}
+				$this->assertSame( TickResult::COMPLETED, $result->status );
+				return $this->repo->find( $job->id );
+			};
+			$now = $run( false );
+			$this->assertSame( 1, $this->summary_of( $now )['unread']['count'] );
+			$this->assertSame( 1, \WPCheckpoint\Jobs\ManifestStep::unread( Residue::work_dir( $now->storage_path, $now->id ) )['unread']['count'] );
+
+			$before  = $run( true );
+			$summary = $this->summary_of( $before );
+			$this->assertArrayNotHasKey( 'unread', $summary, 'not "none": not known' );
+			$this->assertSame( 1, $summary['counts']['unreadable'], 'the control: it was found' );
+			$this->assertSame( array(), \WPCheckpoint\Jobs\ManifestStep::unread( Residue::work_dir( $before->storage_path, $before->id ) ), 'the manifest says nothing of it' );
+		} finally {
+			chmod( $closed, 0600 );
+		}
+	}
+
+	/**
 	 * The scan's summary of a job.
 	 *
 	 * @return array<string, mixed>

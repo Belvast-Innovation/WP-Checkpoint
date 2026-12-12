@@ -120,10 +120,12 @@ final class Listing {
 	 * What a name a listing gave is: DIR, FILE, LINK (not followed), OTHER (a special file), GONE (positively not
 	 * there any more) or UNKNOWN (it cannot be looked at, and nothing says it is gone).
 	 *
-	 * @param string $path The directory listed and the name.
+	 * @param string                                 $path     The directory listed and the name.
+	 * @param array<string, array<int, string>|null> $listings Listings by directory, reused across calls (Paths::positively_gone()):
+	 *                                                         a caller asking of many names of one directory lists it once.
 	 * @return string
 	 */
-	public static function kind( string $path ): string {
+	public static function kind( string $path, array &$listings = array() ): string {
 		clearstatcache( true, $path );
 		$type = @filetype( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see the class.
 		if ( 'dir' === $type ) {
@@ -138,7 +140,7 @@ final class Listing {
 		if ( false !== $type ) {
 			return self::OTHER;
 		}
-		return Paths::positively_gone( $path ) ? self::GONE : self::UNKNOWN;
+		return Paths::positively_gone( $path, $listings ) ? self::GONE : self::UNKNOWN;
 	}
 
 	/**
@@ -151,6 +153,9 @@ final class Listing {
 	 * @return bool
 	 */
 	public static function enterable( string $dir ): bool {
+		if ( '' === $dir ) {
+			return false; // As of(): no directory named is none to enter (not the root of the file system).
+		}
 		$dot = rtrim( $dir, '/\\' ) . DIRECTORY_SEPARATOR . '.';
 		clearstatcache( true, $dot );
 		return false !== @stat( $dot ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see the class.

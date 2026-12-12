@@ -3,6 +3,7 @@
 namespace WPCheckpoint\Tests\Unit\Support;
 
 use WPCheckpoint\Support\Listing;
+use WPCheckpoint\Tests\Fixtures\ExpectedPath;
 use WPCheckpoint\Tests\Fixtures\Permissions;
 use WPCheckpoint\Tests\Fixtures\Sandbox;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase;
@@ -124,5 +125,19 @@ final class ListingTest extends TestCase {
 			$this->assertSame( $enterable, Listing::enterable( $dir . '/' ), decoct( $mode ) . ' with a trailing slash' );
 		}
 		$this->assertFalse( Listing::enterable( $this->root . '/missing' ) );
+		$this->assertFalse( Listing::enterable( '' ), 'no directory named is none to enter' );
+	}
+
+	public function test_names_of_one_directory_are_told_with_one_listing_of_it(): void {
+		Permissions::require_enforced();
+		mkdir( $this->root . '/shut' );
+		touch( $this->root . '/shut/a' );
+		touch( $this->root . '/shut/b' );
+		$this->close( $this->root . '/shut', 0644 );
+		$listings = array();
+		$this->assertSame( Listing::UNKNOWN, Listing::kind( $this->root . '/shut/a', $listings ) );
+		$this->assertArrayHasKey( ExpectedPath::slashed( $this->root, 'shut' ), $listings, 'the directory was listed for it' );
+		$listings[ $this->root . '/shut' ] = array( '.', '..' ); // As if listed without b: the listing given is the one used.
+		$this->assertSame( Listing::GONE, Listing::kind( $this->root . '/shut/b', $listings ) );
 	}
 }

@@ -568,6 +568,42 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertFileDoesNotExist( $this->dirs['plugins'] . '/after-export-plugins.txt', 'the control: the other groups were restored' );
 	}
 
+	/**
+	 * A group's directory that cannot be looked at at all (the directory it is in lists but cannot be entered), through
+	 * the export's own resolution of its roots: a run nobody attends stops; an attended one names it as not in the
+	 * backup, which is then incomplete (never complete without having read it).
+	 */
+	public function test_a_group_whose_directory_cannot_be_looked_at_stops_a_run_nobody_attends_and_makes_the_backup_incomplete(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		$hidden = dirname( $this->dirs['other-content'] ) . '/hidden';
+		mkdir( $hidden );
+		rename( $this->dirs['uploads'], $hidden . '/uploads' );
+		$this->dirs['uploads'] = $hidden . '/uploads';
+		chmod( $hidden, 0644 );
+		try {
+			$this->assertFalse( is_dir( $this->dirs['uploads'] ), 'the control: it cannot be looked at' );
+			$nobody = $this->export_started( true, null, ExportOptions::UNATTENDED );
+			$base   = $this->real_export();
+		} finally {
+			chmod( $hidden, 0700 );
+		}
+		$this->assertSame( Job::FAILED, $nobody->status, 'a run nobody attends does not leave out a whole group' );
+		$this->assertStringContainsString( 'The directory of the uploads content group cannot be read', (string) $nobody->last_error );
+		$this->assertStringContainsString( '--exclude-group=uploads.', (string) $nobody->last_error );
+
+		$manifest = Manifest::from_json( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $base . '.manifest.json' ) );
+		$this->assertSame( Manifest::GROUP_UNREAD, $manifest->group_states_declared()['uploads'] );
+		$this->assertSame(
+			array(
+				'count' => 1,
+				'paths' => array( 'wp-content/uploads' ),
+				'more'  => 0,
+			),
+			$manifest->unread(),
+			'incomplete, and what is not in it'
+		);
+	}
+
 	public function test_must_use_plugins_under_a_name_of_their_own_are_asked_about_and_kept(): void {
 		$content = $this->dirs['other-content'];
 		rename( $content . '/mu-plugins', $content . '/my-mu' );

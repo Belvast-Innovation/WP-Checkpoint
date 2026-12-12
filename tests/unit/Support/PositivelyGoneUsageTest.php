@@ -28,7 +28,6 @@ final class PositivelyGoneUsageTest extends TestCase {
 
 	/** File => array( calls, callables ). */
 	const CALLERS = array(
-		'src/Files/ScanRoots.php'         => array( 1, 0 ), // A group that gets no root: absent only when positively gone, else "not read", which the restore asks about.
 		'src/Jobs/HeldSite.php'           => array( 1, 0 ),
 		'src/Jobs/JobRepository.php'      => array( 1, 0 ),
 		'src/Jobs/PreviousAttempt.php'    => array( 1, 0 ),
@@ -45,8 +44,9 @@ final class PositivelyGoneUsageTest extends TestCase {
 		'src/Support/Deleter.php'         => array( 2, 0 ),
 		'src/Support/Directories.php'     => array( 4, 0 ),
 		// Listing::kind(): a listed name it cannot look at is GONE only when positively gone, else UNKNOWN, which every
-		// caller takes as unreadable (FileScanner, whose root that is no directory asks through it, the restore's copy
-		// of this plugin, the swap check of it).
+		// caller takes as unreadable (FileScanner and ScanRoots, whose group directory that is no directory is absent only
+		// when positively gone and else "not read", which the restore asks about; the restore's copy of this plugin, the
+		// swap check of it).
 		'src/Support/Listing.php'         => array( 1, 0 ),
 	);
 

@@ -65,6 +65,13 @@ final class FileScanStep implements Step {
 	private $unscanned = array();
 
 	/**
+	 * The groups whose directory could not be looked at when the roots were resolved (ScanRoots's "unseen").
+	 *
+	 * @var string[]
+	 */
+	private $unseen = array();
+
+	/**
 	 * Where this site has each group to back up, group => directory (ScanRoots::resolve()'s "sources").
 	 *
 	 * @var array<string, string>
@@ -145,7 +152,9 @@ final class FileScanStep implements Step {
 	 *
 	 * @param JobContext $context Context.
 	 * @return StepResult
-	 * @throws TransientFailure When the index cannot be written (disk full, directory gone).
+	 * @throws TransientFailure When the index or the list of unreadable paths cannot be written (disk full, directory gone).
+	 * @throws \Throwable What opening the list of unreadable paths throws (WorkLost when it is shorter than recorded),
+	 *                    after the index is closed.
 	 */
 	public function run( JobContext $context ): StepResult {
 		if ( $this->from_plan ) {
@@ -156,6 +165,7 @@ final class FileScanStep implements Step {
 			$this->root_warnings = $resolved['warnings'];
 			$this->unscanned     = $resolved['states'];
 			$this->sources       = $resolved['sources'];
+			$this->unseen        = $resolved['unseen'];
 			$this->exclusions    = new Exclusions( isset( $plan['exclusions'] ) && is_array( $plan['exclusions'] ) ? array_map( 'strval', $plan['exclusions'] ) : array() );
 		}
 		$cursor = $context->cursor();
@@ -167,8 +177,10 @@ final class FileScanStep implements Step {
 		}
 		$state  = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ? $cursor['scan'] : FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT );
 		$length = isset( $cursor['bytes'] ) ? (int) $cursor['bytes'] : 0;
-		// A scan a version before this began has no unread file: it starts here, with what is recorded from now on.
-		$unread_length = isset( $cursor['unread'] ) ? (int) $cursor['unread'] : 0;
+		// A scan a version before this began kept no list of the paths it could not read: the list starts empty here and
+		// what it read before is not in it, so the summary says nothing of the list (null in the cursor, to the end).
+		$legacy        = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) && ( ! array_key_exists( 'unread', $cursor ) || null === $cursor['unread'] );
+		$unread_length = $legacy ? 0 : (int) ( $cursor['unread'] ?? 0 );
 		$path          = $context->work_path() . DIRECTORY_SEPARATOR . Manifest::FILES_INDEX;
 		$handle        = $this->open_index( $path, $length );
 		try {
@@ -198,6 +210,11 @@ final class FileScanStep implements Step {
 		$scanner = new FileScanner( $this->roots, $this->exclusions, PHP_INT_SIZE, $this->chunk_bytes, $options );
 		$since   = 0;
 		try {
+			if ( ! isset( $cursor['scan'] ) ) {
+				// As the scan starts (again from nothing after a tick that died before its first checkpoint, the list
+				// cut back to nothing): the groups the resolution of the roots could not look at.
+				$scanner->unseen_roots( $state, $this->unseen );
+			}
 			while ( empty( $state['done'] ) ) {
 				$written        = 0;
 				$state          = $scanner->scan_unit(
@@ -221,22 +238,20 @@ final class FileScanStep implements Step {
 				$cursor         = array(
 					'scan'   => $state,
 					'bytes'  => $length,
-					'unread' => $unread_length,
+					'unread' => $legacy ? null : $unread_length,
 				);
+				// Every length the cursor records is on disk before the cursor is (committed ≤ actual).
 				if ( ! empty( $state['done'] ) ) {
+					self::flush( $handle, $unread );
 					break;
 				}
 				if ( $context->should_checkpoint( $since ) ) {
-					if ( ! fflush( $handle ) ) {
-						throw new TransientFailure( 'The file index could not be flushed.' );
-					}
-					if ( ! fflush( $unread ) ) {
-						throw new TransientFailure( 'The list of unreadable paths could not be flushed.' );
-					}
+					self::flush( $handle, $unread );
 					$context->checkpoint( $cursor, $this->percent( $state ), $this->message( $state ) );
 					$since = 0;
 				}
 				if ( $context->should_stop() ) {
+					self::flush( $handle, $unread );
 					return StepResult::progress( $cursor, $this->percent( $state ), $this->message( $state ) );
 				}
 			}
@@ -244,9 +259,26 @@ final class FileScanStep implements Step {
 			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own index.
 			fclose( $unread ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own work file.
 		}
-		$this->write_summary( $context->work_path() . DIRECTORY_SEPARATOR . self::SUMMARY, $state, $unread_length );
+		$this->write_summary( $context->work_path() . DIRECTORY_SEPARATOR . self::SUMMARY, $state, $legacy ? null : $unread_length );
 		$this->log_summary( $context, $state );
 		return StepResult::done( $this->message( $state ) );
+	}
+
+	/**
+	 * Flush the index and the list of unreadable paths.
+	 *
+	 * @param resource $handle The index.
+	 * @param resource $unread The list.
+	 * @return void
+	 * @throws TransientFailure When either cannot be flushed.
+	 */
+	private static function flush( $handle, $unread ): void {
+		if ( ! fflush( $handle ) ) {
+			throw new TransientFailure( 'The file index could not be flushed.' );
+		}
+		if ( ! fflush( $unread ) ) {
+			throw new TransientFailure( 'The list of unreadable paths could not be flushed.' );
+		}
 	}
 
 	/**
@@ -317,17 +349,13 @@ final class FileScanStep implements Step {
 	 *
 	 * @param string               $path          Summary path.
 	 * @param array<string, mixed> $state         Final scanner state.
-	 * @param int                  $unread_length Length of the UNREAD file.
+	 * @param int|null             $unread_length Length of the UNREAD file; null for a scan a version before this one
+	 *                                            began, whose list misses what it read before: then nothing is said.
 	 * @return void
 	 * @throws TransientFailure When the summary cannot be written.
 	 */
-	private function write_summary( string $path, array $state, int $unread_length ): void {
+	private function write_summary( string $path, array $state, ?int $unread_length ): void {
 		$summary = array(
-			// Every path recorded as unreadable: how many, and the length of the UNREAD file they are in.
-			'unread'                  => array(
-				'count' => (int) ( $state['unread_paths'] ?? 0 ),
-				'bytes' => $unread_length,
-			),
 			// The groups whose own directory could not be read (the review's rule for a run nobody attends).
 			'unread_roots'            => isset( $state['unread_roots'] ) && is_array( $state['unread_roots'] ) ? array_values( array_map( 'strval', $state['unread_roots'] ) ) : array(),
 			'counts'                  => $state['counts'],
@@ -347,6 +375,13 @@ final class FileScanStep implements Step {
 			'group_sources'           => $this->sources,
 			'exclusions'              => $this->exclusions->globs(),
 		);
+		if ( null !== $unread_length ) {
+			// Every path recorded as unreadable: how many, and the length of the UNREAD file they are in.
+			$summary['unread'] = array(
+				'count' => (int) ( $state['unread_paths'] ?? 0 ),
+				'bytes' => $unread_length,
+			);
+		}
 		$json = wp_json_encode( $summary, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
 		if ( ! is_string( $json ) || false === @file_put_contents( $path, $json ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- small file in the job's own work directory; failure is thrown.
 			throw new TransientFailure( 'The scan summary could not be written.' );
