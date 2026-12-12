@@ -135,6 +135,58 @@ final class BackupStoreTest extends TestCase {
 		$this->assertNull( $this->store()->details( self::OLDER, array() ) );
 	}
 
+	/**
+	 * The manifest of the fixture with files.unread set (null: without it, as one made before it was recorded).
+	 *
+	 * @param array<string, mixed>|null $unread files.unread.
+	 */
+	private function with_unread( $unread, string $base = self::BASE ): void {
+		$manifest = json_decode( (string) file_get_contents( $this->builder->manifest_path ), true );
+		unset( $manifest['files']['unread'] );
+		if ( null !== $unread ) {
+			$manifest['files']['unread'] = $unread;
+		}
+		file_put_contents( $this->dir . '/' . $base . '.manifest.json', json_encode( $manifest, JSON_UNESCAPED_SLASHES ) );
+	}
+
+	public function test_a_backup_says_whether_it_is_incomplete_and_what_is_not_in_it_and_the_newest_is_found(): void {
+		$this->with_unread( null );
+		$this->assertNull( $this->store()->page( 1, 10, array() )['items'][0]['unread'], 'not said: not "complete"' );
+		$this->assertNull( $this->store()->newest_incomplete() );
+		$this->assertSame( array(), $this->store()->details( self::BASE, array() )['unread_paths'] );
+
+		$this->with_unread(
+			array(
+				'count' => 3,
+				'paths' => array( 'wp-content/uploads/locked' ),
+				'more'  => 2,
+			)
+		);
+		$this->assertSame( 3, $this->store()->page( 1, 10, array() )['items'][0]['unread'] );
+		$details = $this->store()->details( self::BASE, array() );
+		$this->assertSame( array( 'wp-content/uploads/locked' ), $details['unread_paths'] );
+		$this->assertSame( 2, $details['unread_more'] );
+		$this->assertSame(
+			array(
+				'base'  => self::BASE,
+				'count' => 3,
+			),
+			$this->store()->newest_incomplete()
+		);
+
+		// Only the newest: an older incomplete one behind a complete one is not news.
+		$this->with_unread(
+			array(
+				'count' => 0,
+				'paths' => array(),
+				'more'  => 0,
+			),
+			'example-20991231-235959-ffff'
+		);
+		$this->assertNull( $this->store()->newest_incomplete() );
+		$this->assertSame( 0, $this->store()->page( 1, 10, array() )['items'][0]['unread'], 'the control: the newest is listed first and complete' );
+	}
+
 	public function test_details_say_nothing_that_identifies_the_site_or_the_server(): void {
 		$details = $this->store()->details( self::BASE, array() );
 		$this->assertSame( array( 'charset', 'collate', 'locale', 'multisite', 'php_version', 'table_prefix', 'wp_version' ), self::sorted_keys( $details['site'] ) );

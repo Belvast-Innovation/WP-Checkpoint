@@ -216,7 +216,73 @@ final class BackupsControllerTest extends JobTestCase {
 	public function test_a_backup_request_with_bad_options_is_refused_and_starts_nothing(): void {
 		$this->assertSame( 400, $this->post( 'backups', array( 'contents' => 'everything' ) )->get_status() );
 		$this->assertSame( 400, $this->post( 'backups', array( 'exclude_tables' => array( 'a' ), 'include_tables' => array( 'a' ) ) )->get_status() );
+		$this->assertSame( 400, $this->post( 'backups', array( 'exclude_groups' => array( 'cache' ) ) )->get_status(), 'not a content group' );
+		$this->assertSame( 400, $this->post( 'backups', array( 'contents' => 'database', 'exclude_groups' => array( 'uploads' ) ) )->get_status(), 'no files to leave a group out of' );
 		$this->assertSame( array(), Plugin::instance()->jobs()->list_jobs() );
+	}
+
+	public function test_a_content_group_is_left_out_of_a_backup_by_name(): void {
+		$response = $this->post( 'backups', array( 'exclude_groups' => array( 'uploads', 'themes' ) ) );
+		$this->assertSame( 201, $response->get_status() );
+		$job = Plugin::instance()->jobs()->find( $response->get_data()['job']['id'] );
+		$this->assertSame( array( 'plugins', 'mu-plugins', 'other-content' ), $job->options['contents']['files'] );
+		$this->assertTrue( $job->options['contents']['database'] );
+	}
+
+	/**
+	 * The manifest of the backup put here, with files.unread set (null: without it).
+	 *
+	 * @param array<string, mixed>|null $unread files.unread.
+	 */
+	private function with_unread( $unread ): void {
+		$path     = $this->backups . '/' . basename( $this->builder->manifest_path );
+		$manifest = json_decode( (string) file_get_contents( $path ), true );
+		unset( $manifest['files']['unread'] );
+		if ( null !== $unread ) {
+			$manifest['files']['unread'] = $unread;
+		}
+		file_put_contents( $path, wp_json_encode( $manifest, JSON_UNESCAPED_SLASHES ) );
+	}
+
+	/**
+	 * An incomplete backup says so in the list and its details name what is not in it; the plugin page says so of
+	 * the newest once, until it is closed for that backup.
+	 */
+	public function test_an_incomplete_backup_says_so_in_the_list_its_details_and_on_the_plugin_page(): void {
+		$notices = new \WPCheckpoint\Admin\Notices( Plugin::instance()->directories() );
+		$this->with_unread( null );
+		$this->assertArrayNotHasKey( 'incomplete_backup', $notices->notices(), 'a backup that does not say is not called incomplete' );
+		$this->assertNull( $this->rest( 'GET', 'backups' )->get_data()['backups'][0]['unread'] );
+
+		$this->with_unread(
+			array(
+				'count' => 3,
+				'paths' => array( 'wp-content/uploads/locked' ),
+				'more'  => 2,
+			)
+		);
+		$this->assertSame( 3, $this->rest( 'GET', 'backups' )->get_data()['backups'][0]['unread'] );
+		$details = $this->rest( 'GET', 'backups/' . self::BASE )->get_data();
+		$this->assertSame( array( 'wp-content/uploads/locked' ), $details['unread_paths'] );
+		$this->assertSame( 2, $details['unread_more'] );
+
+		$said = $notices->notices();
+		$this->assertArrayHasKey( 'incomplete_backup', $said );
+		$this->assertSame( 'The newest backup, ' . self::BASE . ', is incomplete: 3 files or directories could not be read when it was made and are not in it.', $said['incomplete_backup']['message'] );
+		$this->assertTrue( $said['incomplete_backup']['dismissible'] );
+		$this->assertStringContainsString( 'backup=' . self::BASE, $said['incomplete_backup']['link'][0] );
+		wp_set_current_user( self::$admin_id );
+		$notices->record_dismissal( 'incomplete_backup' );
+		$this->assertSame( self::BASE, get_user_meta( self::$admin_id, \WPCheckpoint\Admin\Notices::USER_META, true )['incomplete_backup'], 'closed for that backup' );
+
+		$this->with_unread(
+			array(
+				'count' => 0,
+				'paths' => array(),
+				'more'  => 0,
+			)
+		);
+		$this->assertArrayNotHasKey( 'incomplete_backup', $notices->notices(), 'the control: a complete one is not news' );
 	}
 
 	public function test_the_estimate_starts_once_counts_the_files_and_is_then_used_for_a_week(): void {

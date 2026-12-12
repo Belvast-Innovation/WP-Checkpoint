@@ -150,6 +150,67 @@ final class FileScanStepTest extends JobTestCase {
 	}
 
 	/**
+	 * Every path the scan records as unreadable goes to its list in the work directory once, whatever the ticks: the
+	 * list is cut back to the checkpoint's length on resume as the index is, and the summary says how many and how
+	 * long, which is what the manifest takes them by.
+	 */
+	public function test_the_unreadable_paths_are_listed_once_across_ticks_and_a_crash_after_the_last_checkpoint(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		$closed   = array();
+		$expected = array();
+		for ( $i = 0; $i < 60; $i++ ) {
+			$closed[]   = sprintf( '%s/wp-content/uploads/2024/f%04d.txt', $this->site, $i * 20 );
+			$expected[] = sprintf( 'wp-content/uploads/2024/f%04d.txt', $i * 20 );
+		}
+		try {
+			foreach ( $closed as $file ) {
+				chmod( $file, 0000 );
+			}
+			$this->types->add( new FixtureJobType( 'scan-only', array( $this->step() ) ) );
+			$job    = $this->repo->create( 'scan-only' );
+			$result = $this->runner( 1 )->tick( $job->id, $this->now );
+			$this->assertSame( TickResult::MORE, $result->status );
+			$stored = $this->repo->find( $job->id );
+			$list   = Residue::work_dir( $stored->storage_path, $stored->id ) . '/' . FileScanStep::UNREAD;
+			$this->assertGreaterThan( 0, (int) ( $stored->cursor['unread'] ?? 0 ), 'the control: the first tick recorded some' );
+			$this->assertLessThanOrEqual( filesize( $list ), (int) $stored->cursor['unread'], 'recorded no further than written' );
+
+			// A unit that ran after the last checkpoint and died: a line beyond the recorded length.
+			file_put_contents( $list, "\"wp-content/uploads/ghost.txt\"\n", FILE_APPEND );
+
+			$ticks = 1;
+			while ( TickResult::MORE === $result->status && $ticks < 200 ) {
+				$result = $this->runner( 3 )->tick( $job->id, $this->now );
+				++$ticks;
+			}
+			$this->assertSame( TickResult::COMPLETED, $result->status );
+			$this->assertGreaterThanOrEqual( 2, $ticks );
+			$stored = $this->repo->find( $job->id );
+			$lines  = array_map(
+				static function ( string $line ) {
+					return json_decode( $line, true );
+				},
+				array_values( array_filter( explode( "\n", (string) file_get_contents( $list ) ) ) )
+			);
+			$this->assertSame( $expected, $lines, 'each once, in the order recorded; the ghost line was cut off on resume' );
+			$summary = $this->summary_of( $stored );
+			$this->assertSame(
+				array(
+					'count' => 60,
+					'bytes' => filesize( $list ),
+				),
+				$summary['unread']
+			);
+			$this->assertSame( array(), $summary['unread_roots'], 'its group\'s own directory was read' );
+			$this->assertSame( 1441, $summary['counts']['files'], 'the control: the others are listed' );
+		} finally {
+			foreach ( $closed as $file ) {
+				@chmod( $file, 0600 );
+			}
+		}
+	}
+
+	/**
 	 * The scan's summary of a job.
 	 *
 	 * @return array<string, mixed>

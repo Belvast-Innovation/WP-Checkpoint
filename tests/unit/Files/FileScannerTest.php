@@ -685,6 +685,26 @@ final class FileScannerTest extends TestCase {
 		$this->assertSame( array( 'plugins' ), $state['unread_roots'] );
 	}
 
+	/**
+	 * The group's own directory cannot be looked at all (the directory it is in lists but cannot be entered): not
+	 * absent, not a file in its place, but a root that could not be read. A file where the directory should be is
+	 * not one (it is read, and it is no directory).
+	 */
+	public function test_a_root_that_cannot_be_looked_at_is_named_and_a_file_in_its_place_is_not(): void {
+		Permissions::require_enforced();
+		$this->put( 'shut/content/uploads/a.jpg' );
+		$this->put( 'open/content/languages', 'a file where a directory was expected' );
+		chmod( $this->root . '/shut/content', 0644 );
+		$roots                 = array(
+			array( 'group' => 'uploads', 'path' => $this->root . '/shut/content/uploads', 'prefix' => 'wp-content/uploads' ),
+			array( 'group' => 'other-content', 'path' => $this->root . '/open/content/languages', 'prefix' => 'wp-content' ),
+		);
+		list( $lines, $state ) = $this->run_all( new FileScanner( $roots, new Exclusions( array(), array() ) ), true );
+		$this->assertSame( array(), $lines );
+		$this->assertSame( array( 'uploads' => 'unread', 'other-content' => 'unread' ), $state['group_states'] );
+		$this->assertSame( array( 'uploads' ), $state['unread_roots'] );
+	}
+
 	public function test_sibling_names_that_collide_by_case_or_unicode_form_are_reported_once(): void {
 		$this->put( 'c/Readme.md' );
 		$this->put( 'c/readme.md' );
