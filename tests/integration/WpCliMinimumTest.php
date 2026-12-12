@@ -145,15 +145,17 @@ final class WpCliMinimumTest extends WP_UnitTestCase {
 			$this->assertStringContainsString( 'need WP-CLI 2.12 or newer', $err );
 			$this->assertStringNotContainsString( 'Meanwhile', $err );
 
-			$at = function ( array $cursor ) use ( $wpdb, $table, $id ): void {
+			$at = function ( array $cursor, int $locked_until = 0 ) use ( $wpdb, $table, $id ): void {
 				$wpdb->update(
 					$table,
 					array(
-						'status'      => 'running',
-						'step'        => SwapStep::ID,
-						'cursor_json' => wp_json_encode( $cursor ),
-						'site_state'  => 1,
-						'wp_run_at'   => self::WROTE,
+						'status'       => 'running',
+						'step'         => SwapStep::ID,
+						'cursor_json'  => wp_json_encode( $cursor ),
+						'site_state'   => 1,
+						'wp_run_at'    => self::WROTE,
+						'lock_token'   => $locked_until > 0 ? 'a-lease-of-the-test' : '',
+						'locked_until' => $locked_until,
 					),
 					array( 'id' => $id )
 				);
@@ -168,6 +170,20 @@ final class WpCliMinimumTest extends WP_UnitTestCase {
 			$this->assertSame( '', $out, 'nothing ran' );
 			$this->assertStringContainsString( 'need WP-CLI 2.12 or newer', $err );
 			$this->assertStringContainsString( "Meanwhile a restore holds this site, and this WP-CLI cannot run the commands that finish it or put it back. Restore job {$id}: a visitor's request after 2026-12-12 10:40 UTC (10 minutes after a run in WordPress last wrote the job) is to put the site back as it was, once it finds the restore's files in place;", $err );
+
+			// Its lease, judged on the database's clock: live, the job is at work in another process; run out (a claim
+			// would count one takeover, below the limit), the visitor's request is said again.
+			$db_now = (int) $wpdb->get_var( 'SELECT UNIX_TIMESTAMP()' );
+			$at( array( 'phase' => 'dirs' ), $db_now + 600 );
+			list( $status, $out, $err ) = $this->run_wp( $this->old, 'wpcheckpoint', 'job', 'list' );
+			$this->assertSame( 1, $status, "refused.\nstdout: {$out}\nstderr: {$err}" );
+			$this->assertStringContainsString( "Restore job {$id} is at work on the site in another process.", $err );
+			$this->assertStringNotContainsString( 'a visitor\'s request after', $err );
+			$at( array( 'phase' => 'dirs' ), $db_now - 60 );
+			list( $status, $out, $err ) = $this->run_wp( $this->old, 'wpcheckpoint', 'job', 'list' );
+			$this->assertSame( 1, $status, "refused.\nstdout: {$out}\nstderr: {$err}" );
+			$this->assertStringContainsString( "Restore job {$id}: a visitor's request after 2026-12-12 10:40 UTC", $err );
+			$this->assertStringNotContainsString( 'at work on the site', $err );
 
 			// One no visitor's request puts back: swapped in and checked.
 			$at(
