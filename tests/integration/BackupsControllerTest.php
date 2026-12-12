@@ -262,7 +262,7 @@ final class BackupsControllerTest extends JobTestCase {
 			)
 		);
 		$this->assertSame( 3, $this->rest( 'GET', 'backups' )->get_data()['backups'][0]['unread'] );
-		$details = $this->rest( 'GET', 'backups/' . self::BASE )->get_data();
+		$details = $this->rest( 'GET', 'backups/' . self::BASE )->get_data()['backup'];
 		$this->assertSame( array( 'wp-content/uploads/locked' ), $details['unread_paths'] );
 		$this->assertSame( 2, $details['unread_more'] );
 
