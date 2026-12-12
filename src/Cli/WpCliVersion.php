@@ -1,0 +1,163 @@
+<?php
+/**
+ * This plugin's WP-CLI commands refuse to run under a WP-CLI older than 2.12.
+ *
+ * @package WPCheckpoint
+ */
+
+namespace WPCheckpoint\Cli;
+
+use WPCheckpoint\Jobs\Job;
+use WPCheckpoint\Jobs\RollbackEligibility;
+use WPCheckpoint\Jobs\SwapStep;
+use WPCheckpoint\Jobs\WebJobs;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * The plugin's commands ("wp wpcheckpoint …") are made and tested for WP-CLI 2.12 and newer: under an older WP-CLI
+ * they refuse to run, say which version this is and that "wp cli update" (or a newer phar) settles it. No other
+ * command is touched: HeldGuard decides about those, as before.
+ *
+ * While a restore holds the site, such a refusal leaves it held until a newer WP-CLI comes, the restore's own commands
+ * included. The refusal then says, from what the jobs table records (read only), what comes next for each job that
+ * holds the site (held()): one at work in another process; one a visitor's request is to put back, by its row
+ * (WebJobs::takes_on(), at the swap step, RollbackEligibility::judge() not leaving it, its swap not recording that
+ * WP-CLI's user is not the owner of the site's files), after the grace period counted from the last write of a run in
+ * WordPress; or one that stays held until a newer WP-CLI goes on with it. When anything of that cannot be read (the
+ * jobs, a row, a column of a row) or a job is managed by another installation, nothing of it is said: no guess.
+ *
+ * What a visitor's request then does is decided by that request, on the files it finds (WebJobs::here()) and its
+ * count of takeovers: the words say what it is to do, and that it looks at the restore's files first.
+ *
+ * Not translated: this runs on plugins_loaded, before WordPress loads translations (as HeldGuard's refusals).
+ */
+final class WpCliVersion {
+
+	/**
+	 * The oldest WP-CLI the plugin's commands run under.
+	 */
+	const MINIMUM = '2.12.0';
+
+	/**
+	 * The first word of the plugin's commands.
+	 */
+	const COMMAND = 'wpcheckpoint';
+
+	/**
+	 * The version this WP-CLI says it is (WP_CLI_VERSION), '' when it says none.
+	 *
+	 * @return string
+	 */
+	public static function running(): string {
+		return defined( 'WP_CLI_VERSION' ) && is_string( WP_CLI_VERSION ) ? WP_CLI_VERSION : '';
+	}
+
+	/**
+	 * Whether a WP-CLI of this version is too old for the plugin's commands: older than MINIMUM, or not told.
+	 *
+	 * @param string $version The version, '' when not told.
+	 * @return bool
+	 */
+	public static function too_old( string $version ): bool {
+		return '' === $version || version_compare( $version, self::MINIMUM, '<' );
+	}
+
+	/**
+	 * Why the command is refused, or '' when it runs: only the plugin's commands, only under a WP-CLI that is too old.
+	 *
+	 * @param string[]|null $args    The command's words (WP-CLI's runner arguments), null when they cannot be read.
+	 * @param string        $version The WP-CLI's version, '' when not told.
+	 * @param string        $held    What held() says, added at the end ('' for nothing).
+	 * @return string
+	 */
+	public static function refusal( $args, string $version, string $held = '' ): string {
+		if ( null === $args || self::COMMAND !== strtolower( (string) ( $args[0] ?? '' ) ) || ! self::too_old( $version ) ) {
+			return '';
+		}
+		$this_one = '' === $version ? 'the version of this WP-CLI cannot be told' : 'this is WP-CLI ' . $version;
+		$why      = 'WP Checkpoint\'s commands need WP-CLI 2.12 or newer, and ' . $this_one . '. Run wp cli update (or put a newer wp-cli.phar in place of this one), then run the command again.';
+		return '' === $held ? $why : $why . ' ' . $held;
+	}
+
+	/**
+	 * What comes next for the jobs that hold the site, from their rows ('' when nothing holds it or something cannot be
+	 * told: the jobs could not be read, a row or a column of one cannot be, a job is another installation's).
+	 *
+	 * @param array<int, array{job: Job, here: bool}>|null $jobs  The jobs that hold the site, each with whether this
+	 *                                                            installation manages it; null when they could not be read.
+	 * @param int                                          $now   Unix time, for the lock.
+	 * @param int                                          $grace Seconds a visitor's request waits after a run in WordPress last wrote the job.
+	 * @return string
+	 */
+	public static function held( $jobs, int $now, int $grace ): string {
+		if ( ! is_array( $jobs ) || array() === $jobs ) {
+			return '';
+		}
+		$lines = array();
+		foreach ( $jobs as $entry ) {
+			$job = $entry['job'] ?? null;
+			if ( ! $job instanceof Job || true !== ( $entry['here'] ?? null ) || array() !== $job->unreadable_columns ) {
+				return '';
+			}
+			$lines[] = self::next( $job, $now, $grace );
+		}
+		return 'Meanwhile a restore holds this site, and WP-CLI runs none of its commands. ' . implode( ' ', $lines );
+	}
+
+	/**
+	 * What comes next for one job that holds the site, from its row.
+	 *
+	 * @param Job $job   The job.
+	 * @param int $now   Unix time, for the lock.
+	 * @param int $grace Seconds a visitor's request waits after a run in WordPress last wrote the job.
+	 * @return string
+	 */
+	private static function next( Job $job, int $now, int $grace ): string {
+		if ( $job->is_locked( $now ) ) {
+			return sprintf( 'Restore job %d is at work on the site in another process.', $job->id );
+		}
+		$recorded = is_array( $job->options['recorded'] ?? null ) ? $job->options['recorded'] : array();
+		$owner    = true === ( $recorded[ SwapStep::OWNER_RECORD ] ?? false );
+		if ( ! $owner && SwapStep::ID === $job->step && WebJobs::takes_on( $job ) ) {
+			list( $do ) = RollbackEligibility::judge( $job->cursor, SwapStep::unverified_policy( $job->options ) );
+			if ( RollbackEligibility::LEAVE !== $do ) {
+				$when = $job->wp_run_at > 0 ? sprintf( ' after %1$s UTC (%2$d minutes after a run in WordPress last wrote the job)', gmdate( 'Y-m-d H:i', $job->wp_run_at + $grace ), (int) ( $grace / 60 ) ) : '';
+				return sprintf( 'Restore job %1$d: a visitor\'s request%2$s is to put the site back as it was, once it finds the restore\'s files in place; WP-CLI 2.12 or newer can go on with the job before then (wp wpcheckpoint job list says how).', $job->id, $when );
+			}
+		}
+		$why = $owner ? ': the user running WP-CLI is not the owner of the site\'s files, so a visitor\'s request cannot put the site back' : ': from where it stands, no visitor\'s request puts the site back';
+		return sprintf( 'Restore job %1$d holds the site until WP-CLI 2.12 or newer goes on with it (wp wpcheckpoint job list says how)%2$s.', $job->id, $why );
+	}
+
+	/**
+	 * Refuse the command WP-CLI is about to run when it is one of the plugin's and this WP-CLI is too old
+	 * (WP_CLI::error(): the process exits). The command's words are read as HeldGuard reads them.
+	 *
+	 * @param callable $holding function(): array<int, array{job: Job, here: bool}>|null, the jobs that hold the site (held()).
+	 * @return void
+	 */
+	public static function enforce( callable $holding ): void {
+		if ( ! class_exists( '\WP_CLI' ) ) {
+			return;
+		}
+		$version = self::running();
+		if ( ! self::too_old( $version ) ) {
+			return;
+		}
+		try {
+			$args = (array) \WP_CLI::get_runner()->arguments;
+		} catch ( \Throwable $e ) {
+			return; // Not read: whether it is one of the plugin's commands cannot be told; WP-CLI goes on with it.
+		}
+		if ( '' === self::refusal( $args, $version ) ) {
+			return;
+		}
+		try {
+			$jobs = call_user_func( $holding );
+		} catch ( \Throwable $e ) {
+			$jobs = null;
+		}
+		\WP_CLI::error( self::refusal( $args, $version, self::held( $jobs, time(), WebJobs::GRACE_SECONDS ) ) );
+	}
+}

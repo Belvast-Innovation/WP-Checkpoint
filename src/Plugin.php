@@ -166,6 +166,9 @@ final class Plugin {
 		Restore\HeldCron::register();
 
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			// Under a WP-CLI older than 2.12 the plugin's commands refuse to run, and say what comes next for a restore
+			// that holds the site (Cli\WpCliVersion); other commands are not touched.
+			Cli\WpCliVersion::enforce( array( $this, 'holding_for_wp_cli' ) );
 			\WP_CLI::add_command( 'wpcheckpoint job', new JobCommand( $this->job_actions(), $this->job_presenter(), $this->directories() ) );
 			\WP_CLI::add_command( 'wpcheckpoint verify', new VerifyCommand( $this->job_presenter(), $this->directories() ) );
 			\WP_CLI::add_command( 'wpcheckpoint export', new ExportCommand( $this->job_actions(), $this->job_presenter(), $this->directories() ) );
@@ -188,6 +191,34 @@ final class Plugin {
 
 		if ( is_admin() ) {
 			$this->boot_admin();
+		}
+	}
+
+	/**
+	 * The jobs that hold the site, read only, each with whether this installation manages it: what a refusal of an
+	 * older WP-CLI says what comes next from (Cli\WpCliVersion::held()). Null when they cannot be read, or one listed is
+	 * then not found.
+	 *
+	 * @param callable|null $holding function(): int[] in place of the jobs table (tests); it may throw.
+	 * @return array<int, array{job: Job, here: bool}>|null
+	 */
+	public function holding_for_wp_cli( $holding = null ) {
+		try {
+			$ids = is_callable( $holding ) ? (array) call_user_func( $holding ) : $this->jobs()->holding_site();
+			$out = array();
+			foreach ( $ids as $id ) {
+				$job = $this->jobs()->find( (int) $id );
+				if ( null === $job ) {
+					return null;
+				}
+				$out[] = array(
+					'job'  => $job,
+					'here' => $this->jobs()->manages( $job ),
+				);
+			}
+			return $out;
+		} catch ( \Throwable $e ) {
+			return null;
 		}
 	}
 

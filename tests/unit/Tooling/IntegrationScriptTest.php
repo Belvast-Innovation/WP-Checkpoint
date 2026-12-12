@@ -33,7 +33,7 @@ final class IntegrationScriptTest extends TestCase {
 			. 'if ( getenv( "FAKE_PID" ) ) { file_put_contents( getenv( "FAKE_PID" ), (string) getmypid() ); }' . "\n"
 			. 'if ( getenv( "FAKE_WAIT" ) ) { $t = time(); while ( ! file_exists( getenv( "FAKE_WAIT" ) ) && time() - $t < 30 ) { usleep( 20000 ); } }' . "\n"
 			. 'if ( getenv( "FAKE_TEMP" ) ) { mkdir( getenv( "TMPDIR" ) . "/wpc-left-in-temp" ); file_put_contents( getenv( "TMPDIR" ) . "/wpc-left-in-temp/x", "x" ); }' . "\n"
-			. 'file_put_contents( getenv( "FAKE_RECORD" ), json_encode( array( "cwd" => getcwd(), "argv" => array_slice( $argv, 1 ), "suite" => getenv( "WPCHECKPOINT_TEST_SUITE" ), "tmpdir" => getenv( "TMPDIR" ), "run_tmp" => getenv( "WPCHECKPOINT_TEST_RUN_TMP" ), "left_in_temp" => is_file( getenv( "TMPDIR" ) . "/wpc-left-in-temp/x" ), "run_id" => getenv( "WPCHECKPOINT_TEST_RUN_ID" ), "stale_run_id" => getenv( "WPCHECKPOINT_TEST_STALE_RUN_ID" ), "git" => array_values( array_filter( array_keys( getenv() ), static function ( $name ) { return 0 === strpos( $name, "GIT_" ); } ) ), "kept" => getenv( "WPCHECKPOINT_KEPT" ), "path" => getenv( "PATH" ) ) ) );' . "\n"
+			. 'file_put_contents( getenv( "FAKE_RECORD" ), json_encode( array( "cwd" => getcwd(), "argv" => array_slice( $argv, 1 ), "suite" => getenv( "WPCHECKPOINT_TEST_SUITE" ), "tmpdir" => getenv( "TMPDIR" ), "run_tmp" => getenv( "WPCHECKPOINT_TEST_RUN_TMP" ), "left_in_temp" => is_file( getenv( "TMPDIR" ) . "/wpc-left-in-temp/x" ), "run_id" => getenv( "WPCHECKPOINT_TEST_RUN_ID" ), "stale_run_id" => getenv( "WPCHECKPOINT_TEST_STALE_RUN_ID" ), "git" => array_values( array_filter( array_keys( getenv() ), static function ( $name ) { return 0 === strpos( $name, "GIT_" ); } ) ), "kept" => getenv( "WPCHECKPOINT_KEPT" ), "path" => getenv( "PATH" ), "old_wp" => getenv( "WPCHECKPOINT_TEST_OLD_WP" ) ) ) );' . "\n"
 			. 'if ( getenv( "FAKE_LEAVE" ) ) { file_put_contents( "left.txt", "x" ); }' . "\n"
 			. 'if ( getenv( "FAKE_HIDE" ) ) { chmod( getenv( "FAKE_HIDE" ), 0 ); }' . "\n"
 			. 'if ( getenv( "FAKE_CHANGE" ) ) { file_put_contents( getenv( "FAKE_CHANGE" ), "changed during the run" ); }' . "\n"
@@ -522,6 +522,77 @@ final class IntegrationScriptTest extends TestCase {
 		$run = $this->run_script( array() );
 		$this->assertSame( 0, $run['code'], 'a run without wp starts all the same: ' . $run['stderr'] );
 		$this->assertStringContainsString( "WP-CLI of this run: none (no wp on the PATH).\n", $run['stderr'] );
+	}
+
+	public function test_the_run_hands_its_tests_a_wp_cli_older_than_2_12_and_says_which_or_that_there_is_none(): void {
+		mkdir( $this->sandbox . '/output' );
+		$own = $this->sandbox . '/wpbin';
+		$this->fake_wp( $own, 'WP-CLI 2.7.1' );
+		$path = array( 'PATH' => $own . ':' . getenv( 'PATH' ) );
+
+		// The container's own wp, when it is older than 2.12.
+		$run = $this->run_script( array(), $path );
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+		$this->assertStringContainsString( 'Older WP-CLI of this run: WP-CLI 2.7.1 (' . ExpectedPath::slashed( $own, 'wp' ) . ")\n", $run['stderr'] );
+		$this->assertSame( ExpectedPath::slashed( $own, 'wp' ), $run['call']['old_wp'] );
+		Sandbox::remove( $this->sandbox . '/call.json' );
+
+		// It stays the one handed on when a pinned WP-CLI goes first on the PATH for the run's other tests.
+		$pinned = $this->sandbox . '/output/wp-cli/9.9.9';
+		$env    = $path + array(
+			'WPCHECKPOINT_TEST_WP_CLI' => '9.9.9',
+			'WPCHECKPOINT_WP_CLI_PINS' => '9.9.9 ' . $this->fake_wp( $pinned, 'WP-CLI 9.9.9' ),
+		);
+		$run    = $this->run_script( array(), $env );
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+		$this->assertStringContainsString( 'WP-CLI of this run: WP-CLI 9.9.9 (', $run['stderr'] );
+		$this->assertSame( ExpectedPath::slashed( $own, 'wp' ), $run['call']['old_wp'] );
+		Sandbox::remove( $this->sandbox . '/call.json' );
+
+		// Not older than 2.12: none, and said so.
+		foreach ( array( 'WP-CLI 2.12.0', 'WP-CLI 3.0.1', 'Error: no version here' ) as $says ) {
+			file_put_contents( $own . '/wp', "#!/bin/sh\necho '{$says}'\n" );
+			$run = $this->run_script( array(), $path );
+			$this->assertSame( 0, $run['code'], $run['stderr'] );
+			$this->assertStringContainsString( "Older WP-CLI of this run: none (the container's own wp is not older than 2.12, and WPCHECKPOINT_TEST_OLD_WP_CLI names none).\n", $run['stderr'], $says );
+			$this->assertSame( '', $run['call']['old_wp'], $says );
+			Sandbox::remove( $this->sandbox . '/call.json' );
+		}
+
+		// A pinned one named: checked, and handed on in place of the container's own.
+		$old  = $this->sandbox . '/output/wp-cli/2.0.0';
+		$pins = '2.0.0 ' . $this->fake_wp( $old, 'WP-CLI 2.0.0' );
+		$run  = $this->run_script(
+			array(),
+			$path + array(
+				'WPCHECKPOINT_TEST_OLD_WP_CLI' => '2.0.0',
+				'WPCHECKPOINT_WP_CLI_PINS'     => $pins,
+			)
+		);
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+		$this->assertStringContainsString( 'Older WP-CLI of this run: WP-CLI 2.0.0 (' . ExpectedPath::slashed( $old, 'wp' ) . ")\n", $run['stderr'] );
+		$this->assertSame( ExpectedPath::slashed( $old, 'wp' ), $run['call']['old_wp'] );
+		Sandbox::remove( $this->sandbox . '/call.json' );
+
+		// A pinned one that is not older than 2.12, or not the pinned content: the run does not start.
+		$new = $this->sandbox . '/output/wp-cli/2.12.0';
+		list( $code, $stderr ) = $this->not_started(
+			$path + array(
+				'WPCHECKPOINT_TEST_OLD_WP_CLI' => '2.12.0',
+				'WPCHECKPOINT_WP_CLI_PINS'     => '2.12.0 ' . $this->fake_wp( $new, 'WP-CLI 2.12.0' ),
+			)
+		);
+		$this->assertSame( 1, $code, $stderr );
+		$this->assertStringContainsString( 'The pinned WP-CLI 2.12.0 was asked for as one older than 2.12, and it says WP-CLI 2.12.0; the run does not start.', $stderr );
+		file_put_contents( $old . '/wp', "#!/bin/sh\necho 'WP-CLI 2.0.0'\n# changed\n" );
+		list( $code, $stderr ) = $this->not_started(
+			$path + array(
+				'WPCHECKPOINT_TEST_OLD_WP_CLI' => '2.0.0',
+				'WPCHECKPOINT_WP_CLI_PINS'     => $pins,
+			)
+		);
+		$this->assertSame( 1, $code, $stderr );
+		$this->assertStringContainsString( 'is not WP-CLI 2.0.0 as pinned', $stderr );
 	}
 
 	public function test_a_pinned_wp_cli_is_checked_and_put_first_on_the_path_or_the_run_does_not_start(): void {
