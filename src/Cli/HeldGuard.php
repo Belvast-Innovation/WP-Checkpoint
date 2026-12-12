@@ -21,7 +21,12 @@ defined( 'ABSPATH' ) || exit;
  * either file counts as held), every command is refused here but this plugin's own ("wpcheckpoint", which finishes
  * or puts back the restore, or takes its files down) and those that touch no site data ("help", "cli"). enforce()
  * runs when the plugin's file is loaded, before any other plugin's init or wp_loaded hooks and before WordPress's own
- * cron in this process.
+ * cron in this process. In a command that is let through, whether WordPress may start its cron is judged when cron
+ * would start (Restore\HeldCron), for every process; that rule alone lets cron start where neither file is there as
+ * lstat() sees it and the WordPress directory only cannot be listed, which this guard still takes as held. "wp cron event run" is refused here while the
+ * site is held: with --due-now WP-CLI (2.12 and 3.0) reads the due events through wp_get_ready_cron_jobs(), where
+ * HeldCron finds none, but with a hook's name or --all it reads the cron option itself, and only this refusal stops it
+ * (CliHeldGuardTest: no event runs).
  *
  * Known limits: a command run with --skip-plugins (or with this plugin not active in the tables WordPress loads) does
  * not load this check; what plugins loaded before this one do while they load is not stopped. On Windows, a WordPress
