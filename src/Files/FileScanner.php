@@ -10,6 +10,7 @@ namespace WPCheckpoint\Files;
 use WPCheckpoint\Archive\EntryPath;
 use WPCheckpoint\Archive\Manifest;
 use WPCheckpoint\Archive\Packer;
+use WPCheckpoint\Support\Listing;
 use WPCheckpoint\Support\Paths;
 use WPCheckpoint\Support\Utf8;
 
@@ -135,6 +136,14 @@ final class FileScanner {
 	private $root_base;
 
 	/**
+	 * Where each path recorded as unreadable goes, besides the first MAX_LISTED in the state (all of them, in order:
+	 * the step writes them to a work file the manifest takes them from).
+	 *
+	 * @var callable|null
+	 */
+	private $unread;
+
+	/**
 	 * Per root: the skipped directories by comparison key. 'skip' and 'also' as SKIP, by Links::key() (the real
 	 * path, or the spelling when it does not resolve); 'collide' as COLLIDE, by the real path of the directory the
 	 * entry is in and the entry's own name (never where a link of that name leads).
@@ -157,7 +166,8 @@ final class FileScanner {
 	 * @param Exclusions                                                                                                                                                  $exclusions Exclusions.
 	 * @param int                                                                                                                                                         $int_size   PHP_INT_SIZE of the platform.
 	 * @param int                                                                                                                                                         $chunk_bytes Content chunk size (bounds the largest indexable file).
-	 * @param array{abspath?: string, mask?: callable, link_state?: callable, probed?: callable, root_base?: callable}                                                    $options    'abspath': the WordPress directory ('' refuses every root that is a link);
+	 * @param array{abspath?: string, mask?: callable, link_state?: callable, probed?: callable, root_base?: callable, unread?: callable}                                 $options    'unread': function( string $p ): void, called with every path recorded as unreadable;
+	 *                                                                                                                                                                                'abspath': the WordPress directory ('' refuses every root that is a link);
 	 *                                                                                                                                       'mask': function( string $path ): string for the target of a followed root (without it the
 	 *                                                                                                                                       target is not shown); 'link_state': the link test (Links::state()); 'probed': whether a link
 	 *                                                                                                                                       answer can only have come from probing the entries (Links::only_probed()); 'root_base': what entries are
@@ -209,6 +219,7 @@ final class FileScanner {
 		$this->link_state = isset( $options['link_state'] ) && is_callable( $options['link_state'] ) ? $options['link_state'] : array( Links::class, 'state' );
 		$this->probed     = isset( $options['probed'] ) && is_callable( $options['probed'] ) ? $options['probed'] : array( Links::class, 'only_probed' );
 		$this->root_base  = isset( $options['root_base'] ) && is_callable( $options['root_base'] ) ? $options['root_base'] : array( Links::class, 'key' );
+		$this->unread     = isset( $options['unread'] ) && is_callable( $options['unread'] ) ? $options['unread'] : null;
 	}
 
 	/**
@@ -218,10 +229,10 @@ final class FileScanner {
 	 */
 	public static function initial_state(): array {
 		return array(
-			'root'     => 0,
-			'stack'    => array(),
-			'done'     => false,
-			'counts'   => array(
+			'root'         => 0,
+			'stack'        => array(),
+			'done'         => false,
+			'counts'       => array(
 				'files'            => 0,
 				'bytes'            => 0,
 				'directories'      => 0,
@@ -238,15 +249,19 @@ final class FileScanner {
 				'undecided'        => 0,
 				self::GROUP_PATHS  => 0,
 			),
-			'lists'    => array(
+			'lists'        => array(
 				'unreadable'      => array(),
 				self::GROUP_PATHS => array(),
 				'too_large'       => array(),
 				'over_volume'     => array(),
 				'heavy'           => array(),
 			),
-			'warnings' => array(),
-			'limits'   => array(),
+			'warnings'     => array(),
+			'limits'       => array(),
+			// Every path recorded as unreadable, counted (the lists keep MAX_LISTED of them).
+			'unread_paths' => 0,
+			// The groups whose own directory could not be read: listed, entered, or looked at.
+			'unread_roots' => array(),
 		);
 	}
 
@@ -295,8 +310,15 @@ final class FileScanner {
 			$root  = $this->roots[ (int) $state['root'] ];
 			$abs   = '' === $frame['dir'] ? $root['path'] : $root['path'] . '/' . $frame['dir'];
 			$names = $this->sorted_names( $abs );
-			if ( null === $names ) {
+			// A directory that lists but cannot be entered holds what its names say, and none of it can be looked at
+			// (every look fails as if it were gone): one unreadable entry, as one that does not list. One that lists
+			// nothing has nothing missing, entered or not.
+			if ( null === $names || ( array() !== $names && ! Listing::enterable( $abs ) ) ) {
 				$this->record( $state, 'unreadable', $this->archive_path( $root, $frame['dir'] ) );
+				if ( '' === $frame['dir'] ) {
+					// Its group's directory: not listed (with no file, that would say the group was empty).
+					$this->unread_root( $state, $root['group'] );
+				}
 				array_pop( $state['stack'] );
 				$this->leave( $state );
 				continue;
@@ -368,7 +390,12 @@ final class FileScanner {
 		}
 		if ( ! $verdict['link'] && ! is_dir( $root['path'] ) ) {
 			$this->warn( $state, 'unreadable', 'A content directory is missing and was not scanned: ' . $root['prefix'], true );
-			$state['group_states'][ $root['group'] ] = Paths::positively_gone( $root['path'] ) ? ScanRoots::ABSENT : ScanRoots::UNREAD;
+			$kind                                    = Listing::kind( $root['path'] );
+			$state['group_states'][ $root['group'] ] = Listing::GONE === $kind ? ScanRoots::ABSENT : ScanRoots::UNREAD;
+			if ( Listing::UNKNOWN === $kind ) {
+				// Not something else at its path (a file): it cannot be looked at.
+				$this->unread_root( $state, $root['group'] );
+			}
 			return false;
 		}
 		if ( $verdict['link'] ) {
@@ -534,9 +561,12 @@ final class FileScanner {
 			}
 			return $frame;
 		}
-		$type = @filetype( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a vanished entry is handled below.
-		if ( 'file' !== $type ) {
-			if ( false !== $type ) {
+		$kind = Listing::kind( $abs );
+		if ( Listing::REGULAR !== $kind ) {
+			if ( Listing::UNKNOWN === $kind ) {
+				// Listed, and not to be looked at: not one that went away since the listing.
+				$this->record( $state, 'unreadable', $p );
+			} elseif ( Listing::GONE !== $kind ) {
 				++$state['counts']['special'];
 			}
 			return null;
@@ -600,18 +630,30 @@ final class FileScanner {
 	 * @return string[]|null
 	 */
 	private function sorted_names( string $dir ) {
-		$entries = @scandir( $dir, SCANDIR_SORT_NONE ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an unreadable directory is recorded by the caller.
-		if ( false === $entries ) {
-			return null;
+		$listing = Listing::of( $dir );
+		if ( ! $listing->listable() ) {
+			return null; // Recorded by the caller.
 		}
-		$names = array();
-		foreach ( $entries as $entry ) {
-			if ( '.' !== $entry && '..' !== $entry ) {
-				$names[] = $entry;
-			}
-		}
+		$names = $listing->names();
 		sort( $names, SORT_STRING );
 		return $names;
+	}
+
+	/**
+	 * Name a group whose own directory could not be read (once).
+	 *
+	 * @param array<string, mixed> $state State (updated).
+	 * @param string               $group Group.
+	 * @return void
+	 */
+	private function unread_root( array &$state, string $group ): void {
+		// A scan a version before this began has no place for it in its state yet.
+		$roots = isset( $state['unread_roots'] ) && is_array( $state['unread_roots'] ) ? $state['unread_roots'] : array();
+		if ( ! in_array( $group, $roots, true ) ) {
+			$roots[] = $group;
+		}
+		$state['unread_roots']           = $roots;
+		$state['group_states'][ $group ] = ScanRoots::UNREAD;
 	}
 
 	/**
@@ -639,6 +681,12 @@ final class FileScanner {
 		$state['lists'][ $kind ]  = isset( $state['lists'][ $kind ] ) && is_array( $state['lists'][ $kind ] ) ? $state['lists'][ $kind ] : array();
 		if ( count( $state['lists'][ $kind ] ) < self::MAX_LISTED ) {
 			$state['lists'][ $kind ][] = $p;
+		}
+		if ( 'unreadable' === $kind ) {
+			$state['unread_paths'] = (int) ( $state['unread_paths'] ?? 0 ) + 1;
+			if ( null !== $this->unread ) {
+				call_user_func( $this->unread, $p );
+			}
 		}
 	}
 

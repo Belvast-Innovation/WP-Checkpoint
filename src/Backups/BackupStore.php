@@ -161,6 +161,9 @@ final class BackupStore {
 				'exported'      => $manifest->database_exported(),
 				'exclusions'    => $data['exclusions'] ?? array(),
 				'warnings'      => $manifest->warnings(),
+				// The paths of the entries the export could not read, the first of them, and how many more.
+				'unread_paths'  => null === $manifest->unread() ? array() : $manifest->unread()['paths'],
+				'unread_more'   => null === $manifest->unread() ? 0 : $manifest->unread()['more'],
 				'volume_files'  => $volumes,
 				'manifest_file' => array(
 					'name'   => $base . self::MANIFEST_SUFFIX,
@@ -168,6 +171,29 @@ final class BackupStore {
 					'sha256' => $this->manifest_hash( $base ),
 				),
 			)
+		);
+	}
+
+	/**
+	 * The newest backup here, when its manifest says it is incomplete (files.unread with a count above 0): its base name
+	 * and how many entries the export could not read. Null when the newest is complete, does not say (made before this
+	 * was recorded), cannot be read, or there is none.
+	 *
+	 * @return array{base: string, count: int}|null
+	 */
+	public function newest_incomplete() {
+		$bases = $this->bases();
+		if ( array() === $bases ) {
+			return null;
+		}
+		$manifest = $this->manifest( $bases[0] );
+		$unread   = $manifest instanceof Manifest ? $manifest->unread() : null;
+		if ( null === $unread || $unread['count'] <= 0 ) {
+			return null;
+		}
+		return array(
+			'base'  => $bases[0],
+			'count' => $unread['count'],
 		);
 	}
 
@@ -258,7 +284,7 @@ final class BackupStore {
 	 * @return array<string, mixed>
 	 */
 	private function summary( string $base, array $active ): array {
-		$out      = array(
+		$out = array(
 			'base'              => $base,
 			'in_use'            => JobConflicts::backup_in_use( $base, $active ),
 			'delete_incomplete' => $this->delete_incomplete( $base ),
@@ -271,6 +297,9 @@ final class BackupStore {
 			'tables'            => 0,
 			'files'             => 0,
 			'warnings'          => 0,
+			// How many entries the export could not read (not in the backup; 0: it is complete), or null when the
+			// backup does not say (one made before this was recorded).
+			'unread'            => null,
 			'verification'      => $this->verification( $base ),
 		);
 		$manifest = $this->manifest( $base );
@@ -299,6 +328,7 @@ final class BackupStore {
 				'tables'     => count( $manifest->tables() ),
 				'files'      => $manifest->files_summary()['count'],
 				'warnings'   => count( $manifest->warnings() ),
+				'unread'     => null === $manifest->unread() ? null : $manifest->unread()['count'],
 			)
 		);
 	}

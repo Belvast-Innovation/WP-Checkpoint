@@ -364,7 +364,7 @@ final class ReviewStepTest extends TestCase {
 			}
 		}
 		$this->assertSame( array( array( 'unreadable' ), array( 'oversize_0' ), array( 'unreadable', 'oversize_0' ) ), $stopped );
-		$this->assertStringStartsWith( 'The backup was stopped as chosen: 1 files cannot be read', $messages[0] );
+		$this->assertStringStartsWith( 'The backup was stopped as chosen: 1 files or directories cannot be read', $messages[0] );
 		$this->assertStringContainsString( 'cannot be read and the backup would not contain them (for example wp-content/uploads/a.jpg). table wp_options has rows larger', $messages[2], 'both reasons' );
 		$this->assertStringNotContainsString( 'more question', $messages[2] );
 	}
@@ -459,7 +459,7 @@ final class ReviewStepTest extends TestCase {
 			);
 			$this->fail();
 		} catch ( \RuntimeException $e ) {
-			$this->assertStringContainsString( '1 files cannot be read', $e->getMessage() );
+			$this->assertStringContainsString( '1 files or directories cannot be read', $e->getMessage() );
 		}
 		// A partial policy asks only what it does not cover.
 		$result = ( new ReviewStep() )->run(
@@ -592,6 +592,52 @@ final class ReviewStepTest extends TestCase {
 		$this->assertSame( array( 1, 1 ), array_column( $both->questions, 'count' ) );
 	}
 
+	/**
+	 * The scan summary as inputs() wrote it, with the groups whose own directory could not be read.
+	 *
+	 * @param string[] $groups Groups.
+	 */
+	private function with_unread_roots( array $groups ): void {
+		$summary                 = json_decode( (string) file_get_contents( $this->work . '/' . FileScanStep::SUMMARY ), true );
+		$summary['unread_roots'] = $groups;
+		file_put_contents( $this->work . '/' . FileScanStep::SUMMARY, json_encode( $summary ) );
+	}
+
+	public function test_a_run_nobody_attends_stops_at_a_group_whose_directory_cannot_be_read_and_says_both_ways_on(): void {
+		$this->inputs( array(), array( 'unreadable' => array( 'wp-content/plugins', 'wp-content/uploads/x.jpg' ) ) );
+		$this->with_unread_roots( array( 'plugins' ) );
+		try {
+			( new ReviewStep() )->run( $this->context( array( 'policy' => ExportOptions::UNATTENDED ) ) );
+			$this->fail( 'the backup went on without a whole group' );
+		} catch ( Stopped $e ) {
+			$this->assertSame( array( 'unread_roots' ), $e->questions() );
+			$this->assertStringContainsString( 'The directory of the plugins content group cannot be read (it cannot be listed, or what it holds cannot be looked at)', $e->getMessage(), 'which and why' );
+			$this->assertStringContainsString( 'Let the user the site runs as read that directory and back up again', $e->getMessage(), 'the first way on' );
+			$this->assertStringContainsString( 'leave the group out on purpose: wp wpcheckpoint export --exclude-group=plugins.', $e->getMessage(), 'the second' );
+		}
+
+		// Two groups: both named, and one command for both.
+		$this->with_unread_roots( array( 'plugins', 'themes' ) );
+		try {
+			( new ReviewStep() )->run( $this->context( array( 'policy' => ExportOptions::UNATTENDED ) ) );
+			$this->fail( 'the backup went on without two whole groups' );
+		} catch ( Stopped $e ) {
+			$this->assertStringContainsString( 'The directories of the content groups plugins, themes cannot be read', $e->getMessage() );
+			$this->assertStringContainsString( '--exclude-group=plugins,themes.', $e->getMessage() );
+		}
+
+		// The control: without a group's directory among them, the same run goes on and says the backup is incomplete.
+		$this->with_unread_roots( array() );
+		$this->assertSame( StepResult::DONE, ( new ReviewStep() )->run( $this->context( array( 'policy' => ExportOptions::UNATTENDED ) ) )->kind );
+		$this->assertSame( array( '2 files or directories could not be read and are not in the backup; it is marked incomplete and names them.' ), json_decode( $this->review(), true )['decisions']['notes'] );
+
+		// Attended, a group's directory is asked about with the rest: never stopped unasked.
+		$this->with_unread_roots( array( 'plugins' ) );
+		$result = ( new ReviewStep() )->run( $this->context( array() ) );
+		$this->assertSame( StepResult::ASK, $result->kind );
+		$this->assertSame( array( 'unreadable' ), array_column( $result->questions, 'id' ) );
+	}
+
 	public function test_a_run_nobody_attends_stops_at_an_entry_at_a_group_path_and_says_which_why_and_what_to_do(): void {
 		$this->inputs( array(), array( 'group_paths' => array( 'wp-content/uploads' ) ) );
 		try {
@@ -650,7 +696,7 @@ final class ReviewStepTest extends TestCase {
 		);
 		$options['policy']['unreadable'] = 'continue';
 		( new ReviewStep() )->run( $this->context( $options ) );
-		$this->assertSame( array( '1 files could not be read and are not in the backup (see the scan summary).' ), json_decode( $this->review(), true )['decisions']['notes'] );
+		$this->assertSame( array( '1 files or directories could not be read and are not in the backup; it is marked incomplete and names them.' ), json_decode( $this->review(), true )['decisions']['notes'] );
 	}
 
 	public function test_answered_stop_the_backup_stops_at_the_entry_at_a_group_path(): void {

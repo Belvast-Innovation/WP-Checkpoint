@@ -496,6 +496,45 @@ final class RestoreStagingTest extends RestoreTestCase {
 	/**
 	 * @requires OS Linux|Darwin
 	 */
+	/**
+	 * @return array<string, array{int}>
+	 */
+	public static function closed_modes(): array {
+		return array(
+			'cannot be listed (0311)'  => array( 0311 ),
+			'cannot be entered (0644)' => array( 0644 ),
+		);
+	}
+
+	/**
+	 * A directory of the running plugin that cannot be read: the copy the restore carries into the restored site would
+	 * miss what it holds, so the restore refuses, and says which directory. Never staged without it.
+	 *
+	 * @dataProvider closed_modes
+	 */
+	public function test_a_directory_of_the_running_plugin_that_cannot_be_read_refuses_the_restore_and_is_named( int $mode ): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		$closed = $this->plugin_copy . '/inner';
+		mkdir( $closed . '/deeper', 0700, true );
+		file_put_contents( $closed . '/part.php', "<?php\n" );
+		file_put_contents( $closed . '/deeper/more.php', "<?php\n" );
+		chmod( $closed, $mode );
+		try {
+			$this->assertFalse( @is_file( $closed . '/part.php' ) && @is_array( scandir( $closed ) ), 'the control: what it holds cannot be read' );
+			$base = $this->with( array( 'wp-content/plugins/demo/demo.php' => "<?php\n" ) );
+			$job  = $this->run_restore( $this->start_restore( $base ) );
+			$this->assertSame( Job::FAILED, $job->status, 'never staged without what it holds' );
+			$this->assertStringContainsString( 'The directory wp-checkpoint/inner of WP Checkpoint cannot be read', (string) $job->last_error );
+			$this->assertNotContains( 'wp-checkpoint/readme.txt', array_keys( $this->tree( $job )['plugins'] ?? array() ), 'nothing of the plugin was staged' );
+		} finally {
+			chmod( $closed, 0700 );
+			\WPCheckpoint\Tests\Fixtures\Sandbox::remove( $closed );
+		}
+		// The control: the same restore with the directory readable stages the plugin.
+		$job = $this->run_restore( $this->start_restore( $this->with( array( 'wp-content/plugins/demo/demo.php' => "<?php\n" ) ) ) );
+		$this->assertSame( Job::COMPLETED, $job->status, (string) $job->last_error );
+	}
+
 	public function test_links_in_the_running_plugin_are_never_followed(): void {
 		$outside = sys_get_temp_dir() . '/wpc-outside-' . bin2hex( random_bytes( 3 ) );
 		mkdir( $outside . '/dir', 0700, true );

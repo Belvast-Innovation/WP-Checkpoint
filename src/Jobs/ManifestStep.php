@@ -399,6 +399,77 @@ final class ManifestStep implements Step {
 	}
 
 	/**
+	 * The manifest's files.unread: how many entries the scan could not read (none of them is in the archive), the
+	 * first of their paths up to Manifest::MAX_UNREAD_PATHS and MAX_UNREAD_BYTES, and how many are not listed. Read
+	 * a line at a time and no further than those caps (the list itself has no bound). Nothing for a scan a version
+	 * before this one made, which did not keep the list: whether that backup is complete is not known.
+	 *
+	 * @param string $work Work directory.
+	 * @return array<string, array{count: int, paths: string[], more: int}> array( 'unread' => … ) or an empty array.
+	 * @throws WorkLost When the list is shorter than the scan recorded (the work directory was changed).
+	 * @throws \RuntimeException When the list cannot be read, or a line of it is not a path (fail-closed).
+	 */
+	public static function unread( string $work ): array {
+		$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
+		if ( ! isset( $scanned['unread']['count'], $scanned['unread']['bytes'] ) || ! is_int( $scanned['unread']['count'] ) || ! is_int( $scanned['unread']['bytes'] ) ) {
+			return array();
+		}
+		$count = max( 0, $scanned['unread']['count'] );
+		$bytes = max( 0, $scanned['unread']['bytes'] );
+		$paths = array();
+		if ( $count > 0 ) {
+			$path = $work . DIRECTORY_SEPARATOR . FileScanStep::UNREAD;
+			clearstatcache( true, $path );
+			$size = @filesize( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
+			if ( false === $size ) {
+				throw WorkLost::or_unreadable( $path, 'The list of unreadable paths is missing; the work directory was lost or changed.', 'The size of the list of unreadable paths could not be read.' );
+			}
+			if ( $size < $bytes ) {
+				throw new WorkLost( 'The list of unreadable paths is shorter than the scan recorded; the work directory was changed.' );
+			}
+			$handle = @fopen( $path, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see above.
+			if ( false === $handle ) {
+				throw new \RuntimeException( 'The list of unreadable paths could not be opened.' );
+			}
+			try {
+				$read   = 0;
+				$total  = 0;
+				$listed = 0;
+				while ( $read < $bytes && $listed < Manifest::MAX_UNREAD_PATHS ) {
+					// A line holds one JSON string of a path; a path longer than any is not listed (it is in "more").
+					$line = stream_get_line( $handle, 8 * Manifest::MAX_STRING + 2, "\n" );
+					if ( false === $line ) {
+						throw new \RuntimeException( 'The list of unreadable paths could not be read.' );
+					}
+					$read += strlen( $line ) + 1;
+					$p     = json_decode( $line, true );
+					if ( ! is_string( $p ) ) {
+						throw new \RuntimeException( 'A line of the list of unreadable paths is not a path.' );
+					}
+					if ( strlen( $p ) > Manifest::MAX_STRING || false !== strpos( $p, "\0" ) ) {
+						continue;
+					}
+					if ( $total + strlen( $p ) > Manifest::MAX_UNREAD_BYTES ) {
+						break;
+					}
+					$paths[] = $p;
+					$total  += strlen( $p );
+					++$listed;
+				}
+			} finally {
+				fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- see above.
+			}
+		}
+		return array(
+			'unread' => array(
+				'count' => $count,
+				'paths' => $paths,
+				'more'  => $count - count( $paths ),
+			),
+		);
+	}
+
+	/**
 	 * What the scan knows of each group (ScanRoots::LISTED, ABSENT, UNREAD), from its summary.
 	 *
 	 * @param string $work Work directory.
@@ -756,7 +827,8 @@ final class ManifestStep implements Step {
 				),
 				self::layout( $work ),
 				self::group_counts( $cursor['audit']['files'], $active['groups'], self::group_states( $work ), self::root_entries( $work ), self::group_sources( $work ) ),
-				array( 'index' => $this->content_entry( $cursor, 'files', Manifest::FILES_INDEX ) )
+				array( 'index' => $this->content_entry( $cursor, 'files', Manifest::FILES_INDEX ) ),
+				self::unread( $work )
 			),
 			'volumes'           => $packer->volume_entries(),
 			'embedded'          => $embedded,

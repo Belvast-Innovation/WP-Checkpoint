@@ -31,6 +31,12 @@ final class FileScanStep implements Step {
 	const SUMMARY = 'scan.summary.json';
 
 	/**
+	 * Every path the scan recorded as unreadable, one JSON string a line, in the order recorded: the manifest step
+	 * takes the first of them into files.unread. Written and cut back to the checkpoint's length as the index is.
+	 */
+	const UNREAD = 'scan.unread.jsonl';
+
+	/**
 	 * Roots for the scanner.
 	 *
 	 * @var array<int, array{group: string, path: string, prefix: string, skip?: string[]}>
@@ -159,20 +165,42 @@ final class FileScanStep implements Step {
 		if ( $this->from_plan && array() !== $this->roots && isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ) {
 			self::require_layout( $cursor['scan']['layout'] ?? null );
 		}
-		$state   = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ? $cursor['scan'] : FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT );
-		$length  = isset( $cursor['bytes'] ) ? (int) $cursor['bytes'] : 0;
-		$options = array( 'abspath' => defined( 'ABSPATH' ) ? (string) ABSPATH : '' );
+		$state  = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ? $cursor['scan'] : FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT );
+		$length = isset( $cursor['bytes'] ) ? (int) $cursor['bytes'] : 0;
+		// A scan a version before this began has no unread file: it starts here, with what is recorded from now on.
+		$unread_length = isset( $cursor['unread'] ) ? (int) $cursor['unread'] : 0;
+		$path          = $context->work_path() . DIRECTORY_SEPARATOR . Manifest::FILES_INDEX;
+		$handle        = $this->open_index( $path, $length );
+		try {
+			$unread = $this->open_index( $context->work_path() . DIRECTORY_SEPARATOR . self::UNREAD, $unread_length, 'The list of unreadable paths' );
+		} catch ( \Throwable $e ) {
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own index.
+			throw $e;
+		}
+		$unread_written = 0;
+		$options        = array(
+			'abspath' => defined( 'ABSPATH' ) ? (string) ABSPATH : '',
+			'unread'  => static function ( string $p ) use ( $unread, &$unread_written ): void {
+				$json = wp_json_encode( $p, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+				if ( ! is_string( $json ) ) {
+					throw new \RuntimeException( 'An unreadable path could not be encoded.' );
+				}
+				$bytes = fwrite( $unread, $json . "\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- stream write of the job's own work file.
+				if ( false === $bytes || strlen( $json ) + 1 !== $bytes ) {
+					throw new TransientFailure( 'The list of unreadable paths could not be written.' );
+				}
+				$unread_written += $bytes;
+			},
+		);
 		if ( null !== $this->clean ) {
 			$options['mask'] = $this->clean;
 		}
 		$scanner = new FileScanner( $this->roots, $this->exclusions, PHP_INT_SIZE, $this->chunk_bytes, $options );
-		$path    = $context->work_path() . DIRECTORY_SEPARATOR . Manifest::FILES_INDEX;
-		$handle  = $this->open_index( $path, $length );
 		$since   = 0;
 		try {
 			while ( empty( $state['done'] ) ) {
-				$written = 0;
-				$state   = $scanner->scan_unit(
+				$written        = 0;
+				$state          = $scanner->scan_unit(
 					$state,
 					static function ( array $line ) use ( $handle, &$written ): void {
 						$json = wp_json_encode( $line, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
@@ -186,11 +214,14 @@ final class FileScanStep implements Step {
 						$written += $bytes;
 					}
 				);
-				$length += $written;
-				$since  += $written;
-				$cursor  = array(
-					'scan'  => $state,
-					'bytes' => $length,
+				$length        += $written;
+				$unread_length += $unread_written;
+				$since         += $written + $unread_written;
+				$unread_written = 0;
+				$cursor         = array(
+					'scan'   => $state,
+					'bytes'  => $length,
+					'unread' => $unread_length,
 				);
 				if ( ! empty( $state['done'] ) ) {
 					break;
@@ -198,6 +229,9 @@ final class FileScanStep implements Step {
 				if ( $context->should_checkpoint( $since ) ) {
 					if ( ! fflush( $handle ) ) {
 						throw new TransientFailure( 'The file index could not be flushed.' );
+					}
+					if ( ! fflush( $unread ) ) {
+						throw new TransientFailure( 'The list of unreadable paths could not be flushed.' );
 					}
 					$context->checkpoint( $cursor, $this->percent( $state ), $this->message( $state ) );
 					$since = 0;
@@ -208,8 +242,9 @@ final class FileScanStep implements Step {
 			}
 		} finally {
 			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own index.
+			fclose( $unread ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own work file.
 		}
-		$this->write_summary( $context->work_path() . DIRECTORY_SEPARATOR . self::SUMMARY, $state );
+		$this->write_summary( $context->work_path() . DIRECTORY_SEPARATOR . self::SUMMARY, $state, $unread_length );
 		$this->log_summary( $context, $state );
 		return StepResult::done( $this->message( $state ) );
 	}
@@ -249,29 +284,30 @@ final class FileScanStep implements Step {
 	 *
 	 * @param string $path   Index path.
 	 * @param int    $length Length at the last checkpoint.
+	 * @param string $what   What the file is, for the messages.
 	 * @return resource
 	 * @throws TransientFailure When the file cannot be opened or truncated.
 	 */
-	private function open_index( string $path, int $length ) {
+	private function open_index( string $path, int $length, string $what = 'The file index' ) {
 		// Silenced: a warning would put the full path into the error log, bypassing the path masking.
 		$handle = @fopen( $path, 'c+b' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see above.
 		if ( false === $handle ) {
-			throw new TransientFailure( 'The file index could not be opened.' );
+			throw new TransientFailure( $what . ' could not be opened.' ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- $what is one of this class's fixed labels.
 		}
 		$stat = fstat( $handle );
 		$size = is_array( $stat ) ? (int) $stat['size'] : 0;
 		if ( $size > $length && ! ftruncate( $handle, $length ) ) {
 			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- see above.
-			throw new TransientFailure( 'The file index could not be truncated.' );
+			throw new TransientFailure( $what . ' could not be truncated.' ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- as above.
 		}
 		if ( $size < $length ) {
 			// The checkpoint claims more than the file holds: the work directory was tampered with or lost.
 			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- see above.
-			throw new WorkLost( 'The file index is shorter than the last checkpoint recorded; the work directory was lost or changed.' );
+			throw new WorkLost( $what . ' is shorter than the last checkpoint recorded; the work directory was lost or changed.' ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- as above.
 		}
 		if ( 0 !== fseek( $handle, $length ) ) {
 			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- see above.
-			throw new TransientFailure( 'The file index could not be positioned.' );
+			throw new TransientFailure( $what . ' could not be positioned.' ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- as above.
 		}
 		return $handle;
 	}
@@ -279,13 +315,21 @@ final class FileScanStep implements Step {
 	/**
 	 * Write the summary the pre-flight and the manifest read.
 	 *
-	 * @param string               $path  Summary path.
-	 * @param array<string, mixed> $state Final scanner state.
+	 * @param string               $path          Summary path.
+	 * @param array<string, mixed> $state         Final scanner state.
+	 * @param int                  $unread_length Length of the UNREAD file.
 	 * @return void
 	 * @throws TransientFailure When the summary cannot be written.
 	 */
-	private function write_summary( string $path, array $state ): void {
+	private function write_summary( string $path, array $state, int $unread_length ): void {
 		$summary = array(
+			// Every path recorded as unreadable: how many, and the length of the UNREAD file they are in.
+			'unread'                  => array(
+				'count' => (int) ( $state['unread_paths'] ?? 0 ),
+				'bytes' => $unread_length,
+			),
+			// The groups whose own directory could not be read (the review's rule for a run nobody attends).
+			'unread_roots'            => isset( $state['unread_roots'] ) && is_array( $state['unread_roots'] ) ? array_values( array_map( 'strval', $state['unread_roots'] ) ) : array(),
 			'counts'                  => $state['counts'],
 			'lists'                   => $state['lists'],
 			'limits'                  => isset( $state['limits'] ) && is_array( $state['limits'] ) ? $state['limits'] : array(),

@@ -289,6 +289,29 @@
         },
         "index": {
           "$ref": "#/definitions/content_entry"
+        },
+        "unread": {
+          "type": "object",
+          "required": [
+            "count",
+            "paths",
+            "more"
+          ],
+          "properties": {
+            "count": {
+              "$ref": "#/definitions/count"
+            },
+            "paths": {
+              "type": "array",
+              "maxItems": 1000,
+              "items": {
+                "$ref": "#/definitions/text"
+              }
+            },
+            "more": {
+              "$ref": "#/definitions/count"
+            }
+          }
         }
       }
     },

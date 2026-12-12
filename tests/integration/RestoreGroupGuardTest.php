@@ -503,6 +503,71 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		Plugin::instance()->job_actions()->cancel( $job->id );
 	}
 
+	/**
+	 * A group's directory that lists but cannot be entered (read, no search), from the export to the restore: the
+	 * export records the group as not read (not "listed" with no file, which says the group was empty) and names the
+	 * directory as not in the backup; a run nobody attends stops and says the two ways on. The restore of that backup
+	 * asks whether to keep or replace the group's directory, fails when nobody attends, and never empties it unasked.
+	 */
+	public function test_a_group_whose_directory_cannot_be_entered_is_unread_and_its_restore_asks_and_never_empties_it(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		$uploads = $this->dirs['uploads'];
+		chmod( $uploads, 0644 );
+		try {
+			$nobody = $this->export_started( true, null, ExportOptions::UNATTENDED );
+			$base   = $this->real_export();
+		} finally {
+			chmod( $uploads, 0700 );
+		}
+		$this->assertSame( Job::FAILED, $nobody->status, 'a run nobody attends does not leave out a whole group' );
+		$this->assertStringContainsString( 'The directory of the uploads content group cannot be read (it cannot be listed, or what it holds cannot be looked at)', (string) $nobody->last_error );
+		$this->assertStringContainsString( 'Let the user the site runs as read that directory and back up again, or leave the group out on purpose: wp wpcheckpoint export --exclude-group=uploads.', (string) $nobody->last_error );
+
+		$manifest = Manifest::from_json( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $base . '.manifest.json' ) );
+		$this->assertSame( Manifest::GROUP_UNREAD, $manifest->group_states_declared()['uploads'], 'not "listed" with no file' );
+		$this->assertSame( 0, $manifest->group_counts_declared()['uploads'] );
+		$this->assertSame( Manifest::GROUP_LISTED, $manifest->group_states_declared()['plugins'], 'the control: a group that was read' );
+		$this->assertSame(
+			array(
+				'count' => 1,
+				'paths' => array( 'wp-content/uploads' ),
+				'more'  => 0,
+			),
+			$manifest->unread(),
+			'the backup says it is incomplete and what is not in it'
+		);
+
+		$this->after_export();
+		$before = self::tree( $uploads );
+		$this->assertArrayHasKey( 'live.txt', $before, 'the control: the site has files there' );
+
+		$refused = $this->restore(
+			$base,
+			array(
+				'unattended' => true,
+				'policy'     => array(
+					'uncertain_tables'        => 'exclude',
+					'shared_tables'           => 'exclude',
+					LinkedTargets::POLICY_KEY => 'swap',
+					'unverified'              => 'keep',
+				),
+			)
+		);
+		$this->assertSame( Job::FAILED, $refused->status, 'nobody answers: ' . $refused->last_error );
+		$this->assertStringContainsString( 'whether to keep or replace the content directories the backup lists no file for', (string) $refused->last_error );
+		$this->assertSame( $before, self::tree( $uploads ), 'nothing was changed' );
+
+		$job = $this->restore( $base );
+		$this->assertSame( Job::PAUSED, $job->status, 'it asks: ' . $job->last_error );
+		$this->assertSame( array( RestoreFilesPreflightStep::EMPTY_KIND ), self::asked( $job ) );
+		$this->assertSame( array( 'uploads' ), $this->words( $job, RestoreFilesPreflightStep::EMPTY_KIND )['listed'] );
+		$job  = $this->answered( $job, array( RestoreFilesPreflightStep::EMPTY_KIND => 'keep' ) );
+		$done = $this->swapped( $job );
+		$this->assertSame( Job::COMPLETED, $done->status );
+		$this->assertSame( $before, self::tree( $uploads ), 'kept as it was: not replaced by an empty directory' );
+		$this->assertFileDoesNotExist( $this->dirs['plugins'] . '/after-export-plugins.txt', 'the control: the other groups were restored' );
+	}
+
 	public function test_must_use_plugins_under_a_name_of_their_own_are_asked_about_and_kept(): void {
 		$content = $this->dirs['other-content'];
 		rename( $content . '/mu-plugins', $content . '/my-mu' );

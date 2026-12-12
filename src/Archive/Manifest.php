@@ -62,6 +62,8 @@ final class Manifest {
 	const MAX_VOLUMES        = 2000; // 2 TB of 1 GiB volumes; keeps a maximal manifest under MAX_JSON_BYTES (tested).
 	const MAX_VOLUME_CHUNKS  = 65536;
 	const MAX_WARNINGS       = 1000;
+	const MAX_UNREAD_PATHS   = 1000;
+	const MAX_UNREAD_BYTES   = 262144; // The paths of files.unread together: with the other lists at their realistic most, under MAX_JSON_BYTES (tested).
 	const MAX_EXCLUSIONS     = 10000;
 	const MAX_CONTENT_GROUPS = 100;
 	const MAX_FEATURES       = 100;
@@ -277,6 +279,10 @@ final class Manifest {
 			}
 		}
 		$out['files']['index'] = self::content_entry( self::object_field( $files, 'index', 'files' ), 'files.index', $chunk_bytes, $paths, self::FILES_INDEX );
+		if ( array_key_exists( 'unread', $files ) ) {
+			// Absent: an archive written before it was; whether that one is complete is not known.
+			$out['files']['unread'] = self::unread_field( self::object_field( $files, 'unread', 'files' ) );
+		}
 
 		$out['volumes'] = array();
 		foreach ( self::list_field( $data, 'volumes', '', self::MAX_VOLUMES ) as $i => $volume ) {
@@ -624,6 +630,45 @@ final class Manifest {
 			$out[ (string) $name ] = (int) $group['count'];
 		}
 		return $out;
+	}
+
+	/**
+	 * The entries the export could not read, which are not in the archive (files.unread): how many, the first of
+	 * their paths, and how many are not listed. Null for an archive written before it was recorded: whether that one
+	 * is complete is not known.
+	 *
+	 * @return array{count: int, paths: string[], more: int}|null
+	 */
+	public function unread() {
+		return isset( $this->data['files']['unread'] ) ? $this->data['files']['unread'] : null;
+	}
+
+	/**
+	 * Validate files.unread.
+	 *
+	 * @param array<string, mixed> $unread Decoded object.
+	 * @return array{count: int, paths: string[], more: int}
+	 * @throws ManifestError When it is not one.
+	 */
+	private static function unread_field( array $unread ): array {
+		$count = self::int_field( $unread, 'count', 'files.unread', 0, self::MAX_BYTES );
+		$list  = self::string_list( $unread, 'paths', 'files.unread', self::MAX_UNREAD_PATHS );
+		$more  = self::int_field( $unread, 'more', 'files.unread', 0, self::MAX_BYTES );
+		$bytes = 0;
+		foreach ( $list as $path ) {
+			$bytes += strlen( $path );
+		}
+		if ( $bytes > self::MAX_UNREAD_BYTES ) {
+			throw new ManifestError( 'files.unread.paths', sprintf( 'The paths add up to more than %d bytes.', self::MAX_UNREAD_BYTES ) );
+		}
+		if ( count( $list ) + $more !== $count ) {
+			throw new ManifestError( 'files.unread.more', 'The paths listed and the ones not listed do not add up to the count.' );
+		}
+		return array(
+			'count' => $count,
+			'paths' => $list,
+			'more'  => $more,
+		);
 	}
 
 	/**

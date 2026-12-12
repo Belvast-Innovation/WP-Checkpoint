@@ -24,17 +24,19 @@ use WPCheckpoint\Files\ScanRoots;
  *   contents:       { database: bool, files: string[] (ScanRoots::GROUPS) }
  *   exclusions:     string[] (globs, each compilable by Exclusions)
  *   exclude_tables: string[] (storable table names)
- *   policy:         { unreadable: ask|continue|fail, oversize: ask|exclude|fail, large_dirs: ask|include, group_paths: ask|continue|fail }
+ *   policy:         { unreadable: ask|continue|fail, oversize: ask|exclude|fail, large_dirs: ask|include, group_paths: ask|continue|fail, unread_roots: ask|fail }
  *   answers:        anything JobRepository::answer() stored (never given at creation)
  */
 final class ExportOptions {
 
 	const POLICIES = array(
-		'unreadable'  => array( 'ask', 'continue', 'fail' ),
-		'oversize'    => array( 'ask', 'exclude', 'fail' ),
-		'large_dirs'  => array( 'ask', 'include' ),
+		'unreadable'   => array( 'ask', 'continue', 'fail' ),
+		'oversize'     => array( 'ask', 'exclude', 'fail' ),
+		'large_dirs'   => array( 'ask', 'include' ),
 		// Entries of the content directory at a content group's archive path (FileScanner::GROUP_PATHS).
-		'group_paths' => array( 'ask', 'continue', 'fail' ),
+		'group_paths'  => array( 'ask', 'continue', 'fail' ),
+		// A content group whose own directory cannot be read: ask (with the other unreadable entries), or fail.
+		'unread_roots' => array( 'ask', 'fail' ),
 	);
 
 	/**
@@ -43,12 +45,18 @@ final class ExportOptions {
 	 * the run rather than silently back up less of it. An entry at a content
 	 * group's path fails it too: a whole directory would be missing from the
 	 * backup, and no exclusion pattern can say so (the path is the group's).
+	 * So does a content group whose own directory cannot be read: a backup
+	 * without a whole group is made when that group is left out by name
+	 * (contents.files, --exclude-group), never unasked. The entries that
+	 * cannot be read below a group's directory are skipped, and the backup
+	 * says it is incomplete and names them (files.unread).
 	 */
 	const UNATTENDED = array(
-		'unreadable'  => 'continue',
-		'oversize'    => 'fail',
-		'large_dirs'  => 'include',
-		'group_paths' => 'fail',
+		'unreadable'   => 'continue',
+		'oversize'     => 'fail',
+		'large_dirs'   => 'include',
+		'group_paths'  => 'fail',
+		'unread_roots' => 'fail',
 	);
 
 	const MAX_EXCLUSIONS = 1000;

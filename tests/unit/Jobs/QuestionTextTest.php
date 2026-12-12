@@ -21,7 +21,7 @@ final class QuestionTextTest extends TestCase {
 		$this->assertSame( 'A decision is needed (large_dir).', QuestionText::describe( 'large_dir_1', array( 'kind' => 'large_dir' ), $findings ) );
 		$this->assertSame( 'A decision is needed (oversize).', QuestionText::describe( 'oversize_0', array( 'kind' => 'oversize' ), $findings ) );
 		$this->assertSame( 'A decision is needed (oversize).', QuestionText::describe( 'oversize_1', array( 'kind' => 'oversize' ), $findings ) );
-		$this->assertSame( '2 files cannot be read and would not be in the backup (for example b.txt). Continue without them, or stop?', QuestionText::describe( 'unreadable', array( 'count' => 2 ), $findings ) );
+		$this->assertSame( '2 files or directories cannot be read and would not be in the backup (a directory with all it holds): for example b.txt. Continue without them (the backup is then marked incomplete and names them), or stop?', QuestionText::describe( 'unreadable', array( 'count' => 2 ), $findings ) );
 	}
 
 	public function test_well_formed_findings_are_described(): void {

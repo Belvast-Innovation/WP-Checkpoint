@@ -14,6 +14,7 @@ use WP_REST_Server;
 use WPCheckpoint\Admin\DownloadHandler;
 use WPCheckpoint\Backups\BackupStore;
 use WPCheckpoint\Backups\EstimateStatus;
+use WPCheckpoint\Files\ScanRoots;
 use WPCheckpoint\Jobs\ExportJob;
 use WPCheckpoint\Jobs\ExportOptions;
 use WPCheckpoint\Jobs\JobActions;
@@ -135,6 +136,16 @@ final class BackupsController extends Controller {
 							'maxItems' => ExportOptions::MAX_TABLES,
 							'default'  => array(),
 						),
+						// Content groups left out of the backup by name (a restore of it keeps them as they are).
+						'exclude_groups' => array(
+							'type'     => 'array',
+							'items'    => array(
+								'type' => 'string',
+								'enum' => ScanRoots::GROUPS,
+							),
+							'maxItems' => count( ScanRoots::GROUPS ),
+							'default'  => array(),
+						),
 					),
 				),
 			)
@@ -230,6 +241,14 @@ final class BackupsController extends Controller {
 			case 'files':
 				$options['contents'] = array( 'database' => false );
 				break;
+		}
+		$left_out = array_values( array_map( 'strval', (array) $request->get_param( 'exclude_groups' ) ) );
+		if ( array() !== $left_out ) {
+			if ( isset( $options['contents']['files'] ) ) {
+				return new WP_Error( 'wpcheckpoint_invalid_request', __( 'Content groups can only be left out of a backup of the files.', 'wp-checkpoint' ), array( 'status' => 400 ) );
+			}
+			$options['contents']          = isset( $options['contents'] ) ? $options['contents'] : array();
+			$options['contents']['files'] = array_values( array_diff( ScanRoots::GROUPS, $left_out ) );
 		}
 		try {
 			$options = ExportOptions::normalize( $options );
@@ -408,7 +427,7 @@ final class BackupsController extends Controller {
 	 */
 	private function clean_summary( array $item ): array {
 		$item['in_use'] = $this->presenter->clean( (string) $item['in_use'] );
-		foreach ( array( 'warnings', 'exclusions', 'contents', 'generator', 'site' ) as $key ) { // In details, warnings is the list; in a summary, a count.
+		foreach ( array( 'warnings', 'exclusions', 'contents', 'generator', 'site', 'unread_paths' ) as $key ) { // In details, warnings is the list; in a summary, a count.
 			if ( isset( $item[ $key ] ) && is_array( $item[ $key ] ) ) {
 				$item[ $key ] = $this->clean_texts( $item[ $key ] );
 			}

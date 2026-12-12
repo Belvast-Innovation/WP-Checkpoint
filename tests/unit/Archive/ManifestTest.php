@@ -120,6 +120,116 @@ final class ManifestTest extends TestCase {
 		$this->assertSame( $none->to_json(), Manifest::from_json( $none->to_json() )->to_json() );
 	}
 
+	/**
+	 * files.unread on base.json: what each variant does in the runtime (accepted, or the field it reports) and whether
+	 * the schema can say so (runtime_only: the schema must accept the document while the runtime rejects it).
+	 *
+	 * @return array<string, array{mixed, string|null, bool}>
+	 */
+	public static function unread_cases(): array {
+		$long = static function ( int $n, int $bytes ): array {
+			$out = array();
+			for ( $i = 0; $i < $n; $i++ ) {
+				$out[] = str_pad( sprintf( 'wp-content/uploads/%04d/', $i ), $bytes, 'x' );
+			}
+			return $out;
+		};
+		return array(
+			'complete'                       => array( array( 'count' => 0, 'paths' => array(), 'more' => 0 ), null, false ),
+			'all listed'                     => array( array( 'count' => 2, 'paths' => array( 'wp-content/uploads/locked', 'wp-content/a.txt' ), 'more' => 0 ), null, false ),
+			'some not listed'                => array( array( 'count' => 5000, 'paths' => array( 'wp-content/uploads/locked' ), 'more' => 4999 ), null, false ),
+			'at the most paths'              => array( array( 'count' => 1000, 'paths' => $long( 1000, 200 ), 'more' => 0 ), null, false ),
+			'at the most bytes'              => array( array( 'count' => 64, 'paths' => $long( 64, 4096 ), 'more' => 0 ), null, false ),
+			'an unknown key'                 => array( array( 'count' => 0, 'paths' => array(), 'more' => 0, 'later' => true ), null, false ),
+			'not an object'                  => array( array( 1, 2 ), 'files.unread', false ),
+			'without the count'              => array( array( 'paths' => array(), 'more' => 0 ), 'files.unread.count', false ),
+			'without the more'               => array( array( 'count' => 0, 'paths' => array() ), 'files.unread.more', false ),
+			'without the paths'              => array( array( 'count' => 0, 'more' => 0 ), 'files.unread.paths', false ),
+			'a negative count'               => array( array( 'count' => -1, 'paths' => array(), 'more' => 0 ), 'files.unread.count', false ),
+			'a path not a string'            => array( array( 'count' => 1, 'paths' => array( 7 ), 'more' => 0 ), 'files.unread.paths[0]', false ),
+			'paths as an object'             => array( array( 'count' => 1, 'paths' => array( 'a' => 'b' ), 'more' => 0 ), 'files.unread.paths', false ),
+			'one path too many'              => array( array( 'count' => 1001, 'paths' => $long( 1001, 30 ), 'more' => 0 ), 'files.unread.paths', false ),
+			'one byte too many'              => array( array( 'count' => 65, 'paths' => array_merge( $long( 64, 4096 ), array( 'x' ) ), 'more' => 0 ), 'files.unread.paths', true ),
+			'listed and not do not add up'   => array( array( 'count' => 3, 'paths' => array( 'a' ), 'more' => 1 ), 'files.unread.more', true ),
+			'more listed than counted'       => array( array( 'count' => 0, 'paths' => array( 'a' ), 'more' => 0 ), 'files.unread.more', true ),
+		);
+	}
+
+	/**
+	 * @dataProvider unread_cases
+	 *
+	 * @param mixed       $unread       files.unread.
+	 * @param string|null $field        The field reported, or null when accepted.
+	 * @param bool        $runtime_only Only the runtime can say so.
+	 */
+	public function test_the_entries_a_backup_could_not_read_are_checked_alike_by_the_runtime_and_the_schema( $unread, $field, bool $runtime_only ): void {
+		$base                    = json_decode( (string) file_get_contents( self::FIXTURES . '/valid/base.json' ), true );
+		$base['files']['unread'] = $unread;
+		$json                    = (string) json_encode( $base );
+		if ( null === $field ) {
+			$manifest = Manifest::from_json( $json );
+			$this->assertTrue( $this->schema_accepts( $json ), 'the schema accepts what the runtime accepts' );
+			$expected = array_intersect_key( $unread, array_flip( array( 'count', 'paths', 'more' ) ) );
+			$this->assertSame( $expected, $manifest->unread() );
+			$out = $manifest->to_json();
+			$this->assertStringContainsString( '"unread":' . json_encode( $expected, JSON_UNESCAPED_SLASHES ), $out, 'written back as read, without what this version does not know' );
+			$this->assertSame( $out, Manifest::from_json( $out )->to_json(), 'stable' );
+			return;
+		}
+		try {
+			Manifest::from_json( $json );
+			$this->fail( 'expected ManifestError' );
+		} catch ( ManifestError $e ) {
+			$this->assertSame( $field, $e->field(), $e->getMessage() );
+		}
+		$this->assertSame( $runtime_only, $this->schema_accepts( $json ), $runtime_only ? 'a runtime-only rule: the schema must accept the document' : 'the schema rejects what the runtime rejects' );
+	}
+
+	public function test_a_manifest_written_before_the_unread_entries_were_says_nothing_of_them(): void {
+		$base = Manifest::from_json( (string) file_get_contents( self::FIXTURES . '/valid/base.json' ) );
+		$this->assertNull( $base->unread(), 'not known: not "complete"' );
+		$this->assertStringNotContainsString( '"unread"', $base->to_json() );
+	}
+
+	/**
+	 * files.unread at its most (MAX_UNREAD_BYTES, paths of the longest a string may be), with every other list at
+	 * the realistic most of test_the_largest_legal_manifest_stays_under_the_size_limit(): within MAX_JSON_BYTES, and
+	 * read within the step's memory budget.
+	 */
+	public function test_the_most_unread_entries_with_the_largest_manifest_stay_under_the_size_and_memory_limits(): void {
+		$base                       = json_decode( (string) file_get_contents( self::FIXTURES . '/valid/base.json' ), true );
+		$base['database']['tables'] = array();
+		for ( $i = 0; $i < Manifest::MAX_TABLES; $i++ ) {
+			$base['database']['tables'][] = array( 'name' => str_pad( 'wp_' . $i . '_', Manifest::MAX_TABLE_NAME, 'x' ), 'rows' => Manifest::MAX_BYTES, 'bytes' => Manifest::MAX_BYTES, 'chunks' => Manifest::MAX_TABLE_CHUNKS, 'sha256' => hash( 'sha256', (string) $i ) );
+		}
+		$base['volumes'] = array();
+		$four            = array( hash( 'sha256', 'a' ), hash( 'sha256', 'b' ), hash( 'sha256', 'c' ), hash( 'sha256', 'd' ) );
+		for ( $i = 0; $i < Manifest::MAX_VOLUMES; $i++ ) {
+			$base['volumes'][] = array( 'path' => sprintf( 'site-20260918-100000-a1b2.part%04d.wpcheckpoint.zip', $i ), 'bytes' => 1073741824, 'chunks' => $four, 'sha256' => hash( 'sha256', implode( '', $four ) ) );
+		}
+		$base['warnings'] = array_fill( 0, Manifest::MAX_WARNINGS, str_repeat( 'w', 200 ) );
+		// JSON escapes a "/" when not told otherwise; the canonical output does not: the worst case is the bytes.
+		$paths = array();
+		$per   = 4096;
+		for ( $i = 0; $i < intdiv( Manifest::MAX_UNREAD_BYTES, $per ); $i++ ) {
+			$paths[] = str_pad( sprintf( 'wp-content/uploads/%04d/', $i ), $per, 'x' );
+		}
+		$this->assertSame( Manifest::MAX_UNREAD_BYTES, strlen( implode( '', $paths ) ), 'the control: the paths are at their most' );
+		$base['files']['unread'] = array( 'count' => Manifest::MAX_BYTES, 'paths' => $paths, 'more' => Manifest::MAX_BYTES - count( $paths ) );
+		$json                    = (string) json_encode( $base, JSON_UNESCAPED_SLASHES );
+		$this->assertLessThanOrEqual( Manifest::MAX_JSON_BYTES, strlen( $json ) );
+		$manifest = \WPCheckpoint\Tests\Fixtures\MemoryBudget::within(
+			32 * 1048576,
+			static function () use ( $json ): Manifest {
+				return Manifest::from_json( $json );
+			}
+		);
+		$out = $manifest->to_json();
+		$this->assertLessThanOrEqual( Manifest::MAX_JSON_BYTES, strlen( $out ), 'the canonical output fits the limit' );
+		$this->assertSame( $out, Manifest::from_json( $out )->to_json(), 'and reads back' );
+		$this->assertSame( count( $paths ), count( $manifest->unread()['paths'] ) );
+	}
+
 	public function test_document_level_rejections(): void {
 		foreach ( array( '', 'null', '[]', '"x"', '{"format": ', str_repeat( '[', 40 ) . str_repeat( ']', 40 ) ) as $json ) {
 			try {

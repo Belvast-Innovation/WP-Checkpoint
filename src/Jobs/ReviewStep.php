@@ -220,7 +220,7 @@ final class ReviewStep implements Step {
 	 *
 	 * @param array<string, mixed> $preflight preflight.json.
 	 * @param array<string, mixed> $scan      scan.summary.json (empty when no files were scanned).
-	 * @return array{unreadable: array{count: int, listed: string[]}, group_paths: array{count: int, listed: string[]}, too_large: array{count: int, listed: string[]}, over_volume: array{count: int, listed: string[], volume_bytes: int}, heavy: array<int, array{p: string, bytes: int}>, oversize: array<int, array{table: string, exact: bool, count: int|null, limit: int}>, foreign: array<int, array{prefix: string, count: int, listed: string[], kept: int, kept_listed: string[]}>}
+	 * @return array{unreadable: array{count: int, listed: string[]}, unread_roots: string[], group_paths: array{count: int, listed: string[]}, too_large: array{count: int, listed: string[]}, over_volume: array{count: int, listed: string[], volume_bytes: int}, heavy: array<int, array{p: string, bytes: int}>, oversize: array<int, array{table: string, exact: bool, count: int|null, limit: int}>, foreign: array<int, array{prefix: string, count: int, listed: string[], kept: int, kept_listed: string[]}>}
 	 */
 	public static function findings( array $preflight, array $scan ): array {
 		$lists  = isset( $scan['lists'] ) && is_array( $scan['lists'] ) ? $scan['lists'] : array();
@@ -274,14 +274,33 @@ final class ReviewStep implements Step {
 			}
 		}
 		return array(
-			'unreadable'  => $listed( 'unreadable' ),
-			'group_paths' => $listed( FileScanner::GROUP_PATHS ),
-			'too_large'   => $listed( 'too_large' ),
+			'unreadable'   => $listed( 'unreadable' ),
+			// The groups whose own directory could not be read (each is one of the unreadable entries too).
+			'unread_roots' => isset( $scan['unread_roots'] ) && is_array( $scan['unread_roots'] ) ? array_values( array_map( 'strval', $scan['unread_roots'] ) ) : array(),
+			'group_paths'  => $listed( FileScanner::GROUP_PATHS ),
+			'too_large'    => $listed( 'too_large' ),
 			// The size the scanner judged with, from its summary: the note never uses a threshold of its own.
-			'over_volume' => $listed( 'over_volume' ) + array( 'volume_bytes' => (int) ( $scan['limits']['volume_bytes'] ?? 0 ) ),
-			'heavy'       => $heavy,
-			'oversize'    => $oversize,
-			'foreign'     => $foreign,
+			'over_volume'  => $listed( 'over_volume' ) + array( 'volume_bytes' => (int) ( $scan['limits']['volume_bytes'] ?? 0 ) ),
+			'heavy'        => $heavy,
+			'oversize'     => $oversize,
+			'foreign'      => $foreign,
+		);
+	}
+
+	/**
+	 * Why a run nobody attends stops at a group whose own directory could not be read, and the two ways on.
+	 *
+	 * @param string[] $groups Groups.
+	 * @return string
+	 */
+	public static function unread_roots_text( array $groups ): string {
+		$names = implode( ', ', $groups );
+		return sprintf(
+			1 === count( $groups )
+				? 'The directory of the %1$s content group cannot be read (it cannot be listed, or what it holds cannot be looked at), so the backup would hold none of its files, and a backup made with --yes does not leave out a whole group unasked. Let the user the site runs as read that directory and back up again, or leave the group out on purpose: wp wpcheckpoint export --exclude-group=%2$s.'
+				: 'The directories of the content groups %1$s cannot be read (they cannot be listed, or what they hold cannot be looked at), so the backup would hold none of their files, and a backup made with --yes does not leave out a whole group unasked. Let the user the site runs as read those directories and back up again, or leave the groups out on purpose: wp wpcheckpoint export --exclude-group=%2$s.',
+			$names,
+			implode( ',', $groups )
 		);
 	}
 
@@ -342,10 +361,17 @@ final class ReviewStep implements Step {
 					'choices' => array( 'continue', 'stop' ),
 				);
 			} elseif ( 'stop' === $choice ) {
-				$stops['unreadable'] = sprintf( '%d files cannot be read and the backup would not contain them (for example %s).', $findings['unreadable']['count'], implode( ', ', array_slice( $findings['unreadable']['listed'], 0, 3 ) ) );
+				$stops['unreadable'] = sprintf( '%d files or directories cannot be read and the backup would not contain them (for example %s).', $findings['unreadable']['count'], implode( ', ', array_slice( $findings['unreadable']['listed'], 0, 3 ) ) );
 			} else {
-				$decisions['notes'][] = sprintf( '%d files could not be read and are not in the backup (see the scan summary).', $findings['unreadable']['count'] );
+				$decisions['notes'][] = sprintf( '%d files or directories could not be read and are not in the backup; it is marked incomplete and names them.', $findings['unreadable']['count'] );
 			}
+		}
+
+		// A group whose own directory could not be read: asked about with the other unreadable entries, unless the
+		// policy is to fail (a run nobody attends): a backup without a whole group is made only when asked for by name.
+		$roots = isset( $findings['unread_roots'] ) && is_array( $findings['unread_roots'] ) ? $findings['unread_roots'] : array();
+		if ( array() !== $roots && 'fail' === ( $policy['unread_roots'] ?? 'ask' ) ) {
+			$stops['unread_roots'] = self::unread_roots_text( $roots );
 		}
 
 		if ( isset( $findings['group_paths'] ) && $findings['group_paths']['count'] > 0 ) {

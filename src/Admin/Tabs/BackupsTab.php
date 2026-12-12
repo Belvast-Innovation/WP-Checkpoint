@@ -437,6 +437,10 @@ final class BackupsTab implements Tab {
 		} elseif ( ! $item['valid'] ) {
 			echo '<br><span class="wpcheckpoint-badge wpcheckpoint-badge-warning">' . esc_html__( 'Its manifest cannot be read.', 'wp-checkpoint' ) . '</span>';
 		}
+		if ( $item['valid'] && is_int( $item['unread'] ?? null ) && $item['unread'] > 0 ) {
+			/* translators: %d: number of files or directories */
+			echo '<br><span class="wpcheckpoint-badge wpcheckpoint-badge-warning">' . esc_html( sprintf( _n( 'Incomplete: %d file or directory could not be read and is not in it.', 'Incomplete: %d files or directories could not be read and are not in it.', (int) $item['unread'], 'wp-checkpoint' ), (int) $item['unread'] ) ) . '</span>';
+		}
 	}
 
 	/**
@@ -510,6 +514,22 @@ final class BackupsTab implements Tab {
 				}
 				?>
 			</ul>
+		<?php endif; ?>
+
+		<?php if ( ! empty( $details['unread_paths'] ) && is_array( $details['unread_paths'] ) ) : ?>
+			<h3><?php esc_html_e( 'Not in this backup: could not be read', 'wp-checkpoint' ); ?></h3>
+			<ul class="wpcheckpoint-warnings">
+				<?php foreach ( $details['unread_paths'] as $unread_path ) : ?>
+					<li><?php echo esc_html( $presenter->clean( (string) $unread_path ) ); ?></li>
+				<?php endforeach; ?>
+				<?php if ( (int) ( $details['unread_more'] ?? 0 ) > 0 ) : ?>
+					<?php /* translators: %d: number of files or directories */ ?>
+					<li><?php echo esc_html( sprintf( _n( 'and %d more', 'and %d more', (int) $details['unread_more'], 'wp-checkpoint' ), (int) $details['unread_more'] ) ); ?></li>
+				<?php endif; ?>
+			</ul>
+		<?php elseif ( (int) ( $details['unread_more'] ?? 0 ) > 0 ) : ?>
+			<?php /* translators: %d: number of files or directories */ ?>
+			<p><?php echo esc_html( sprintf( _n( 'Not in this backup: %d file or directory could not be read.', 'Not in this backup: %d files or directories could not be read.', (int) $details['unread_more'], 'wp-checkpoint' ), (int) $details['unread_more'] ) ); ?></p>
 		<?php endif; ?>
 
 		<?php if ( ! empty( $details['warnings'] ) && is_array( $details['warnings'] ) ) : ?>

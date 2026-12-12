@@ -624,6 +624,67 @@ final class FileScannerTest extends TestCase {
 		$this->assertSame( array( 'wp-content/locked', 'wp-content/secret.txt' ), $state['lists']['unreadable'] );
 	}
 
+	/**
+	 * A directory that lists but cannot be entered (read, no search): the names of what it holds are there, what
+	 * each is is not. It is one unreadable entry, never a directory whose contents vanished.
+	 */
+	public function test_a_directory_that_lists_but_cannot_be_entered_is_unreadable_not_left_out(): void {
+		Permissions::require_enforced();
+		$this->put( 'c/a.txt' );
+		$this->put( 'c/shut/f.txt' );
+		$this->put( 'c/shut/sub/g.txt' );
+		$this->put( 'c/z.txt' );
+		chmod( $this->root . '/c/shut', 0644 );
+		$this->assertCount( 4, (array) @scandir( $this->root . '/c/shut' ), 'the control: it lists' );
+		$this->assertFalse( @is_file( $this->root . '/c/shut/f.txt' ), 'the control: what it holds cannot be looked at' );
+		$scanner               = new FileScanner( array( array( 'group' => 'other-content', 'path' => $this->root . '/c', 'prefix' => 'wp-content' ) ), new Exclusions( array(), array() ) );
+		list( $lines, $state ) = $this->run_all( $scanner );
+		$this->assertSame( array( 'wp-content/a.txt', 'wp-content/z.txt' ), $this->paths( $lines ) );
+		$this->assertSame( 1, $state['counts']['unreadable'] );
+		$this->assertSame( array( 'wp-content/shut' ), $state['lists']['unreadable'] );
+		$this->assertSame( array(), $state['unread_roots'], 'its group\'s own directory was read' );
+	}
+
+	/**
+	 * The group's own directory lists but cannot be entered: not "listed" (that, with no file, says the group was
+	 * empty, and a restore would empty the site's), but unread, and named as a root that could not be read.
+	 */
+	public function test_a_root_that_lists_but_cannot_be_entered_is_unread_not_listed(): void {
+		Permissions::require_enforced();
+		$this->put( 'content/plugins/a/a.php' );
+		$this->put( 'content/plugins/b.php' );
+		chmod( $this->root . '/content/plugins', 0644 );
+		$scanner               = new FileScanner( array( array( 'group' => 'plugins', 'path' => $this->root . '/content/plugins', 'prefix' => 'wp-content/plugins' ) ), new Exclusions( array(), array() ) );
+		list( $lines, $state ) = $this->run_all( $scanner, true );
+		$this->assertSame( array(), $lines );
+		$this->assertSame( array( 'plugins' => 'unread' ), $state['group_states'] );
+		$this->assertArrayNotHasKey( 'root_entries', $state );
+		$this->assertSame( 1, $state['counts']['unreadable'] );
+		$this->assertSame( array( 'wp-content/plugins' ), $state['lists']['unreadable'] );
+		$this->assertSame( array( 'plugins' ), $state['unread_roots'] );
+	}
+
+	/**
+	 * The group's own directory can be entered but not listed (search, no read): unread as before, and named as a
+	 * root that could not be read. An empty directory that lists is listed (and empty), whether it can be entered
+	 * or not: nothing of it is missing.
+	 */
+	public function test_a_root_that_cannot_be_listed_is_named_and_an_empty_one_that_lists_is_listed(): void {
+		Permissions::require_enforced();
+		$this->put( 'content/plugins/b.php' );
+		mkdir( $this->root . '/content/themes' );
+		chmod( $this->root . '/content/plugins', 0311 );
+		chmod( $this->root . '/content/themes', 0644 );
+		$root                  = function ( string $group ): array {
+			return array( 'group' => $group, 'path' => $this->root . '/content/' . $group, 'prefix' => 'wp-content/' . $group );
+		};
+		list( $lines, $state ) = $this->run_all( new FileScanner( array( $root( 'plugins' ), $root( 'themes' ) ), new Exclusions( array(), array() ) ), true );
+		$this->assertSame( array(), $lines );
+		$this->assertSame( array( 'plugins' => 'unread', 'themes' => 'listed' ), $state['group_states'] );
+		$this->assertSame( array( 'themes' => 0 ), $state['root_entries'] );
+		$this->assertSame( array( 'plugins' ), $state['unread_roots'] );
+	}
+
 	public function test_sibling_names_that_collide_by_case_or_unicode_form_are_reported_once(): void {
 		$this->put( 'c/Readme.md' );
 		$this->put( 'c/readme.md' );
