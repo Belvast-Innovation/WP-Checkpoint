@@ -4,7 +4,6 @@ namespace WPCheckpoint\Tests\Integration;
 
 use WPCheckpoint\Jobs\RestoreJob;
 use WPCheckpoint\Jobs\SwapStep;
-use WPCheckpoint\Plugin;
 use WPCheckpoint\Restore\SiteCheck;
 use WPCheckpoint\Support\Schema;
 use WPCheckpoint\Tests\Fixtures\ActivePlugin;
@@ -123,7 +122,13 @@ final class WpCliMinimumTest extends WP_UnitTestCase {
 		$table = $wpdb->base_prefix . Schema::JOBS_TABLE;
 		$id    = 0;
 		try {
-			$id = Plugin::instance()->jobs()->create( RestoreJob::ID, 1, array(), array( 'base' => 'example-20260918-100000-a1b2' ) )->id;
+			// Made by the run's own WP-CLI, as LoaderRealSiteTest makes its job: made here, the jobs table would be checked
+			// under the test library's filter, which makes tables temporary (and they hide the real ones afterwards).
+			list( $status, $out, $err ) = $this->run_wp( $this->wp, 'eval', 'echo \WPCheckpoint\Plugin::instance()->jobs()->create( ' . var_export( RestoreJob::ID, true ) . ', 1, array(), array( "base" => "example-20260918-100000-a1b2" ) )->id;' );
+			$this->assertSame( 0, $status, "the job is made.\nstdout: {$out}\nstderr: {$err}" );
+			$id = (int) trim( $out );
+			$this->assertGreaterThan( 0, $id, $out );
+			$wpdb->query( 'COMMIT' ); // So that the row is seen.
 			$at = function ( array $cursor ) use ( $wpdb, $table, $id ): void {
 				$wpdb->update(
 					$table,
