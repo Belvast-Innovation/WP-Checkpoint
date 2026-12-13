@@ -525,6 +525,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 
 		$manifest = Manifest::from_json( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $base . '.manifest.json' ) );
 		$this->assertSame( Manifest::GROUP_UNREAD, $manifest->group_states_declared()['uploads'], 'not "listed" with no file' );
+		$this->assertSame( array( 'uploads' => \WPCheckpoint\Archive\Completeness::REASON_CANNOT_BE_READ ), $manifest->group_reasons_declared() );
 		$this->assertSame( 0, $manifest->group_counts_declared()['uploads'] );
 		$this->assertSame( Manifest::GROUP_LISTED, $manifest->group_states_declared()['plugins'], 'the control: a group that was read' );
 		$this->assertSame(
@@ -1485,22 +1486,22 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	 * and it must not say the group was empty. Each is restored onto the site in its default layout, where the
 	 * group's directory holds files: the restore asks, and does not put an empty directory there on its own.
 	 *
-	 * @return array<string, array{0: string, 1: string}>
+	 * @return array<string, array{0: string, 1: string, 2: string|null}>
 	 */
 	public function data_exports_that_did_not_read_a_group(): array {
 		return array(
-			'its directory is a link the scan refuses'      => array( 'refused', 'unread' ),
-			'a file is where its directory should be'       => array( 'file', 'unread' ),
-			'its directory is another group\'s directory'   => array( 'merged', 'unread' ),
-			'its directory holds a directory and no file'   => array( 'dirs-only', 'not-archived' ),
-			'its directory is not there'                    => array( 'gone', 'absent' ),
+			'its directory is a link the scan refuses'      => array( 'refused', 'unread', 'refused-root' ),
+			'a file is where its directory should be'       => array( 'file', 'unread', 'not-a-directory' ),
+			'its directory is another group\'s directory'   => array( 'merged', 'unread', 'merged' ),
+			'its directory holds a directory and no file'   => array( 'dirs-only', 'not-archived', null ),
+			'its directory is not there'                    => array( 'gone', 'absent', null ),
 		);
 	}
 
 	/**
 	 * @dataProvider data_exports_that_did_not_read_a_group
 	 */
-	public function test_an_export_that_did_not_read_a_group_does_not_let_the_restore_empty_it_unasked( string $how, string $state ): void {
+	public function test_an_export_that_did_not_read_a_group_does_not_let_the_restore_empty_it_unasked( string $how, string $state, $reason ): void {
 		$content = $this->dirs['other-content'];
 		$mu      = $content . '/mu-plugins';
 		rename( $mu, $this->sandbox . '/mu-as-it-is' );
@@ -1517,6 +1518,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$manifest = Manifest::from_json( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $base . '.manifest.json' ) );
 		$this->assertSame( 0, $manifest->group_counts_declared()['mu-plugins'] ?? null, 'the backup has no file of the group' );
 		$this->assertSame( $state, $manifest->group_states_declared()['mu-plugins'] ?? null, 'and says what it knows of it' );
+		$this->assertSame( $reason, $manifest->group_reasons_declared()['mu-plugins'] ?? null, 'and why it was not read' );
 		$this->assertSame( 'listed', $manifest->group_states_declared()['uploads'] ?? null, 'the control: a group it read' );
 		// The site the backup is restored onto: the default layout, the group's directory with its files.
 		clearstatcache( true );

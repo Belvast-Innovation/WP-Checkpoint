@@ -313,8 +313,41 @@ final class FileScanStepTest extends JobTestCase {
 	}
 
 	/**
+	 * The groups of the roots that are scanned (not the mark roots of groups without a directory of their own).
+	 *
+	 * @param array<int, array<string, mixed>> $roots Roots.
+	 * @return string[]
+	 */
+	private static function scanned_groups( array $roots ): array {
+		$out = array();
+		foreach ( $roots as $root ) {
+			if ( ! isset( $root['mark'] ) ) {
+				$out[] = $root['group'];
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The groups the resolution gives a mark root (no directory of their own to scan), with their reasons.
+	 *
+	 * @param array<int, array<string, mixed>> $roots Roots.
+	 * @return array<string, string>
+	 */
+	private static function marked_groups( array $roots ): array {
+		$out = array();
+		foreach ( $roots as $root ) {
+			if ( isset( $root['mark'] ) ) {
+				$out[ $root['group'] ] = $root['mark']['reason'];
+			}
+		}
+		return $out;
+	}
+
+	/**
 	 * The scan's summary of a job.
 	 *
+	 * @param Job $job Job.
 	 * @return array<string, mixed>
 	 */
 	private function summary_of( Job $job ): array {
@@ -547,7 +580,7 @@ final class FileScanStepTest extends JobTestCase {
 				'other-content' => $content,
 			);
 			$resolved = ScanRoots::resolve( $groups, '', $overrides );
-			$this->assertSame( $roots, array_column( $resolved['roots'], 'group' ), $case . ': nothing is merged into the link' );
+			$this->assertSame( $roots, self::scanned_groups( $resolved['roots'] ), $case . ': nothing is merged into the link' );
 			list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 			if ( '' !== $kept ) {
 				$this->assertContains( $kept, $lines, $case . ': the control, the file is backed up under its own path' );
@@ -598,7 +631,8 @@ final class FileScanStepTest extends JobTestCase {
 			'other-content' => $content,
 		);
 		$resolved = ScanRoots::resolve( array( 'plugins', 'uploads', 'mu-plugins', 'other-content' ), '', $overrides );
-		$this->assertSame( array( 'plugins', 'other-content' ), array_column( $resolved['roots'], 'group' ), 'uploads is the content directory, mu-plugins the plugins directory: each is backed up once' );
+		$this->assertSame( array( 'plugins', 'other-content' ), self::scanned_groups( $resolved['roots'] ), 'uploads is the content directory, mu-plugins the plugins directory: each is backed up once' );
+		$this->assertSame( array( 'uploads' => 'merged', 'mu-plugins' => 'merged' ), self::marked_groups( $resolved['roots'] ), 'and each has a mark root saying so' );
 		$this->assertContains( 'The "uploads" directory is the same directory as the "other-content" directory and is backed up as part of it.', $resolved['warnings'] );
 		$this->assertContains( 'The "mu-plugins" directory is the same directory as the "plugins" directory and is backed up as part of it.', $resolved['warnings'] );
 		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
@@ -626,7 +660,8 @@ final class FileScanStepTest extends JobTestCase {
 		) as $case => list( $groups_dirs, $groups, $roots, $warning ) ) {
 			$overrides = array_merge( array( 'abspath' => $this->site, 'content' => $content ), $groups_dirs );
 			$resolved  = ScanRoots::resolve( $groups, '', $overrides );
-			$this->assertSame( $roots, array_column( $resolved['roots'], 'group' ), $case );
+			$this->assertSame( $roots, self::scanned_groups( $resolved['roots'] ), $case );
+			$this->assertSame( array_fill_keys( array_diff( $groups, $roots ), 'merged' ), self::marked_groups( $resolved['roots'] ), $case . ': marked as merged' );
 			$this->assertContains( $warning, $resolved['warnings'], $case );
 			list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 			$this->assertSame( array( 'wp-content/plugins/p/p.php' ), $lines, $case . ': once' );
@@ -742,7 +777,8 @@ final class FileScanStepTest extends JobTestCase {
 		$content = $this->site . '/wp-content';
 		$this->assertTrue( symlink( $content . '/uploads', $this->root . '/plugins-link' ) );
 		$resolved = ScanRoots::resolve( array( 'plugins', 'uploads' ), '', array( 'abspath' => $this->site, 'content' => $content, 'plugins' => $this->root . '/plugins-link', 'uploads' => $content . '/uploads' ) );
-		$this->assertSame( array( 'uploads' ), array_column( $resolved['roots'], 'group' ) );
+		$this->assertSame( array( 'uploads' ), self::scanned_groups( $resolved['roots'] ) );
+		$this->assertSame( array( 'plugins' => 'merged' ), self::marked_groups( $resolved['roots'] ) );
 		$this->assertContains( 'The "plugins" directory is the same directory as the "uploads" directory and is backed up as part of it.', $resolved['warnings'] );
 		list( $lines ) = $this->scan_roots( $resolved['roots'] );
 		$this->assertContains( 'wp-content/uploads/top.txt', $lines, 'the media keep their own path' );
