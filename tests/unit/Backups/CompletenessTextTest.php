@@ -16,7 +16,7 @@ final class CompletenessTextTest extends TestCase {
 		$unknown = CompletenessText::group( 'plugins', 'later-reason' );
 		$this->assertStringContainsString( 'does not know', $unknown, 'the control: the words for a code this version does not know' );
 		$none = CompletenessText::group( 'plugins', '' );
-		$this->assertSame( 'the plugins group was not read, and the backup does not say why', $none, 'none given: not called a reason this version does not know' );
+		$this->assertSame( 'the backup does not say what became of the plugins group', $none, 'none given (a group not read, or in a state of a later version): not called a reason this version does not know' );
 		$this->assertNotSame( $unknown, $none );
 		$seen = array();
 		foreach ( ( new \ReflectionClass( Completeness::class ) )->getConstants() as $name => $code ) {

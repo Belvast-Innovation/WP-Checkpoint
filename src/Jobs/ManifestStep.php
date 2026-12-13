@@ -504,12 +504,15 @@ final class ManifestStep implements Step {
 				if ( strlen( $p ) > Manifest::MAX_STRING || false !== strpos( $p, "\0" ) ) {
 					continue;
 				}
-				if ( $total + strlen( $p ) > Manifest::MAX_UNREAD_BYTES ) {
+				// Counted as the manifest writes it: the line is the path's JSON with the manifest's own flags, so its
+				// length less the quotes is what the path takes there (a '"' or U+2028 takes more than itself).
+				$encoded = strlen( $line ) - 2;
+				if ( $total + $encoded > Manifest::MAX_UNREAD_BYTES ) {
 					$lines = Manifest::MAX_UNREAD_PATHS; // Full: nothing after it is listed, from this file or the next.
 					break;
 				}
 				$paths[] = $p;
-				$total  += strlen( $p );
+				$total  += $encoded;
 			}
 		} finally {
 			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- see above.

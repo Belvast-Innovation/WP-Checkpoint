@@ -806,8 +806,8 @@ final class FileScanner {
 
 	/**
 	 * A path an archive cannot hold, as the manifest's list shows it: valid UTF-8 (Utf8::scrub()), and each control
-	 * character as "?" (JSON would write one as six bytes, and the list's byte cap counts the path's own bytes). A
-	 * replacement that fails gives a fixed text, never the name as it was.
+	 * character as "?" (readable where it is shown; the list's byte cap counts what JSON makes of each path,
+	 * ManifestStep::entry_lists()). A replacement that fails gives a fixed text, never the name as it was.
 	 *
 	 * @param string $p Archive path.
 	 * @return string

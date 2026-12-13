@@ -131,6 +131,23 @@ final class ManifestUnreadTest extends TestCase {
 		$read           = Manifest::from_json( (string) json_encode( $base ) );
 		$this->assertSame( $unread, $read->unread() );
 		$this->assertSame( 0, $read->left_out()['count'] );
+
+		// What JSON makes of a path is what counts: quotes and line separators take more than themselves (a review
+		// finding), so fewer of them are listed, and what is listed stays within its bytes in the manifest.
+		$quoted = array();
+		for ( $i = 0; $i < 70; $i++ ) {
+			$quoted[] = sprintf( 'wp-content/uploads/%02d/', $i ) . str_repeat( '"', 1000 ) . str_repeat( "\u{2028}", 1000 );
+		}
+		$this->scanned( array( 'unread' => $quoted ) );
+		$listed  = ManifestStep::entry_lists( $this->work )['unread'];
+		$encoded = 0;
+		foreach ( $listed['paths'] as $p ) {
+			$encoded += strlen( (string) json_encode( $p, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) ) - 2;
+		}
+		$this->assertLessThanOrEqual( Manifest::MAX_UNREAD_BYTES, $encoded );
+		$this->assertGreaterThan( 0, count( $listed['paths'] ) );
+		$this->assertLessThan( intdiv( Manifest::MAX_UNREAD_BYTES, strlen( $quoted[0] ) ), count( $listed['paths'] ), 'the control: counted by their own bytes, more would have been listed' );
+		$this->assertSame( 70, $listed['count'] );
 	}
 
 	public function test_each_list_has_its_own_caps_and_the_pack_steps_come_after_the_scans(): void {
