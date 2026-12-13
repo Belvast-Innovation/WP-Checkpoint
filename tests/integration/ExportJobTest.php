@@ -137,7 +137,7 @@ final class ExportJobTest extends JobTestCase {
 	public function test_the_registered_job_backs_up_the_site_and_the_command_names_the_backup(): void {
 		$this->assertArrayHasKey( ExportJob::ID, Plugin::instance()->job_types()->all() );
 		list( $code, $id ) = $this->run_export( array( 'yes' => true ) );
-		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, implode( "\n", array_merge( $this->out, $this->err ) ) );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $this->said( $id ) );
 		$base    = (string) ExportPlan::read( $this->work( $id ), ExportPlan::PLAN )['base'];
 		$written = preg_grep( '/^Backup written: backups\/[a-z0-9-]+\.manifest\.json$/', $this->out );
 		$this->assertSame( array( 'Backup written: backups/' . $base . '.manifest.json' ), array_values( $written ) );
@@ -180,9 +180,9 @@ final class ExportJobTest extends JobTestCase {
 				$this->reclaim( (int) Plugin::instance()->jobs()->list_jobs( array( 'completed' ), 1 )[0]->id );
 			}
 		};
-		list( $code ) = $this->run_export( array( 'yes' => true, 'porcelain' => true ) );
+		list( $code, $id ) = $this->run_export( array( 'yes' => true, 'porcelain' => true ) );
 		$this->on_out = null;
-		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, 'the store step has just renamed the backup into place' );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, 'the store step has just renamed the backup into place. ' . $this->said( $id ) );
 		$this->assertSame( array(), preg_grep( '/^[a-z0-9]/', $this->out ), 'porcelain prints no name it does not have' );
 		$said = preg_grep( '/^The backup was written to backups\/, but its file name could not be read: The file plan\.json of this job is missing/', $this->err );
 		$this->assertCount( 1, $said, implode( "\n", $this->err ) );
@@ -191,7 +191,7 @@ final class ExportJobTest extends JobTestCase {
 
 	public function test_a_backup_that_cannot_be_confirmed_later_exits_with_7(): void {
 		list( $code, $id ) = $this->run_export( array( 'yes' => true ) );
-		$this->assertSame( RunLoop::EXIT_COMPLETED, $code );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $this->said( $id ) );
 		$work = $this->work( $id );
 		$plan = ExportPlan::read( $work, ExportPlan::PLAN );
 		$this->assertMatchesRegularExpression( PreflightStep::BASE_PATTERN, (string) $plan['base'] );
@@ -227,7 +227,7 @@ final class ExportJobTest extends JobTestCase {
 		$this->add_neighbour();
 		$old = $wpdb->base_prefix . 'old_';
 		list( $code, $id ) = $this->run_export( array( 'yes' => true ) );
-		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, implode( "\n", $this->err ) );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $this->said( $id ) );
 		$tables = ExportPlan::read( $this->work( $id ), ExportPlan::PLAN )['tables'];
 		foreach ( array_diff( $this->neighbour, array( $old . 'extra' ) ) as $table ) {
 			$this->assertNotContains( $table, $tables, $table . ' is the neighbour\'s core' );
@@ -255,7 +255,7 @@ final class ExportJobTest extends JobTestCase {
 				'exclude-table' => $old . 'extra',
 			)
 		);
-		$this->assertSame( RunLoop::EXIT_COMPLETED, $code );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $this->said( $id ) );
 		$tables = ExportPlan::read( $this->work( $id ), ExportPlan::PLAN )['tables'];
 		$this->assertContains( $old . 'options', $tables );
 		$this->assertNotContains( $old . 'posts', $tables );
@@ -272,7 +272,7 @@ final class ExportJobTest extends JobTestCase {
 		$site = self::factory()->blog->create();
 		try {
 			list( $code, $id ) = $this->run_export( array( 'yes' => true ) );
-			$this->assertSame( RunLoop::EXIT_COMPLETED, $code, implode( "\n", $this->err ) );
+			$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $this->said( $id ) );
 			$tables = ExportPlan::read( $this->work( $id ), ExportPlan::PLAN )['tables'];
 			$this->assertContains( $wpdb->get_blog_prefix( $site ) . 'posts', $tables, 'a sub-site is this network, not a neighbour' );
 			$this->assertContains( $wpdb->base_prefix . 'users', $tables );
@@ -317,7 +317,7 @@ final class ExportJobTest extends JobTestCase {
 						restore_current_blog();
 					}
 				}
-				$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $which . ': ' . implode( "\n", $this->err ) );
+				$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $which . ': ' . $this->said( $id ) );
 				$base     = (string) ExportPlan::read( $this->work( $id ), ExportPlan::PLAN )['base'];
 				$manifest = json_decode( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $base . '.manifest.json' ), true );
 				unset( $manifest['created_at'], $manifest['volumes'], $manifest['database'] );
@@ -398,7 +398,7 @@ final class ExportJobTest extends JobTestCase {
 		rewind( $input );
 		list( $code, $id ) = $this->run_export( array(), $input );
 		fclose( $input );
-		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, implode( "\n", array_merge( $this->out, $this->err ) ) );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $this->said( $id ) );
 		$this->assertCount( 2, preg_grep( '/^Answer \(include \/ exclude\): $/', $this->out ), 'asked twice: the first answer was not a choice' );
 		$this->assertSame( array( 'wp-content/uploads/wpcexport/node_modules' ), ExportPlan::read( $this->work( $id ), ExportPlan::REVIEW )['decisions']['exclude_paths'] );
 		$options = Plugin::instance()->jobs()->find( $id )->options;
@@ -408,7 +408,7 @@ final class ExportJobTest extends JobTestCase {
 	public function test_a_finished_export_gives_a_time_only_for_exports_of_the_same_scope(): void {
 		$this->assertNull( \WPCheckpoint\Support\Options::get( Estimate::RATE_OPTION, null ), 'nothing measured before' );
 		list( $code, $id ) = $this->run_export( array( 'yes' => true ) );
-		$this->assertSame( RunLoop::EXIT_COMPLETED, $code );
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $code, $this->said( $id ) );
 		$options = Plugin::instance()->jobs()->find( $id )->options;
 		$rate    = \WPCheckpoint\Support\Options::get( Estimate::RATE_OPTION, null );
 		$this->assertGreaterThan( 0, $rate['bytes'], 'the bytes stored' );
