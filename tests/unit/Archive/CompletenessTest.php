@@ -129,6 +129,8 @@ final class CompletenessTest extends TestCase {
 		}
 		$this->assertSame( array( 'themes' => 'later-reason' ), Completeness::of( $this->manifest( array( 'unread' => $none ), array( 'reason' => 'later-reason' ) ) )['groups'], 'a code of a later version' );
 		$this->assertSame( array( 'themes' => '' ), Completeness::of( $this->manifest( array( 'unread' => $none ) ) )['groups'], 'a group not read with no reason given' );
+		$this->assertSame( array( 'themes' => '' ), Completeness::of( $this->manifest( array( 'unread' => $none ), array( 'state' => 'later-state' ) ) )['groups'], 'a group in a state of a later version, with no reason: counted (a review finding)' );
+		$this->assertTrue( Completeness::of( $this->manifest( array( 'unread' => $none ), array( 'state' => 'later-state', 'reason' => 'merged' ) ) )['complete'], 'the control: with a reason that does not count, not' );
 		$this->assertTrue( Completeness::of( $this->manifest( array( 'unread' => $none ), array( 'state' => 'listed', 'count' => 0 ) ) )['complete'], 'the control: with every group read, nothing missing' );
 	}
 }

@@ -15,7 +15,9 @@ final class CompletenessTextTest extends TestCase {
 	public function test_every_reason_code_has_words_of_its_own(): void {
 		$unknown = CompletenessText::group( 'plugins', 'later-reason' );
 		$this->assertStringContainsString( 'does not know', $unknown, 'the control: the words for a code this version does not know' );
-		$this->assertSame( $unknown, CompletenessText::group( 'plugins', '' ), 'and for none' );
+		$none = CompletenessText::group( 'plugins', '' );
+		$this->assertSame( 'the plugins group was not read, and the backup does not say why', $none, 'none given: not called a reason this version does not know' );
+		$this->assertNotSame( $unknown, $none );
 		$seen = array();
 		foreach ( ( new \ReflectionClass( Completeness::class ) )->getConstants() as $name => $code ) {
 			if ( 0 !== strpos( $name, 'REASON_' ) ) {

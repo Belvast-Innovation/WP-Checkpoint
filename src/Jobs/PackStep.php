@@ -427,7 +427,18 @@ final class PackStep implements Step {
 			$cursor['pending'] = null;
 			return 0;
 		}
-		$root   = $picked['root'];
+		$root = $picked['root'];
+		// The root itself is judged again (judged()): by the scan's rule, and by whether it still leads where it led.
+		// Before anything is looked up through it: a file not found where a changed root leads now is not gone from
+		// the site, it is left out with its root.
+		$changed = null !== $root && ! empty( $root['refused'] );
+		if ( $changed ) {
+			$context->logger()->warning( 'File left out: its content directory changed after the scan', array( 'p' => $p ) );
+			$this->left( $cursor, 'outside', $p );
+			$cursor['offset']  = $line['next'];
+			$cursor['pending'] = null;
+			return 0;
+		}
 		$source = null === $root ? null : self::source_of( array( $root ), $p );
 		$stat   = null === $source ? false : self::fresh_stat( $source );
 		if ( false === $stat || ! is_readable( $source ) ) {
@@ -436,12 +447,10 @@ final class PackStep implements Step {
 			$cursor['pending'] = null;
 			return 0;
 		}
-		// The root itself is judged again (judged()): by the scan's rule, and by whether it still leads where it led.
-		$changed = ! empty( $root['refused'] );
-		if ( $changed || ! Paths::is_inside( (string) $root['path'], $source ) ) {
+		if ( ! Paths::is_inside( (string) $root['path'], $source ) ) {
 			// The scan saw a directory; a link put in its place since would take the backup outside the
 			// content directory (another site's files on a shared host). Resolved paths only.
-			$context->logger()->warning( $changed ? 'File left out: its content directory changed after the scan' : 'File left out: it resolves outside its content directory', array( 'p' => $p ) );
+			$context->logger()->warning( 'File left out: it resolves outside its content directory', array( 'p' => $p ) );
 			$this->left( $cursor, 'outside', $p );
 			$cursor['offset']  = $line['next'];
 			$cursor['pending'] = null;

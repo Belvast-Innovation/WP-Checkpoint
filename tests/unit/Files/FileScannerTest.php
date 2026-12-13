@@ -706,6 +706,32 @@ final class FileScannerTest extends TestCase {
 	}
 
 	/**
+	 * A name an archive cannot hold is left out and listed as it can be shown: valid UTF-8, a control character as
+	 * "?" (written as itself, JSON gives it six bytes, past what the list's byte cap counts: a review finding).
+	 */
+	public function test_a_name_an_archive_cannot_hold_is_listed_as_left_out_as_it_can_be_shown(): void {
+		$this->put( "c/bell\x07.txt" );
+		$this->put( "c/bad\xff.txt" );
+		$this->put( 'c/fine.txt' );
+		$handed  = array();
+		$scanner = new FileScanner(
+			array( array( 'group' => 'other-content', 'path' => $this->root . '/c', 'prefix' => 'wp-content' ) ),
+			new Exclusions( array(), array() ),
+			PHP_INT_SIZE,
+			Manifest::DEFAULT_CHUNK,
+			array(
+				'lists' => static function ( string $which, string $p ) use ( &$handed ): void {
+					$handed[ $which ][] = $p;
+				},
+			)
+		);
+		list( $lines, $state ) = $this->run_all( $scanner );
+		$this->assertSame( array( 'wp-content/fine.txt' ), $this->paths( $lines ), 'the control: a name it can hold is listed' );
+		$this->assertSame( array( 'left_out' => array( "wp-content/bad\u{FFFD}.txt", 'wp-content/bell?.txt' ) ), $handed );
+		$this->assertSame( 2, $state['left_out_paths'] );
+	}
+
+	/**
 	 * Every path recorded as unreadable goes to the sink the scan step writes its list with, in order and past the
 	 * MAX_LISTED the state keeps, and is counted: the count is what the manifest says, the sink what it names.
 	 */

@@ -701,6 +701,38 @@ final class PackStepTest extends TestCase {
 		$this->assertSame( array( 'count' => 1, 'listed' => array( $photo ) ), $this->summary()['outside'] );
 	}
 
+	/**
+	 * A root pointed after the scan at another directory that does not hold the file (a redeploy that made a new, empty
+	 * shared directory): the file is not "gone" from the site because it is not where the root leads now; the root
+	 * changed, and it is left out (files.left_out), before anything is looked up through the new target. A review
+	 * finding: the look through the new target came first, the parent listed without the file, and the file was
+	 * taken as gone and put in no list.
+	 */
+	public function test_a_content_root_link_pointed_at_a_directory_without_the_file_leaves_it_out_and_does_not_call_it_gone(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'symlinks need privileges on Windows' );
+		}
+		$shared = $this->ctx->root . '/shared/uploads';
+		mkdir( dirname( $shared ), 0700 );
+		rename( $this->site, $shared );
+		symlink( $shared, $this->site );
+		$photo = $this->file( '2026/photo.txt', 500, 23 );
+		$this->index( array( $photo ) );
+		$this->scanned_at( $this->site );
+		$other = $this->ctx->root . '/redeployed/uploads';
+		mkdir( $other, 0700, true );
+		rename( $this->site, $this->ctx->root . '/the-link-as-it-was' );
+		symlink( $other, $this->site );
+		$this->assertFileDoesNotExist( $this->site . '/2026/photo.txt', 'the control: the new target does not hold it' );
+		list( $result ) = $this->drive( $this->step() );
+		$this->assertSame( StepResult::DONE, $result->kind );
+		$this->assertSame( array(), $this->packed() );
+		$this->assertSame( 1, $this->summary()['outside']['count'], 'left out because its root changed' );
+		$this->assertSame( 0, $this->summary()['skipped']['count'], 'not "missing or unreadable"' );
+		$this->assertSame( array( 'count' => 1, 'bytes' => strlen( json_encode( $photo, JSON_UNESCAPED_SLASHES ) ) + 1 ), $this->summary()['left_out'] );
+		$this->assertSame( '"' . $photo . "\"\n", (string) file_get_contents( $this->ctx->work() . '/' . PackStep::LISTS['left_out'] ) );
+	}
+
 	public function test_a_content_root_link_pointed_at_the_root_of_the_file_system_after_the_scan_is_left_out(): void {
 		if ( 'Windows' === PHP_OS_FAMILY ) {
 			$this->markTestSkipped( 'symlinks need privileges on Windows' );

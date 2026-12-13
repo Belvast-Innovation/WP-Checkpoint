@@ -539,9 +539,10 @@ final class FileScanner {
 		if ( Utf8::scrub( $p ) !== $p || null !== EntryPath::problem( $p ) ) {
 			++$state['counts']['bad_names'];
 			$this->warn( $state, 'bad_names', 'A file or directory was skipped because its name cannot be stored in an archive: ' . $root['prefix'] . '/' . Utf8::scrub( $rel ) );
-			if ( ! $this->exclusions->excludes( Utf8::scrub( $p ) ) ) {
+			$shown = self::shown( $p );
+			if ( ! $this->exclusions->excludes( $shown ) ) {
 				// Readable and not in the backup: left out, under the name as it can be shown.
-				$this->listed( $state, 'left_out', Utf8::scrub( $p ) );
+				$this->listed( $state, 'left_out', $shown );
 			}
 			return null;
 		}
@@ -801,6 +802,19 @@ final class FileScanner {
 			// Left out whatever the review answers: a backup that is written without asking has left it out.
 			$this->listed( $state, 'left_out', $p );
 		}
+	}
+
+	/**
+	 * A path an archive cannot hold, as the manifest's list shows it: valid UTF-8 (Utf8::scrub()), and each control
+	 * character as "?" (JSON would write one as six bytes, and the list's byte cap counts the path's own bytes). A
+	 * replacement that fails gives a fixed text, never the name as it was.
+	 *
+	 * @param string $p Archive path.
+	 * @return string
+	 */
+	private static function shown( string $p ): string {
+		$shown = preg_replace( '/[\x00-\x1F\x7F]/', '?', Utf8::scrub( $p ) );
+		return is_string( $shown ) ? $shown : '(a name that cannot be shown)';
 	}
 
 	/**

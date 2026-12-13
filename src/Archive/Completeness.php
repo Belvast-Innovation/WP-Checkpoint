@@ -81,7 +81,10 @@ final class Completeness {
 		$groups   = array();
 		foreach ( (array) $manifest->group_states_declared() as $group => $state ) {
 			$reason = $reasons[ $group ] ?? '';
-			if ( ( Manifest::GROUP_UNREAD === $state || '' !== $reason ) && self::counts( $reason ) ) {
+			// A group not read, one with a reason, or one in a state this version does not know (a later version's):
+			// counted unless its reason is one that does not count (the direction that says more).
+			$unknown = ! in_array( $state, Manifest::GROUP_STATES, true );
+			if ( ( Manifest::GROUP_UNREAD === $state || '' !== $reason || $unknown ) && self::counts( $reason ) ) {
 				$groups[ (string) $group ] = $reason;
 			}
 		}
