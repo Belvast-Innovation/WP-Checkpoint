@@ -182,6 +182,35 @@ final class SandboxTest extends TestCase {
 	}
 
 	/**
+	 * What cannot be removed fails the caller, named: entries under a directory that cannot be entered (0644) or
+	 * listed (0311) stay, and remove() says so instead of returning quietly. With the permissions put back first,
+	 * the same tree goes (the control).
+	 */
+	public function test_what_cannot_be_removed_fails_the_caller_and_with_permissions_put_back_it_goes(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		foreach ( array( 0644, 0311 ) as $mode ) {
+			$dir = $this->sandbox();
+			mkdir( $dir . '/blocked/deeper', 0700, true );
+			file_put_contents( $dir . '/blocked/deeper/x.txt', 'x' );
+			chmod( $dir . '/blocked', $mode );
+			try {
+				try {
+					Sandbox::remove( $dir );
+					$this->fail( sprintf( 'a tree under a %o directory was taken as removed', $mode ) );
+				} catch ( \RuntimeException $e ) {
+					$this->assertStringContainsString( 'could not remove all of it', $e->getMessage() );
+					$this->assertStringContainsString( \WPCheckpoint\Tests\Fixtures\ExpectedPath::native( $dir, 'blocked' ), $e->getMessage(), 'what is left is named' );
+				}
+				$this->assertDirectoryExists( $dir . '/blocked', 'the control: it is really there' );
+			} finally {
+				chmod( $dir . '/blocked', 0700 );
+			}
+			$this->assertTrue( Sandbox::remove( $dir ) );
+			$this->assertDirectoryDoesNotExist( $dir );
+		}
+	}
+
+	/**
 	 * A link to a directory: a symbolic link, or a junction on Windows.
 	 */
 	private function link( string $target, string $link ): void {

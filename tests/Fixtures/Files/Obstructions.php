@@ -51,11 +51,16 @@ final class Obstructions {
 	}
 
 	/**
-	 * Put every mode back and remove the sandbox.
+	 * Put every mode back, then remove the sandbox, whatever the test did and wherever it stopped (the modes are
+	 * recorded before each change, so a build that stopped half way puts back what it changed). The removal runs even
+	 * when a mode could not be put back, and fails the test when anything is left (Sandbox::remove()).
 	 */
 	public function remove(): void {
-		$this->restore();
-		Sandbox::remove( $this->sandbox );
+		try {
+			$this->restore();
+		} finally {
+			Sandbox::remove( $this->sandbox );
+		}
 	}
 
 	/**

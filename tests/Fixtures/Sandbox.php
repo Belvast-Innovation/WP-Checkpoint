@@ -203,11 +203,16 @@ final class Sandbox {
 	}
 
 	/**
-	 * Remove a file, a link (not what it leads to) or a directory tree; a path that is not there is fine.
+	 * Remove a file, a link (not what it leads to) or a directory tree; a path that is not there is fine. What could
+	 * not be removed fails the test that asked (a sandbox left behind is found, not silently kept): a test that takes
+	 * permissions away puts them back before it removes (2026-12-13: a test left three sandboxes in the temporary
+	 * directory, its entries under a parent that could not be entered, every unlink silenced and the false return
+	 * of this method not read).
 	 *
 	 * @param string $path Path under the temporary directory.
-	 * @return bool Whether it is gone.
+	 * @return bool True: it is gone.
 	 * @throws \LogicException When the path is refused (refusal()); nothing is touched.
+	 * @throws \RuntimeException When it is still there afterwards, naming the first of what is left.
 	 */
 	public static function remove( string $path ): bool {
 		$path = self::trimmed( $path );
@@ -217,7 +222,34 @@ final class Sandbox {
 		}
 		self::remove_entry( $path );
 		clearstatcache();
-		return ! file_exists( $path ) && ! is_link( $path );
+		if ( file_exists( $path ) || is_link( $path ) ) {
+			throw new \RuntimeException( sprintf( 'Sandbox::remove( %s ) could not remove all of it (a permission taken away and not put back?); left: %s', var_export( $path, true ), implode( ', ', self::left( $path, 5 ) ) ) );
+		}
+		return true;
+	}
+
+	/**
+	 * The first entries still under a path that could not be removed, as far as they can be listed.
+	 *
+	 * @param string $path Path.
+	 * @param int    $most How many.
+	 * @return string[]
+	 */
+	private static function left( string $path, int $most ): array {
+		$out     = array();
+		$pending = array( $path );
+		while ( array() !== $pending && count( $out ) < $most ) {
+			$here  = (string) array_shift( $pending );
+			$out[] = $here;
+			if ( is_dir( $here ) && ! is_link( $here ) ) {
+				foreach ( (array) @scandir( $here ) as $entry ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- one that cannot be listed is named itself.
+					if ( '.' !== $entry && '..' !== $entry && '' !== (string) $entry ) {
+						$pending[] = $here . DIRECTORY_SEPARATOR . $entry;
+					}
+				}
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -243,7 +275,7 @@ final class Sandbox {
 			return;
 		}
 		if ( Links::PLAIN === $state ) {
-			foreach ( (array) scandir( $path ) as $entry ) {
+			foreach ( (array) @scandir( $path ) as $entry ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- what cannot be listed is left, and remove() reports it.
 				if ( '.' !== $entry && '..' !== $entry ) {
 					self::remove_entry( $path . DIRECTORY_SEPARATOR . $entry );
 				}
