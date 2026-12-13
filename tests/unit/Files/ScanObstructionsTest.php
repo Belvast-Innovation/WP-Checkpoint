@@ -92,7 +92,7 @@ final class ScanObstructionsTest extends TestCase {
 				$results[ $seeds[ $i ] ] = $result;
 			}
 		}
-		$this->layouts->restore();
+		// The modes are put back by tear_down() (Obstructions::remove()), whatever happens here.
 
 		$found = array();
 		$forms = array();
