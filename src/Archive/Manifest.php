@@ -62,8 +62,8 @@ final class Manifest {
 	const MAX_VOLUMES        = 2000; // 2 TB of 1 GiB volumes; keeps a maximal manifest under MAX_JSON_BYTES (tested).
 	const MAX_VOLUME_CHUNKS  = 65536;
 	const MAX_WARNINGS       = 1000;
-	const MAX_UNREAD_PATHS   = 1000;
-	const MAX_UNREAD_BYTES   = 262144; // The paths of files.unread together: with the other lists at their realistic most, under MAX_JSON_BYTES (tested).
+	const MAX_UNREAD_PATHS   = 1000; // Of each of ENTRY_LISTS.
+	const MAX_UNREAD_BYTES   = 262144; // The paths of each of ENTRY_LISTS together: all three at their most, with the other lists at their realistic most, under MAX_JSON_BYTES (tested).
 	const MAX_EXCLUSIONS     = 10000;
 	const MAX_CONTENT_GROUPS = 100;
 	const MAX_FEATURES       = 100;
@@ -82,6 +82,14 @@ final class Manifest {
 	 * group was empty is not known", never refused, so that a state added later does not make an archive unreadable.
 	 */
 	const GROUP_STATES = array( self::GROUP_LISTED, self::GROUP_ABSENT, self::GROUP_UNREAD, self::GROUP_NOT_ARCHIVED );
+
+	/**
+	 * The lists of entries a content group holds that are not in the archive, each {count, paths, more} with the
+	 * same limits: entries that could not be read (files.unread), entries left out for another reason
+	 * (files.left_out), and entries of a kind the format does not hold (files.not_held: links, FIFOs, sockets).
+	 * Which of them make a backup incomplete is Completeness's.
+	 */
+	const ENTRY_LISTS = array( 'unread', 'left_out', 'not_held' );
 
 	/**
 	 * The files.layout of an archive whose file paths are canonical: a named group's files under "wp-content/<group>",
@@ -279,9 +287,11 @@ final class Manifest {
 			}
 		}
 		$out['files']['index'] = self::content_entry( self::object_field( $files, 'index', 'files' ), 'files.index', $chunk_bytes, $paths, self::FILES_INDEX );
-		if ( array_key_exists( 'unread', $files ) ) {
-			// Absent: an archive written before it was; whether that one is complete is not known.
-			$out['files']['unread'] = self::unread_field( self::object_field( $files, 'unread', 'files' ) );
+		foreach ( self::ENTRY_LISTS as $list ) {
+			if ( array_key_exists( $list, $files ) ) {
+				// Absent: an archive written before it was (files.unread absent: whether that one is complete is not known).
+				$out['files'][ $list ] = self::entry_list_field( self::object_field( $files, $list, 'files' ), 'files.' . $list );
+			}
 		}
 
 		$out['volumes'] = array();
@@ -501,6 +511,18 @@ final class Manifest {
 				'count' => $count,
 				'state' => $state,
 			);
+			if ( array_key_exists( 'reason', $group ) ) {
+				// Why a group was not read (Completeness's codes). A code this version does not know is kept as it is,
+				// like a state; only a group not read has one (of the states this version knows).
+				$reason = self::string_field( $group, 'reason', $field );
+				if ( 1 !== preg_match( '/\A[a-z][a-z0-9-]{0,31}\z/', $reason ) ) {
+					throw new ManifestError( self::path( $field, 'reason' ), 'Not the name of a reason.' );
+				}
+				if ( self::GROUP_UNREAD !== $state && in_array( $state, self::GROUP_STATES, true ) ) {
+					throw new ManifestError( self::path( $field, 'reason' ), 'Only a content group whose directory was not read has a reason.' );
+				}
+				$out[ $name ]['reason'] = $reason;
+			}
 			if ( array_key_exists( 'source', $group ) ) {
 				// Where the group's directory was on the site the backup was made on: for people to read, never
 				// used to place a file. Untrusted all the same: a canonical absolute path or the manifest is refused.
@@ -644,25 +666,62 @@ final class Manifest {
 	}
 
 	/**
-	 * Validate files.unread.
+	 * The entries a content group holds that could be read and are not in the archive for another reason
+	 * (files.left_out), as unread(); null when the manifest does not say.
 	 *
-	 * @param array<string, mixed> $unread Decoded object.
+	 * @return array{count: int, paths: string[], more: int}|null
+	 */
+	public function left_out() {
+		return isset( $this->data['files']['left_out'] ) ? $this->data['files']['left_out'] : null;
+	}
+
+	/**
+	 * The entries of a kind the format does not hold (files.not_held: links, FIFOs, sockets), as unread(); null when
+	 * the manifest does not say.
+	 *
+	 * @return array{count: int, paths: string[], more: int}|null
+	 */
+	public function not_held() {
+		return isset( $this->data['files']['not_held'] ) ? $this->data['files']['not_held'] : null;
+	}
+
+	/**
+	 * Why each content group the manifest gives a reason for was not read (files.groups.<group>.reason; a code
+	 * Completeness may not know).
+	 *
+	 * @return array<string, string>
+	 */
+	public function group_reasons_declared(): array {
+		$out = array();
+		foreach ( isset( $this->data['files']['groups'] ) ? $this->data['files']['groups'] : array() as $name => $group ) {
+			if ( isset( $group['reason'] ) ) {
+				$out[ (string) $name ] = (string) $group['reason'];
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Validate one of ENTRY_LISTS.
+	 *
+	 * @param array<string, mixed> $entries Decoded object.
+	 * @param string               $field   Its field path ("files.unread").
 	 * @return array{count: int, paths: string[], more: int}
 	 * @throws ManifestError When it is not one.
 	 */
-	private static function unread_field( array $unread ): array {
-		$count = self::int_field( $unread, 'count', 'files.unread', 0, self::MAX_BYTES );
-		$list  = self::string_list( $unread, 'paths', 'files.unread', self::MAX_UNREAD_PATHS );
-		$more  = self::int_field( $unread, 'more', 'files.unread', 0, self::MAX_BYTES );
+	private static function entry_list_field( array $entries, string $field ): array {
+		$count = self::int_field( $entries, 'count', $field, 0, self::MAX_BYTES );
+		$list  = self::string_list( $entries, 'paths', $field, self::MAX_UNREAD_PATHS );
+		$more  = self::int_field( $entries, 'more', $field, 0, self::MAX_BYTES );
 		$bytes = 0;
 		foreach ( $list as $path ) {
 			$bytes += strlen( $path );
 		}
 		if ( $bytes > self::MAX_UNREAD_BYTES ) {
-			throw new ManifestError( 'files.unread.paths', sprintf( 'The paths add up to more than %d bytes.', self::MAX_UNREAD_BYTES ) );
+			throw new ManifestError( $field . '.paths', sprintf( 'The paths add up to more than %d bytes.', self::MAX_UNREAD_BYTES ) );
 		}
 		if ( count( $list ) + $more !== $count ) {
-			throw new ManifestError( 'files.unread.more', 'The paths listed and the ones not listed do not add up to the count.' );
+			throw new ManifestError( $field . '.more', 'The paths listed and the ones not listed do not add up to the count.' );
 		}
 		return array(
 			'count' => $count,

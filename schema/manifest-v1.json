@@ -281,6 +281,10 @@
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,31}$"
               },
+              "reason": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$"
+              },
               "source": {
                 "type": "string"
               }
@@ -291,27 +295,13 @@
           "$ref": "#/definitions/content_entry"
         },
         "unread": {
-          "type": "object",
-          "required": [
-            "count",
-            "paths",
-            "more"
-          ],
-          "properties": {
-            "count": {
-              "$ref": "#/definitions/count"
-            },
-            "paths": {
-              "type": "array",
-              "maxItems": 1000,
-              "items": {
-                "$ref": "#/definitions/text"
-              }
-            },
-            "more": {
-              "$ref": "#/definitions/count"
-            }
-          }
+          "$ref": "#/definitions/entry_list"
+        },
+        "left_out": {
+          "$ref": "#/definitions/entry_list"
+        },
+        "not_held": {
+          "$ref": "#/definitions/entry_list"
         }
       }
     },
@@ -356,6 +346,29 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991
+    },
+    "entry_list": {
+      "type": "object",
+      "required": [
+        "count",
+        "paths",
+        "more"
+      ],
+      "properties": {
+        "count": {
+          "$ref": "#/definitions/count"
+        },
+        "paths": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/definitions/text"
+          }
+        },
+        "more": {
+          "$ref": "#/definitions/count"
+        }
+      }
     },
     "sha256": {
       "type": "string",
