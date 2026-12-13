@@ -223,13 +223,14 @@ final class Sandbox {
 		self::remove_entry( $path );
 		clearstatcache();
 		if ( file_exists( $path ) || is_link( $path ) ) {
-			throw new \RuntimeException( sprintf( 'Sandbox::remove( %s ) could not remove all of it (a permission taken away and not put back?); left: %s', var_export( $path, true ), implode( ', ', self::left( $path, 5 ) ) ) );
+			throw new \RuntimeException( sprintf( 'Sandbox::remove( %s ) could not remove all of it (a permission taken away and not put back?); left: %s', var_export( $path, true ), implode( ', ', self::left( $path, 10 ) ) ) );
 		}
 		return true;
 	}
 
 	/**
-	 * The first entries still under a path that could not be removed, as far as they can be listed.
+	 * The first entries still under a path that could not be removed, as far as they can be listed, each with its
+	 * permission bits and whether it is writable (what keeps it there is to be seen in the message, not guessed).
 	 *
 	 * @param string $path Path.
 	 * @param int    $most How many.
@@ -239,8 +240,9 @@ final class Sandbox {
 		$out     = array();
 		$pending = array( $path );
 		while ( array() !== $pending && count( $out ) < $most ) {
-			$here  = (string) array_shift( $pending );
-			$out[] = $here;
+			$here  = (string) array_pop( $pending ); // Depth first: the files that stay are reached, not only directories.
+			$perms = @fileperms( $here ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- one that cannot be looked at says so.
+			$out[] = sprintf( '%s (%s, %s)', $here, false === $perms ? 'mode unknown' : sprintf( '%o', $perms & 0777 ), is_writable( $here ) ? 'writable' : 'not writable' );
 			if ( is_dir( $here ) && ! is_link( $here ) ) {
 				foreach ( (array) @scandir( $here ) as $entry ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- one that cannot be listed is named itself.
 					if ( '.' !== $entry && '..' !== $entry && '' !== (string) $entry ) {

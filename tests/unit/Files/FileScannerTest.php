@@ -710,6 +710,10 @@ final class FileScannerTest extends TestCase {
 	 * "?" (written as itself, JSON gives it six bytes, past what the list's byte cap counts: a review finding).
 	 */
 	public function test_a_name_an_archive_cannot_hold_is_listed_as_left_out_as_it_can_be_shown(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			// Seen on the Windows runner: creating "bell\x07.txt" fails ("No such file or directory").
+			$this->markTestSkipped( 'Windows allows neither a control character in a file name nor a name that is not valid UTF-8.' );
+		}
 		$this->put( "c/bell\x07.txt" );
 		$this->put( "c/bad\xff.txt" );
 		$this->put( 'c/fine.txt' );
