@@ -31,10 +31,16 @@ final class FileScanStep implements Step {
 	const SUMMARY = 'scan.summary.json';
 
 	/**
-	 * Every path the scan recorded as unreadable, one JSON string a line, in the order recorded: the manifest step
-	 * takes the first of them into files.unread. Written and cut back to the checkpoint's length as the index is.
+	 * Every entry the scan found not to be in the backup, by list (Manifest::ENTRY_LISTS), one JSON string of its
+	 * path a line, in the order recorded: the manifest step takes the first of each into files.<list>. Each is written
+	 * and cut back to the checkpoint's length as the index is (the cursor holds each length under the list's name).
 	 */
 	const UNREAD = 'scan.unread.jsonl';
+	const LISTS  = array(
+		'unread'   => self::UNREAD,
+		'left_out' => 'scan.left_out.jsonl',
+		'not_held' => 'scan.not_held.jsonl',
+	);
 
 	/**
 	 * Roots for the scanner.
@@ -65,11 +71,11 @@ final class FileScanStep implements Step {
 	private $unscanned = array();
 
 	/**
-	 * The groups whose directory could not be looked at when the roots were resolved (ScanRoots's "unseen").
+	 * The site's directories, when given (from_plan_in()); null: asked of WordPress.
 	 *
-	 * @var string[]
+	 * @var callable|null
 	 */
-	private $unseen = array();
+	private $directories = null;
 
 	/**
 	 * Where this site has each group to back up, group => directory (ScanRoots::resolve()'s "sources").
@@ -139,6 +145,21 @@ final class FileScanStep implements Step {
 	}
 
 	/**
+	 * The step of from_plan() with the site's directories given instead of asked of WordPress (tests: the generated
+	 * layouts run the export's own step on directories of their own; ScanRoots::resolve_dirs()).
+	 *
+	 * @param callable      $directories function(): array<string, string>, the directories of ScanRoots::resolve_dirs().
+	 * @param int           $chunk_bytes Content chunk size.
+	 * @param callable|null $clean       Text cleaner, as from_plan().
+	 * @return FileScanStep
+	 */
+	public static function from_plan_in( callable $directories, int $chunk_bytes = Manifest::DEFAULT_CHUNK, $clean = null ): FileScanStep {
+		$step              = self::from_plan( $chunk_bytes, $clean );
+		$step->directories = $directories;
+		return $step;
+	}
+
+	/**
 	 * Step id.
 	 *
 	 * @return string
@@ -160,12 +181,11 @@ final class FileScanStep implements Step {
 		if ( $this->from_plan ) {
 			$plan                = ExportPlan::read( $context->work_path(), ExportPlan::PLAN );
 			$groups              = isset( $plan['groups'] ) && is_array( $plan['groups'] ) ? array_map( 'strval', $plan['groups'] ) : array();
-			$resolved            = ScanRoots::resolve( $groups, $context->storage_path() );
+			$resolved            = null === $this->directories ? ScanRoots::resolve( $groups, $context->storage_path() ) : ScanRoots::resolve_dirs( (array) call_user_func( $this->directories ), $groups, $context->storage_path() );
 			$this->roots         = $resolved['roots'];
 			$this->root_warnings = $resolved['warnings'];
 			$this->unscanned     = $resolved['states'];
 			$this->sources       = $resolved['sources'];
-			$this->unseen        = $resolved['unseen'];
 			$this->exclusions    = new Exclusions( isset( $plan['exclusions'] ) && is_array( $plan['exclusions'] ) ? array_map( 'strval', $plan['exclusions'] ) : array() );
 		}
 		$cursor = $context->cursor();
@@ -177,31 +197,40 @@ final class FileScanStep implements Step {
 		}
 		$state  = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) ? $cursor['scan'] : FileScanner::initial_state() + array( 'layout' => ScanRoots::LAYOUT );
 		$length = isset( $cursor['bytes'] ) ? (int) $cursor['bytes'] : 0;
-		// A scan a version before this began kept no list of the paths it could not read: the list starts empty here and
-		// what it read before is not in it, so the summary says nothing of the list (null in the cursor, to the end).
-		$legacy        = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) && ( ! array_key_exists( 'unread', $cursor ) || null === $cursor['unread'] );
-		$unread_length = $legacy ? 0 : (int) ( $cursor['unread'] ?? 0 );
-		$path          = $context->work_path() . DIRECTORY_SEPARATOR . Manifest::FILES_INDEX;
-		$handle        = $this->open_index( $path, $length );
+		// A scan a version before this began kept no lists of the entries not in the backup: they start empty here and
+		// what it read before is not in them, so the summary says nothing of them (null in the cursor, to the end).
+		$legacy  = isset( $cursor['scan'] ) && is_array( $cursor['scan'] ) && ( ! array_key_exists( 'unread', $cursor ) || null === $cursor['unread'] );
+		$lengths = array();
+		foreach ( array_keys( self::LISTS ) as $list ) {
+			$lengths[ $list ] = $legacy ? 0 : (int) ( $cursor[ $list ] ?? 0 );
+		}
+		$path    = $context->work_path() . DIRECTORY_SEPARATOR . Manifest::FILES_INDEX;
+		$handle  = $this->open_index( $path, $length );
+		$handles = array();
 		try {
-			$unread = $this->open_index( $context->work_path() . DIRECTORY_SEPARATOR . self::UNREAD, $unread_length, 'The list of unreadable paths' );
+			foreach ( self::LISTS as $list => $name ) {
+				$handles[ $list ] = $this->open_index( $context->work_path() . DIRECTORY_SEPARATOR . $name, $lengths[ $list ], 'A list of entries not in the backup' );
+			}
 		} catch ( \Throwable $e ) {
-			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own index.
+			foreach ( array_merge( array( $handle ), $handles ) as $open ) {
+				fclose( $open ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own work files.
+			}
 			throw $e;
 		}
-		$unread_written = 0;
-		$options        = array(
-			'abspath' => defined( 'ABSPATH' ) ? (string) ABSPATH : '',
-			'unread'  => static function ( string $p ) use ( $unread, &$unread_written ): void {
+		$listed  = array_fill_keys( array_keys( self::LISTS ), 0 );
+		$options = array(
+			// The WordPress directory the roots were judged against: the one of the directories given, when they are.
+			'abspath' => null !== $this->directories && $this->from_plan ? (string) ( ( (array) call_user_func( $this->directories ) )['abspath'] ?? '' ) : ( defined( 'ABSPATH' ) ? (string) ABSPATH : '' ),
+			'lists'   => static function ( string $which, string $p ) use ( $handles, &$listed ): void {
 				$json = wp_json_encode( $p, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
 				if ( ! is_string( $json ) ) {
-					throw new \RuntimeException( 'An unreadable path could not be encoded.' );
+					throw new \RuntimeException( 'A path not in the backup could not be encoded.' );
 				}
-				$bytes = fwrite( $unread, $json . "\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- stream write of the job's own work file.
+				$bytes = fwrite( $handles[ $which ], $json . "\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- stream write of the job's own work file.
 				if ( false === $bytes || strlen( $json ) + 1 !== $bytes ) {
-					throw new TransientFailure( 'The list of unreadable paths could not be written.' );
+					throw new TransientFailure( 'A list of entries not in the backup could not be written.' );
 				}
-				$unread_written += $bytes;
+				$listed[ $which ] += $bytes;
 			},
 		);
 		if ( null !== $this->clean ) {
@@ -210,14 +239,9 @@ final class FileScanStep implements Step {
 		$scanner = new FileScanner( $this->roots, $this->exclusions, PHP_INT_SIZE, $this->chunk_bytes, $options );
 		$since   = 0;
 		try {
-			if ( ! isset( $cursor['scan'] ) ) {
-				// As the scan starts (again from nothing after a tick that died before its first checkpoint, the list
-				// cut back to nothing): the groups the resolution of the roots could not look at.
-				$scanner->unseen_roots( $state, $this->unseen );
-			}
 			while ( empty( $state['done'] ) ) {
-				$written        = 0;
-				$state          = $scanner->scan_unit(
+				$written = 0;
+				$state   = $scanner->scan_unit(
 					$state,
 					static function ( array $line ) use ( $handle, &$written ): void {
 						$json = wp_json_encode( $line, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
@@ -231,53 +255,61 @@ final class FileScanStep implements Step {
 						$written += $bytes;
 					}
 				);
-				$length        += $written;
-				$unread_length += $unread_written;
-				$since         += $written + $unread_written;
-				$unread_written = 0;
-				$cursor         = array(
-					'scan'   => $state,
-					'bytes'  => $length,
-					'unread' => $legacy ? null : $unread_length,
+				$length += $written;
+				$since  += $written;
+				foreach ( $listed as $list => $bytes ) {
+					$lengths[ $list ] += $bytes;
+					$since            += $bytes;
+					$listed[ $list ]   = 0;
+				}
+				$cursor = array(
+					'scan'  => $state,
+					'bytes' => $length,
 				);
+				foreach ( $lengths as $list => $bytes ) {
+					$cursor[ $list ] = $legacy ? null : $bytes;
+				}
 				// Every length the cursor records is on disk before the cursor is (committed ≤ actual).
 				if ( ! empty( $state['done'] ) ) {
-					self::flush( $handle, $unread );
+					self::flush( $handle, $handles );
 					break;
 				}
 				if ( $context->should_checkpoint( $since ) ) {
-					self::flush( $handle, $unread );
+					self::flush( $handle, $handles );
 					$context->checkpoint( $cursor, $this->percent( $state ), $this->message( $state ) );
 					$since = 0;
 				}
 				if ( $context->should_stop() ) {
-					self::flush( $handle, $unread );
+					self::flush( $handle, $handles );
 					return StepResult::progress( $cursor, $this->percent( $state ), $this->message( $state ) );
 				}
 			}
 		} finally {
-			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own index.
-			fclose( $unread ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own work file.
+			foreach ( array_merge( array( $handle ), $handles ) as $open ) {
+				fclose( $open ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- stream write of the job's own work files.
+			}
 		}
-		$this->write_summary( $context->work_path() . DIRECTORY_SEPARATOR . self::SUMMARY, $state, $legacy ? null : $unread_length );
+		$this->write_summary( $context->work_path() . DIRECTORY_SEPARATOR . self::SUMMARY, $state, $legacy ? null : $lengths );
 		$this->log_summary( $context, $state );
 		return StepResult::done( $this->message( $state ) );
 	}
 
 	/**
-	 * Flush the index and the list of unreadable paths.
+	 * Flush the index and the lists of entries not in the backup.
 	 *
-	 * @param resource $handle The index.
-	 * @param resource $unread The list.
+	 * @param resource                $handle  The index.
+	 * @param array<string, resource> $handles The lists.
 	 * @return void
-	 * @throws TransientFailure When either cannot be flushed.
+	 * @throws TransientFailure When one cannot be flushed.
 	 */
-	private static function flush( $handle, $unread ): void {
+	private static function flush( $handle, array $handles ): void {
 		if ( ! fflush( $handle ) ) {
 			throw new TransientFailure( 'The file index could not be flushed.' );
 		}
-		if ( ! fflush( $unread ) ) {
-			throw new TransientFailure( 'The list of unreadable paths could not be flushed.' );
+		foreach ( $handles as $list ) {
+			if ( ! fflush( $list ) ) {
+				throw new TransientFailure( 'A list of entries not in the backup could not be flushed.' );
+			}
 		}
 	}
 
@@ -347,14 +379,14 @@ final class FileScanStep implements Step {
 	/**
 	 * Write the summary the pre-flight and the manifest read.
 	 *
-	 * @param string               $path          Summary path.
-	 * @param array<string, mixed> $state         Final scanner state.
-	 * @param int|null             $unread_length Length of the UNREAD file; null for a scan a version before this one
-	 *                                            began, whose list misses what it read before: then nothing is said.
+	 * @param string                  $path          Summary path.
+	 * @param array<string, mixed>    $state         Final scanner state.
+	 * @param array<string, int>|null $lengths    Length of each of the LISTS files; null for a scan a version before
+	 *                                            this one began, whose lists miss what it read before: then nothing is said.
 	 * @return void
 	 * @throws TransientFailure When the summary cannot be written.
 	 */
-	private function write_summary( string $path, array $state, ?int $unread_length ): void {
+	private function write_summary( string $path, array $state, ?array $lengths ): void {
 		$summary = array(
 			// The groups whose own directory could not be read (the review's rule for a run nobody attends).
 			'unread_roots'            => isset( $state['unread_roots'] ) && is_array( $state['unread_roots'] ) ? array_values( array_map( 'strval', $state['unread_roots'] ) ) : array(),
@@ -370,16 +402,19 @@ final class FileScanStep implements Step {
 			// What is known of each group the backup was to hold: the scanner's word for the ones with a root, the
 			// resolver's for the ones without.
 			'group_states'            => ( isset( $state['group_states'] ) && is_array( $state['group_states'] ) ? $state['group_states'] : array() ) + $this->unscanned,
+			// Why each group not read was not (the scanner records every group the resolution gave a root, mark roots
+			// included; a scan a version before them began may lack some).
+			'group_reasons'           => isset( $state['group_reasons'] ) && is_array( $state['group_reasons'] ) ? array_map( 'strval', $state['group_reasons'] ) : array(),
 			// The layout of the paths, when the whole scan was made with it; where the site has each group.
 			'layout'                  => isset( $state['layout'] ) && is_string( $state['layout'] ) ? $state['layout'] : '',
 			'group_sources'           => $this->sources,
 			'exclusions'              => $this->exclusions->globs(),
 		);
-		if ( null !== $unread_length ) {
-			// Every path recorded as unreadable: how many, and the length of the UNREAD file they are in.
-			$summary['unread'] = array(
-				'count' => (int) ( $state['unread_paths'] ?? 0 ),
-				'bytes' => $unread_length,
+		foreach ( null === $lengths ? array() : $lengths as $list => $bytes ) {
+			// Every entry of the list: how many, and the length of its file.
+			$summary[ $list ] = array(
+				'count' => (int) ( $state[ $list . '_paths' ] ?? 0 ),
+				'bytes' => $bytes,
 			);
 		}
 		$json = wp_json_encode( $summary, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );

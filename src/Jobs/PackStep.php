@@ -67,6 +67,25 @@ final class PackStep implements Step {
 	const MAX_LISTED   = 50;
 
 	/**
+	 * The files the scan listed that the pack step leaves out, by list of the manifest (Manifest::ENTRY_LISTS), one
+	 * JSON string of the path a line: still there and not readable ('unread'); resolving outside their content
+	 * directory, under a content directory that leads elsewhere than at the scan, or changing too often to be packed
+	 * ('left_out'). One positively gone since the scan is in neither. Appended under a committed length in the cursor
+	 * ("<list>_bytes"), cut back to it when a tick starts; the manifest step reads them after the scan's.
+	 */
+	const LISTS = array(
+		'unread'   => 'pack.unread.jsonl',
+		'left_out' => 'pack.left_out.jsonl',
+	);
+
+	/**
+	 * The work directory of this tick (for the lists).
+	 *
+	 * @var string
+	 */
+	private $work = '';
+
+	/**
 	 * The kind of its unit (a chunk, a file boundary or a phase switch), for
 	 * JobContext::may_start_unit().
 	 */
@@ -194,11 +213,17 @@ final class PackStep implements Step {
 	 * @throws \RuntimeException When the work directory is damaged or a chunk cannot fit a run.
 	 */
 	public function run( JobContext $context ): StepResult {
-		$work    = $context->work_path();
-		$plan    = ExportPlan::read( $work, ExportPlan::PLAN );
-		$review  = ExportPlan::read( $work, ExportPlan::REVIEW );
-		$active  = ExportPlan::effective( $plan, $review );
-		$cursor  = $this->cursor( $context->cursor() );
+		$work       = $context->work_path();
+		$this->work = $work;
+		$plan       = ExportPlan::read( $work, ExportPlan::PLAN );
+		$review     = ExportPlan::read( $work, ExportPlan::REVIEW );
+		$active     = ExportPlan::effective( $plan, $review );
+		$stored     = $context->cursor();
+		$cursor     = $this->cursor( $stored );
+		if ( array() !== $stored && ! array_key_exists( 'unread_bytes', $stored ) ) {
+			// Begun by a version that kept no lists: what it left out before is in none, so none is said (the summary).
+			$cursor['lists_unknown'] = true;
+		}
 		$volumes = $work . DIRECTORY_SEPARATOR . self::VOLUMES;
 		if ( ! is_dir( $volumes ) && ! @mkdir( $volumes, 0700 ) && ! is_dir( $volumes ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- a warning would put the path into the error log.
 			throw new TransientFailure( 'The volumes directory could not be created.' );
@@ -210,6 +235,9 @@ final class PackStep implements Step {
 		$packer = Packer::open( $volumes, $base, $cursor['packer'], $this->packer_options_with( $context ) );
 		self::cut( $work . DIRECTORY_SEPARATOR . self::PACKED_INDEX, $cursor['packed_bytes'] );
 		self::cut( $work . DIRECTORY_SEPARATOR . self::CHUNKS, $cursor['chunks_bytes'] );
+		foreach ( self::LISTS as $list => $name ) {
+			self::cut( $work . DIRECTORY_SEPARATOR . $name, (int) $cursor[ $list . '_bytes' ] );
+		}
 		if ( null === $this->roots && array() !== $active['groups'] ) {
 			// The roots are resolved now: the scan must have listed the files under the paths these roots have. An
 			// export with files has a scan summary: one that cannot be read stops the step, as any work file.
@@ -219,7 +247,7 @@ final class PackStep implements Step {
 			$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
 		}
 		$root_ids               = isset( $scanned['root_ids'] ) && is_array( $scanned['root_ids'] ) ? array_map( 'strval', $scanned['root_ids'] ) : null;
-		$roots                  = self::judged( null === $this->roots ? ScanRoots::resolve( $active['groups'], $context->storage_path() )['roots'] : $this->roots, $root_ids, defined( 'ABSPATH' ) ? (string) ABSPATH : '' );
+		$roots                  = self::judged( null === $this->roots ? self::scanned_roots( ScanRoots::resolve( $active['groups'], $context->storage_path() )['roots'] ) : $this->roots, $root_ids, defined( 'ABSPATH' ) ? (string) ABSPATH : '' );
 		$this->scanned_prefixes = null === $root_ids ? null : array_map( 'strval', array_keys( $root_ids ) );
 		$exclusions             = new Exclusions( $active['exclusions'], array() );
 		$since                  = 0;
@@ -394,7 +422,7 @@ final class PackStep implements Step {
 		$picked = $this->line_root( $roots, $p );
 		if ( $picked['gone'] ) {
 			$context->logger()->warning( 'File left out: its content directory changed after the scan', array( 'p' => $p ) );
-			self::note( $cursor, 'outside', $p );
+			$this->left( $cursor, 'outside', $p );
 			$cursor['offset']  = $line['next'];
 			$cursor['pending'] = null;
 			return 0;
@@ -403,7 +431,7 @@ final class PackStep implements Step {
 		$source = null === $root ? null : self::source_of( array( $root ), $p );
 		$stat   = null === $source ? false : self::fresh_stat( $source );
 		if ( false === $stat || ! is_readable( $source ) ) {
-			self::note( $cursor, 'skipped', $p );
+			$this->left( $cursor, 'skipped', $p, $source );
 			$cursor['offset']  = $line['next'];
 			$cursor['pending'] = null;
 			return 0;
@@ -414,7 +442,7 @@ final class PackStep implements Step {
 			// The scan saw a directory; a link put in its place since would take the backup outside the
 			// content directory (another site's files on a shared host). Resolved paths only.
 			$context->logger()->warning( $changed ? 'File left out: its content directory changed after the scan' : 'File left out: it resolves outside its content directory', array( 'p' => $p ) );
-			self::note( $cursor, 'outside', $p );
+			$this->left( $cursor, 'outside', $p );
 			$cursor['offset']  = $line['next'];
 			$cursor['pending'] = null;
 			return 0;
@@ -429,7 +457,7 @@ final class PackStep implements Step {
 			}
 		} catch ( SourceGone $e ) {
 			// Gone between the stat above and the packer's own look: the same outcome as gone before it.
-			self::note( $cursor, 'skipped', $p );
+			$this->left( $cursor, 'skipped', $p, $source );
 		} catch ( SealRequired $e ) {
 			// Grown between the stat above and the packer's own (the platform bound): nothing was written and
 			// the line is read again; make_room() seals first then. The counts carried so far stay.
@@ -584,7 +612,7 @@ final class PackStep implements Step {
 		$cursor['restarted']    = true;
 		if ( false === $stat || null === $source || ! is_readable( $source ) ) {
 			$context->logger()->warning( 'File vanished while it was being packed', array( 'p' => $p ) );
-			self::note( $cursor, 'skipped', $p );
+			$this->left( $cursor, 'skipped', $p, $source );
 			return 0;
 		}
 		$restarts = (int) $file['restarts'] + 1;
@@ -592,13 +620,13 @@ final class PackStep implements Step {
 			if ( ! empty( $file['final'] ) ) {
 				// Already being finished as declared, and its size moved again: a stored entry cannot follow.
 				$context->logger()->warning( 'File changed again while it was being packed as it was; left out', array( 'p' => $p ) );
-				self::note( $cursor, 'unstable', $p );
+				$this->left( $cursor, 'unstable', $p );
 				return 0;
 			}
 			if ( (int) $stat['size'] < (int) $file['size'] ) {
 				// A stored entry declares its size up front; a file that keeps shrinking cannot be finished.
 				$context->logger()->warning( 'File changed repeatedly and shrank; left out', array( 'p' => $p ) );
-				self::note( $cursor, 'unstable', $p );
+				$this->left( $cursor, 'unstable', $p );
 				return 0;
 			}
 			// It keeps changing without shrinking: finish it as declared now and say so (counted as "changed"
@@ -647,7 +675,7 @@ final class PackStep implements Step {
 				// Grown again between the two stats: back to its line, like no room at all.
 				unset( $e );
 			} catch ( SourceGone $e ) {
-				self::note( $cursor, 'skipped', $p );
+				$this->left( $cursor, 'skipped', $p, $source );
 				return 0;
 			}
 		}
@@ -877,6 +905,23 @@ final class PackStep implements Step {
 	}
 
 	/**
+	 * The roots of ScanRoots::resolve() that are scanned: without the mark roots of groups with no directory to scan.
+	 *
+	 * @param array<int, array<string, mixed>> $roots Roots.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function scanned_roots( array $roots ): array {
+		return array_values(
+			array_filter(
+				$roots,
+				static function ( array $root ): bool {
+					return ! isset( $root['mark'] ); // A group with no directory to scan has no file to pack.
+				}
+			)
+		);
+	}
+
+	/**
 	 * The roots, each marked 'refused' when the scan's judgement of a root (Files\Links::root_verdict()) no longer
 	 * lets it be scanned, or when it no longer leads where it led at the scan (a link pointed elsewhere since, or
 	 * a directory replaced by a link): judged once per tick, where the scan judged once per root.
@@ -1070,6 +1115,38 @@ final class PackStep implements Step {
 	}
 
 	/**
+	 * A file the scan listed and the backup does not hold: noted under its kind (note()), and put in the manifest's
+	 * list it belongs to (LISTS): 'outside' and 'unstable' are left out; 'skipped' is not readable unless its source
+	 * is positively gone (then the site no longer has it: in no list), by positive evidence only.
+	 *
+	 * @param array<string, mixed> $cursor Cursor (updated).
+	 * @param string               $kind   'skipped', 'outside' or 'unstable'.
+	 * @param string               $p      Archive path.
+	 * @param string|null          $source Where it was read from ('skipped'; null when no root has it).
+	 * @return void
+	 * @throws TransientFailure When the list cannot be written.
+	 * @throws \RuntimeException When the path cannot be encoded.
+	 */
+	private function left( array &$cursor, string $kind, string $p, $source = null ): void {
+		self::note( $cursor, $kind, $p );
+		if ( 'skipped' === $kind ) {
+			$list = null !== $source && Paths::positively_gone( (string) $source ) ? '' : 'unread';
+		} else {
+			$list = 'left_out';
+		}
+		if ( '' === $list ) {
+			return;
+		}
+		$json = json_encode( $p, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- pure PHP class.
+		if ( ! is_string( $json ) ) {
+			throw new \RuntimeException( 'A path not in the backup could not be encoded.' );
+		}
+		// The bytes first, then the committed length (append()), then the count: a replay cuts the file back.
+		$this->append( $this->work . DIRECTORY_SEPARATOR . self::LISTS[ $list ], $cursor, $list . '_bytes', $json . "\n" );
+		++$cursor[ $list . '_count' ];
+	}
+
+	/**
 	 * The cursor with defaults.
 	 *
 	 * @param array<string, mixed> $cursor Stored cursor.
@@ -1078,34 +1155,39 @@ final class PackStep implements Step {
 	private function cursor( array $cursor ): array {
 		return array_merge(
 			array(
-				'phase'        => 'database',
-				'offset'       => 0,
-				'packed_bytes' => 0,
-				'chunks_bytes' => 0,
-				'file'         => null,
-				'packer'       => array(),
-				'entries'      => 0,
-				'files'        => 0,
-				'bytes'        => 0,
-				'excluded'     => 0,
-				'skipped'      => array(
+				'phase'          => 'database',
+				'offset'         => 0,
+				'packed_bytes'   => 0,
+				'chunks_bytes'   => 0,
+				'file'           => null,
+				'packer'         => array(),
+				'entries'        => 0,
+				'files'          => 0,
+				'bytes'          => 0,
+				'excluded'       => 0,
+				'skipped'        => array(
 					'count'  => 0,
 					'listed' => array(),
 				),
-				'changed'      => array(
+				'changed'        => array(
 					'count'  => 0,
 					'listed' => array(),
 				),
-				'unstable'     => array(
+				'unstable'       => array(
 					'count'  => 0,
 					'listed' => array(),
 				),
-				'outside'      => array(
+				'outside'        => array(
 					'count'  => 0,
 					'listed' => array(),
 				),
-				'restarted'    => false,
-				'pending'      => null,
+				'restarted'      => false,
+				'pending'        => null,
+				// The lists of files left out (LISTS): committed length and count of each.
+				'unread_bytes'   => 0,
+				'unread_count'   => 0,
+				'left_out_bytes' => 0,
+				'left_out_count' => 0,
 			),
 			$cursor
 		);
@@ -1165,20 +1247,26 @@ final class PackStep implements Step {
 	 * @return void
 	 */
 	private function write_summary( string $work, array $cursor ): void {
-		ExportPlan::write(
-			$work,
-			self::SUMMARY,
-			array(
-				'entries'  => (int) $cursor['entries'],
-				'files'    => (int) $cursor['files'],
-				'bytes'    => (int) $cursor['bytes'],
-				'excluded' => (int) $cursor['excluded'],
-				'skipped'  => $cursor['skipped'],
-				'changed'  => $cursor['changed'],
-				'unstable' => $cursor['unstable'],
-				'outside'  => $cursor['outside'],
-				'warnings' => self::warnings( $cursor ),
-			)
+		$summary = array(
+			'entries'  => (int) $cursor['entries'],
+			'files'    => (int) $cursor['files'],
+			'bytes'    => (int) $cursor['bytes'],
+			'excluded' => (int) $cursor['excluded'],
+			'skipped'  => $cursor['skipped'],
+			'changed'  => $cursor['changed'],
+			'unstable' => $cursor['unstable'],
+			'outside'  => $cursor['outside'],
+			'warnings' => self::warnings( $cursor ),
 		);
+		if ( empty( $cursor['lists_unknown'] ) ) {
+			// Each list of files left out: how many, and the length of its file (the manifest step reads them).
+			foreach ( array_keys( self::LISTS ) as $list ) {
+				$summary[ $list ] = array(
+					'count' => (int) $cursor[ $list . '_count' ],
+					'bytes' => (int) $cursor[ $list . '_bytes' ],
+				);
+			}
+		}
+		ExportPlan::write( $work, self::SUMMARY, $summary );
 	}
 }

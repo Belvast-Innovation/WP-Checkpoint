@@ -725,14 +725,14 @@ final class FileScannerTest extends TestCase {
 			PHP_INT_SIZE,
 			Manifest::DEFAULT_CHUNK,
 			array(
-				'unread' => static function ( string $p ) use ( &$handed ): void {
-					$handed[] = $p;
+				'lists' => static function ( string $list, string $p ) use ( &$handed ): void {
+					$handed[ $list ][] = $p;
 				},
 			)
 		);
 		list( $lines, $state ) = $this->run_all( $scanner, true );
 		$this->assertSame( array( 'wp-content/zz.txt' ), $this->paths( $lines ) );
-		$this->assertSame( $expected, $handed );
+		$this->assertSame( array( 'unread' => $expected ), $handed );
 		$this->assertSame( count( $expected ), $state['unread_paths'] );
 		$this->assertCount( FileScanner::MAX_LISTED, $state['lists']['unreadable'], 'the state keeps the first of them' );
 	}

@@ -9,6 +9,7 @@ namespace WPCheckpoint\Jobs;
 
 use WPCheckpoint\Archive\ArchiveVerifier;
 use WPCheckpoint\Archive\ChunkHasher;
+use WPCheckpoint\Archive\Completeness;
 use WPCheckpoint\Archive\IndexAudit;
 use WPCheckpoint\Archive\Manifest;
 use WPCheckpoint\Archive\Packer;
@@ -399,75 +400,120 @@ final class ManifestStep implements Step {
 	}
 
 	/**
-	 * The manifest's files.unread: how many entries the scan could not read (none of them is in the archive), the
-	 * first of their paths up to Manifest::MAX_UNREAD_PATHS and MAX_UNREAD_BYTES, and how many are not listed. Read
-	 * a line at a time and no further than those caps (the list itself has no bound). Nothing for a scan a version
-	 * before this one made, which did not keep the list: whether that backup is complete is not known.
+	 * The manifest's files.unread, files.left_out and files.not_held (Manifest::ENTRY_LISTS): for each, how many
+	 * entries the scan and the pack step put in it (none of them is in the archive), the first of their paths up to
+	 * Manifest::MAX_UNREAD_PATHS and MAX_UNREAD_BYTES, and how many are not listed. Each is read a line at a time and no
+	 * further than those caps (the work files have no bound): the scan's file first, then the pack step's. Nothing for
+	 * a scan a version before this one made, which did not keep the lists: whether that backup is complete is not known.
 	 *
 	 * @param string $work Work directory.
-	 * @return array<string, array{count: int, paths: string[], more: int}> array( 'unread' => … ) or an empty array.
-	 * @throws WorkLost When the list is shorter than the scan recorded (the work directory was changed).
-	 * @throws \RuntimeException When the list cannot be read, or a line of it is not a path (fail-closed).
+	 * @return array<string, array{count: int, paths: string[], more: int}> List => …, or an empty array.
+	 * @throws WorkLost When a list is shorter than its step recorded (the work directory was changed).
+	 * @throws \RuntimeException When a list cannot be read, or a line of it is not a path (fail-closed).
 	 */
-	public static function unread( string $work ): array {
+	public static function entry_lists( string $work ): array {
 		$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
-		if ( ! isset( $scanned['unread']['count'], $scanned['unread']['bytes'] ) || ! is_int( $scanned['unread']['count'] ) || ! is_int( $scanned['unread']['bytes'] ) ) {
+		if ( ! self::said( $scanned['unread'] ?? null ) ) {
 			return array();
 		}
-		$count = max( 0, $scanned['unread']['count'] );
-		$bytes = max( 0, $scanned['unread']['bytes'] );
-		$paths = array();
-		if ( $count > 0 ) {
-			$path = $work . DIRECTORY_SEPARATOR . FileScanStep::UNREAD;
-			clearstatcache( true, $path );
-			$size = @filesize( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
-			if ( false === $size ) {
-				throw WorkLost::or_unreadable( $path, 'The list of unreadable paths is missing; the work directory was lost or changed.', 'The size of the list of unreadable paths could not be read.' );
-			}
-			if ( $size < $bytes ) {
-				throw new WorkLost( 'The list of unreadable paths is shorter than the scan recorded; the work directory was changed.' );
-			}
-			$handle = @fopen( $path, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see above.
-			if ( false === $handle ) {
-				throw new \RuntimeException( 'The list of unreadable paths could not be opened.' );
-			}
-			try {
-				$read  = 0;
-				$total = 0;
-				$lines = 0;
-				// No more lines than paths may be listed, whatever is skipped: the reading is bounded by the caps.
-				while ( $read < $bytes && $lines < Manifest::MAX_UNREAD_PATHS ) {
-					// A line holds one JSON string of a path; a path longer than any is not listed (it is in "more").
-					$line = stream_get_line( $handle, 8 * Manifest::MAX_STRING + 2, "\n" );
-					if ( false === $line ) {
-						throw new \RuntimeException( 'The list of unreadable paths could not be read.' );
-					}
-					++$lines;
-					$read += strlen( $line ) + 1;
-					$p     = json_decode( $line, true );
-					if ( ! is_string( $p ) ) {
-						throw new \RuntimeException( 'A line of the list of unreadable paths is not a path.' );
-					}
-					if ( strlen( $p ) > Manifest::MAX_STRING || false !== strpos( $p, "\0" ) ) {
-						continue;
-					}
-					if ( $total + strlen( $p ) > Manifest::MAX_UNREAD_BYTES ) {
-						break;
-					}
-					$paths[] = $p;
-					$total  += strlen( $p );
-				}
-			} finally {
-				fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- see above.
-			}
+		$packed = ExportPlan::exists( $work, PackStep::SUMMARY ) ? ExportPlan::read( $work, PackStep::SUMMARY ) : array();
+		if ( array() !== $packed && ! self::said( $packed['unread'] ?? null ) ) {
+			return array(); // A pack step a version before this began: what it left out before is in no list.
 		}
-		return array(
-			'unread' => array(
+		$out = array();
+		foreach ( Manifest::ENTRY_LISTS as $list ) {
+			// The scan keeps every list; the pack step the ones it can add to.
+			$sources = array( FileScanStep::LISTS[ $list ] => $scanned[ $list ] ?? null );
+			if ( isset( PackStep::LISTS[ $list ] ) ) {
+				$sources[ PackStep::LISTS[ $list ] ] = $packed[ $list ] ?? null;
+			}
+			$count = 0;
+			$paths = array();
+			$total = 0;
+			$lines = 0;
+			foreach ( $sources as $name => $said ) {
+				if ( ! self::said( $said ) ) {
+					continue; // Not kept by the step that wrote this work directory: none of its entries to count.
+				}
+				$count += max( 0, (int) $said['count'] );
+				self::read_list( $work . DIRECTORY_SEPARATOR . $name, max( 0, (int) $said['count'] ), max( 0, (int) $said['bytes'] ), $paths, $total, $lines );
+			}
+			$out[ $list ] = array(
 				'count' => $count,
 				'paths' => $paths,
 				'more'  => $count - count( $paths ),
-			),
-		);
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Whether a step's summary says a list: {count, bytes}, both integers.
+	 *
+	 * @param mixed $said What the summary has under the list's name.
+	 * @return bool
+	 */
+	private static function said( $said ): bool {
+		return is_array( $said ) && isset( $said['count'], $said['bytes'] ) && is_int( $said['count'] ) && is_int( $said['bytes'] );
+	}
+
+	/**
+	 * Read paths of one work file into a list, until the list's caps (lines read, bytes listed).
+	 *
+	 * @param string   $path  Work file.
+	 * @param int      $count Entries its step recorded.
+	 * @param int      $bytes Its length as its step recorded.
+	 * @param string[] $paths Paths listed so far (updated).
+	 * @param int      $total Their bytes (updated).
+	 * @param int      $lines Lines read so far for this list (updated): MAX_UNREAD_PATHS stops the reading.
+	 * @return void
+	 * @throws WorkLost When the file is missing or shorter than recorded.
+	 * @throws \RuntimeException When it cannot be read, or a line of it is not a path (fail-closed).
+	 */
+	private static function read_list( string $path, int $count, int $bytes, array &$paths, int &$total, int &$lines ): void {
+		if ( 0 === $count || $lines >= Manifest::MAX_UNREAD_PATHS ) {
+			return;
+		}
+		clearstatcache( true, $path );
+		$size = @filesize( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
+		if ( false === $size ) {
+			throw WorkLost::or_unreadable( $path, 'A list of entries not in the backup is missing; the work directory was lost or changed.', 'The size of a list of entries not in the backup could not be read.' );
+		}
+		if ( $size < $bytes ) {
+			throw new WorkLost( 'A list of entries not in the backup is shorter than its step recorded; the work directory was changed.' );
+		}
+		$handle = @fopen( $path, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see above.
+		if ( false === $handle ) {
+			throw new \RuntimeException( 'A list of entries not in the backup could not be opened.' );
+		}
+		try {
+			$read = 0;
+			// No more lines than paths may be listed, whatever is skipped: the reading is bounded by the caps.
+			while ( $read < $bytes && $lines < Manifest::MAX_UNREAD_PATHS ) {
+				// A line holds one JSON string of a path; a path longer than any is not listed (it is in "more").
+				$line = stream_get_line( $handle, 8 * Manifest::MAX_STRING + 2, "\n" );
+				if ( false === $line ) {
+					throw new \RuntimeException( 'A list of entries not in the backup could not be read.' );
+				}
+				++$lines;
+				$read += strlen( $line ) + 1;
+				$p     = json_decode( $line, true );
+				if ( ! is_string( $p ) ) {
+					throw new \RuntimeException( 'A line of a list of entries not in the backup is not a path.' );
+				}
+				if ( strlen( $p ) > Manifest::MAX_STRING || false !== strpos( $p, "\0" ) ) {
+					continue;
+				}
+				if ( $total + strlen( $p ) > Manifest::MAX_UNREAD_BYTES ) {
+					$lines = Manifest::MAX_UNREAD_PATHS; // Full: nothing after it is listed, from this file or the next.
+					break;
+				}
+				$paths[] = $p;
+				$total  += strlen( $p );
+			}
+		} finally {
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- see above.
+		}
 	}
 
 	/**
@@ -479,6 +525,17 @@ final class ManifestStep implements Step {
 	private static function group_states( string $work ): array {
 		$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
 		return isset( $scanned['group_states'] ) && is_array( $scanned['group_states'] ) ? array_map( 'strval', $scanned['group_states'] ) : array();
+	}
+
+	/**
+	 * Why the scan did not read each group it did not (Completeness's codes), from its summary.
+	 *
+	 * @param string $work Work directory.
+	 * @return array<string, string>
+	 */
+	private static function group_reasons( string $work ): array {
+		$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
+		return isset( $scanned['group_reasons'] ) && is_array( $scanned['group_reasons'] ) ? array_map( 'strval', $scanned['group_reasons'] ) : array();
 	}
 
 	/**
@@ -535,10 +592,12 @@ final class ManifestStep implements Step {
 	 * @param array<string, string> $states  What the scan knows of each group (the summary's group_states).
 	 * @param array<string, int>    $entries The most entries a listing of each listed group's own directory had (root_entries).
 	 * @param array<string, string> $sources Where the site has each group, for the ones it is said of (group_sources()).
-	 * @return array<string, array<string, array{count: int, state: string, source?: string}>> array( 'groups' => … ) or an empty array.
+	 * @param array<string, string> $reasons Why each group not read was not (the summary's group_reasons): said of a
+	 *                                       group whose state here is UNREAD, when it is one of Completeness's codes.
+	 * @return array<string, array<string, array{count: int, state: string, reason?: string, source?: string}>> array( 'groups' => … ) or an empty array.
 	 * @throws \RuntimeException When the audit counted files for a group that is not backed up, or whose directory was not read.
 	 */
-	private static function group_counts( array $audit, array $groups, array $states, array $entries, array $sources = array() ): array {
+	private static function group_counts( array $audit, array $groups, array $states, array $entries, array $sources = array(), array $reasons = array() ): array {
 		if ( ! isset( $audit['groups'] ) || ! is_array( $audit['groups'] ) ) {
 			return array();
 		}
@@ -568,6 +627,9 @@ final class ManifestStep implements Step {
 				'count' => $count,
 				'state' => $state,
 			);
+			if ( ScanRoots::UNREAD === $state && isset( $reasons[ $group ], Completeness::INCOMPLETE[ $reasons[ $group ] ] ) ) {
+				$out[ (string) $group ]['reason'] = (string) $reasons[ $group ];
+			}
 			if ( isset( $sources[ $group ] ) ) {
 				$out[ (string) $group ]['source'] = (string) $sources[ $group ];
 			}
@@ -827,9 +889,9 @@ final class ManifestStep implements Step {
 					'bytes' => (int) $cursor['audit']['files']['bytes'],
 				),
 				self::layout( $work ),
-				self::group_counts( $cursor['audit']['files'], $active['groups'], self::group_states( $work ), self::root_entries( $work ), self::group_sources( $work ) ),
+				self::group_counts( $cursor['audit']['files'], $active['groups'], self::group_states( $work ), self::root_entries( $work ), self::group_sources( $work ), self::group_reasons( $work ) ),
 				array( 'index' => $this->content_entry( $cursor, 'files', Manifest::FILES_INDEX ) ),
-				self::unread( $work )
+				self::entry_lists( $work )
 			),
 			'volumes'           => $packer->volume_entries(),
 			'embedded'          => $embedded,

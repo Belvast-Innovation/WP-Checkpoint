@@ -69,7 +69,14 @@ final class PrefixRuleTest extends TestCase {
 			$this->assertSame( 'unread', ScanRoots::resolve_dirs( $dirs, ScanRoots::GROUPS )['states']['mu-plugins'] );
 			rename( $dirs['mu-plugins'], $site . '/the-file-moved-away' );
 			$this->assertSame( 'unread', ScanRoots::resolve_dirs( array( 'mu-plugins' => '' ) + $dirs, ScanRoots::GROUPS )['states']['mu-plugins'], 'no directory named at all' );
-			$this->assertSame( array( 'plugins', 'uploads', 'other-content' ), array_column( $resolved['roots'], 'group' ), 'the control: the others have their roots' );
+			$this->assertSame( array( 'plugins', 'uploads', 'other-content', 'themes', 'mu-plugins' ), array_column( $resolved['roots'], 'group' ), 'the control: the others have their roots, and the two without a directory of their own a mark root after them' );
+			$this->assertSame(
+				array(
+					'themes'     => array( 'state' => 'unread', 'reason' => 'merged', 'record' => false ),
+					'mu-plugins' => array( 'state' => 'absent', 'reason' => '', 'record' => false ),
+				),
+				array_column( array_slice( $resolved['roots'], 3 ), 'mark', 'group' )
+			);
 			// The control: every group with a directory of its own has a root, and nothing is said of it here.
 			$dirs['themes'] = $site . '/wp-content/themes';
 			mkdir( $dirs['themes'] );

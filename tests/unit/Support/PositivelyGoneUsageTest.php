@@ -30,6 +30,9 @@ final class PositivelyGoneUsageTest extends TestCase {
 	const CALLERS = array(
 		'src/Jobs/HeldSite.php'           => array( 1, 0 ),
 		'src/Jobs/JobRepository.php'      => array( 1, 0 ),
+		// A file the pack step could not read is in the manifest's list of unread entries unless it is positively
+		// gone (then the site no longer has it): "not told" counts it, the direction that says the backup lacks it.
+		'src/Jobs/PackStep.php'           => array( 1, 0 ),
 		'src/Jobs/PreviousAttempt.php'    => array( 1, 0 ),
 		'src/Jobs/Residue.php'            => array( 1, 0 ),
 		'src/Jobs/RestoreFilesPreflightStep.php' => array( 1, 0 ),
