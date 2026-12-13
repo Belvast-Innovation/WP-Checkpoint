@@ -262,13 +262,14 @@ final class BackupsControllerTest extends JobTestCase {
 			)
 		);
 		$this->assertSame( 3, $this->rest( 'GET', 'backups' )->get_data()['backups'][0]['unread'] );
+		$this->assertFalse( $this->rest( 'GET', 'backups' )->get_data()['backups'][0]['completeness']['complete'] );
 		$details = $this->rest( 'GET', 'backups/' . self::BASE )->get_data()['backup'];
 		$this->assertSame( array( 'wp-content/uploads/locked' ), $details['unread_paths'] );
 		$this->assertSame( 2, $details['unread_more'] );
 
 		$said = $notices->notices();
 		$this->assertArrayHasKey( 'incomplete_backup', $said );
-		$this->assertSame( 'The newest backup, ' . self::BASE . ', is incomplete: 3 files or directories could not be read when it was made and are not in it.', $said['incomplete_backup']['message'] );
+		$this->assertSame( 'The newest backup, ' . self::BASE . ', is incomplete: 3 files or directories could not be read.', $said['incomplete_backup']['message'] );
 		$this->assertTrue( $said['incomplete_backup']['dismissible'] );
 		$this->assertStringContainsString( 'backup=' . self::BASE, $said['incomplete_backup']['link'][0] );
 		wp_set_current_user( self::$admin_id );

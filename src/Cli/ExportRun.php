@@ -7,7 +7,9 @@
 
 namespace WPCheckpoint\Cli;
 
+use WPCheckpoint\Archive\Completeness;
 use WPCheckpoint\Archive\Manifest;
+use WPCheckpoint\Backups\CompletenessText;
 use WPCheckpoint\Jobs\ExportPlan;
 use WPCheckpoint\Jobs\Job;
 use WPCheckpoint\Jobs\JobActions;
@@ -324,12 +326,20 @@ final class ExportRun {
 			return RunLoop::EXIT_COMPLETED;
 		}
 		try {
-			$warnings = Manifest::from_json( (string) file_get_contents( $path ) )->warnings(); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- bounded by the size check above.
+			$manifest = Manifest::from_json( (string) file_get_contents( $path ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- bounded by the size check above.
 		} catch ( \InvalidArgumentException $e ) {
 			return RunLoop::EXIT_COMPLETED;
 		}
-		foreach ( $warnings as $warning ) {
+		foreach ( $manifest->warnings() as $warning ) {
 			$this->say( $porcelain ? $this->err : $this->out, 'Warning: ' . $this->presenter->clean( (string) $warning ) );
+		}
+		// What is not in the backup, by reason (the backup's details list the paths).
+		$of = Completeness::of( $manifest );
+		if ( null !== $of && ! $of['complete'] ) {
+			$this->say( $porcelain ? $this->err : $this->out, 'The backup is incomplete: ' . implode( '; ', CompletenessText::reasons( $of ) ) . '.' );
+		}
+		if ( null !== $of && $of['not_held'] > 0 ) {
+			$this->say( $porcelain ? $this->err : $this->out, CompletenessText::not_held( $of['not_held'] ) );
 		}
 		return RunLoop::EXIT_COMPLETED;
 	}

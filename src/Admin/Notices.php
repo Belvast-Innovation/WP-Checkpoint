@@ -8,6 +8,7 @@
 namespace WPCheckpoint\Admin;
 
 use WPCheckpoint\Backups\BackupStore;
+use WPCheckpoint\Backups\CompletenessText;
 use WPCheckpoint\Jobs\JobRepository;
 use WPCheckpoint\Restore\HeldCron;
 use WPCheckpoint\Support\AutoUpdateHold;
@@ -198,17 +199,17 @@ final class Notices {
 			);
 		}
 
-		// The newest backup is incomplete (what could not be read is not in it): an event, closed for that backup.
+		// The newest backup is incomplete (something it should hold is not in it): an event, closed for that backup.
 		$backups    = $this->directories->backups();
 		$incomplete = '' === $backups ? null : ( new BackupStore( $backups ) )->newest_incomplete();
 		if ( null !== $incomplete ) {
 			$notices['incomplete_backup'] = array(
 				'type'        => 'warning',
 				'message'     => sprintf(
-					/* translators: 1: backup name, 2: number of files or directories */
-					_n( 'The newest backup, %1$s, is incomplete: %2$d file or directory could not be read when it was made and is not in it.', 'The newest backup, %1$s, is incomplete: %2$d files or directories could not be read when it was made and are not in it.', $incomplete['count'], 'wp-checkpoint' ),
+					/* translators: 1: backup name, 2: what is not in it, e.g. "3 files or directories could not be read; the plugins group was refused: …" */
+					__( 'The newest backup, %1$s, is incomplete: %2$s.', 'wp-checkpoint' ),
 					$incomplete['base'],
-					$incomplete['count']
+					implode( '; ', CompletenessText::reasons( $incomplete['of'] ) )
 				),
 				'extra'       => '',
 				'dismissible' => true,

@@ -8,6 +8,7 @@
 namespace WPCheckpoint\Backups;
 
 use WPCheckpoint\Archive\ChunkHasher;
+use WPCheckpoint\Archive\Completeness;
 use WPCheckpoint\Archive\Manifest;
 use WPCheckpoint\Archive\ManifestError;
 use WPCheckpoint\Jobs\Job;
@@ -156,16 +157,21 @@ final class BackupStore {
 		return array_merge(
 			$summary,
 			array(
-				'site'          => self::site_facts( $manifest->site() ),
-				'generator'     => $data['generator'] ?? array(),
-				'exported'      => $manifest->database_exported(),
-				'exclusions'    => $data['exclusions'] ?? array(),
-				'warnings'      => $manifest->warnings(),
-				// The paths of the entries the export could not read, the first of them, and how many more.
-				'unread_paths'  => null === $manifest->unread() ? array() : $manifest->unread()['paths'],
-				'unread_more'   => null === $manifest->unread() ? 0 : $manifest->unread()['more'],
-				'volume_files'  => $volumes,
-				'manifest_file' => array(
+				'site'           => self::site_facts( $manifest->site() ),
+				'generator'      => $data['generator'] ?? array(),
+				'exported'       => $manifest->database_exported(),
+				'exclusions'     => $data['exclusions'] ?? array(),
+				'warnings'       => $manifest->warnings(),
+				// The paths of the entries the export could not read, the first of them, and how many more; alike of the
+				// ones left out and of the ones the format does not hold.
+				'unread_paths'   => null === $manifest->unread() ? array() : $manifest->unread()['paths'],
+				'unread_more'    => null === $manifest->unread() ? 0 : $manifest->unread()['more'],
+				'left_out_paths' => null === $manifest->left_out() ? array() : $manifest->left_out()['paths'],
+				'left_out_more'  => null === $manifest->left_out() ? 0 : $manifest->left_out()['more'],
+				'not_held_paths' => null === $manifest->not_held() ? array() : $manifest->not_held()['paths'],
+				'not_held_more'  => null === $manifest->not_held() ? 0 : $manifest->not_held()['more'],
+				'volume_files'   => $volumes,
+				'manifest_file'  => array(
 					'name'   => $base . self::MANIFEST_SUFFIX,
 					'bytes'  => (int) filesize( $file ),
 					'sha256' => $this->manifest_hash( $base ),
@@ -175,11 +181,11 @@ final class BackupStore {
 	}
 
 	/**
-	 * The newest backup here, when its manifest says it is incomplete (files.unread with a count above 0): its base name
-	 * and how many entries the export could not read. Null when the newest is complete, does not say (made before this
-	 * was recorded), cannot be read, or there is none.
+	 * The newest backup here, when its manifest says it is incomplete (Completeness::of()): its base name and what is
+	 * not in it. Null when the newest is complete, does not say (made before this was recorded), cannot be read, or
+	 * there is none.
 	 *
-	 * @return array{base: string, count: int}|null
+	 * @return array{base: string, of: array{complete: bool, unread: int, left_out: int, not_held: int, groups: array<string, string>}}|null
 	 */
 	public function newest_incomplete() {
 		$bases = $this->bases();
@@ -187,13 +193,13 @@ final class BackupStore {
 			return null;
 		}
 		$manifest = $this->manifest( $bases[0] );
-		$unread   = $manifest instanceof Manifest ? $manifest->unread() : null;
-		if ( null === $unread || $unread['count'] <= 0 ) {
+		$of       = $manifest instanceof Manifest ? Completeness::of( $manifest ) : null;
+		if ( null === $of || $of['complete'] ) {
 			return null;
 		}
 		return array(
-			'base'  => $bases[0],
-			'count' => $unread['count'],
+			'base' => $bases[0],
+			'of'   => $of,
 		);
 	}
 
@@ -297,9 +303,11 @@ final class BackupStore {
 			'tables'            => 0,
 			'files'             => 0,
 			'warnings'          => 0,
-			// How many entries the export could not read (not in the backup; 0: it is complete), or null when the
-			// backup does not say (one made before this was recorded).
+			// How many entries the export could not read (not in the backup), or null when the backup does not say (one
+			// made before this was recorded).
 			'unread'            => null,
+			// What the manifest says of the backup's completeness (Completeness::of()), or null when it does not say.
+			'completeness'      => null,
 			'verification'      => $this->verification( $base ),
 		);
 		$manifest = $this->manifest( $base );
@@ -319,16 +327,17 @@ final class BackupStore {
 		return array_merge(
 			$out,
 			array(
-				'valid'      => true,
-				'created_at' => (string) ( $data['created_at'] ?? '' ),
-				'bytes'      => $bytes,
-				'volumes'    => count( $manifest->volumes() ),
-				'complete'   => $complete,
-				'contents'   => $data['contents'] ?? array(),
-				'tables'     => count( $manifest->tables() ),
-				'files'      => $manifest->files_summary()['count'],
-				'warnings'   => count( $manifest->warnings() ),
-				'unread'     => null === $manifest->unread() ? null : $manifest->unread()['count'],
+				'valid'        => true,
+				'created_at'   => (string) ( $data['created_at'] ?? '' ),
+				'bytes'        => $bytes,
+				'volumes'      => count( $manifest->volumes() ),
+				'complete'     => $complete,
+				'contents'     => $data['contents'] ?? array(),
+				'tables'       => count( $manifest->tables() ),
+				'files'        => $manifest->files_summary()['count'],
+				'warnings'     => count( $manifest->warnings() ),
+				'unread'       => null === $manifest->unread() ? null : $manifest->unread()['count'],
+				'completeness' => Completeness::of( $manifest ),
 			)
 		);
 	}
