@@ -273,7 +273,13 @@ final class Sandbox {
 			return;
 		}
 		if ( ! is_dir( $path ) ) {
-			@unlink( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- what remains is reported by remove().
+			if ( ! @unlink( $path ) && 'Windows' === PHP_OS_FAMILY ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- what remains is reported by remove().
+				// Windows does not delete a read-only file, and git makes its objects read-only (seen on the runner:
+				// the files of a sandbox's repository left as 444, their directories writable). Elsewhere a file's own
+				// mode does not keep it from being removed, and nothing is changed.
+				@chmod( $path, 0666 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- what remains is reported by remove().
+				@unlink( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- what remains is reported by remove().
+			}
 			return;
 		}
 		if ( Links::PLAIN === $state ) {
