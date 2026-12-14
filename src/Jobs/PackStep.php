@@ -818,7 +818,8 @@ final class PackStep implements Step {
 	 * Where a file is now, judged against its root by positive evidence: 'ok' with its stat when it is a readable
 	 * regular file, its root still leads where it led at the scan (judged() is once a tick; a root can change between
 	 * two files), and its real path is inside the root's real path; 'moved' when the root leads elsewhere now;
-	 * 'outside' when the file resolves outside the root; 'skipped' when it is not there or not readable. The stat is
+	 * 'outside' when the file resolves outside the root; 'skipped' when it is not there or not readable, and the root
+	 * has not changed (a file not found where a changed root leads now is 'moved', not gone). The stat is
 	 * taken first: a root pointed elsewhere or a directory on the way replaced after it is seen here, or gives the
 	 * packer another device and inode than this stat (Packer::add_entry(), and every open, Packer::open_source()), and
 	 * nothing of the other file is read.
@@ -829,13 +830,15 @@ final class PackStep implements Step {
 	 */
 	private static function vet( array $root, string $source ): array {
 		clearstatcache( true ); // Where a link leads now, not where PHP's realpath cache last saw it lead.
-		$stat = self::fresh_stat( $source );
-		if ( false === $stat || ! is_readable( $source ) ) {
-			return array( 'kind' => 'skipped' );
-		}
-		$path = rtrim( (string) $root['path'], '/\\' );
+		$stat     = self::fresh_stat( $source );
+		$readable = false !== $stat && is_readable( $source );
+		$path     = rtrim( (string) $root['path'], '/\\' );
+		// The root before the file's own result: a file not found where a changed root leads now is not gone.
 		if ( ( isset( $root['id'] ) && Links::fingerprint( $path ) !== (string) $root['id'] ) || ( '' !== (string) ( $root['node'] ?? '' ) && ScanRoots::node( $path ) !== (string) $root['node'] ) ) {
 			return array( 'kind' => 'moved' );
+		}
+		if ( ! $readable ) {
+			return array( 'kind' => 'skipped' );
 		}
 		if ( ! Paths::is_inside( $path, $source ) ) {
 			return array( 'kind' => 'outside' );

@@ -877,6 +877,103 @@ final class PackStepTest extends TestCase {
 	}
 
 	/**
+	 * A root replaced by an empty directory at the same path between two files of a tick: the next file is not found
+	 * where the root leads now, and it is left out because its root changed ('moved'), not taken for gone from the site.
+	 * The root is judged before the missing file is: the stat is taken first, its result read after.
+	 */
+	public function test_a_root_replaced_by_an_empty_directory_within_a_tick_leaves_the_file_out_as_moved_not_gone(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows: a directory replaced at the same path cannot be told apart there (a known limit).' );
+		}
+		$a = $this->file( 'a.txt', 500, 35 );
+		$b = $this->file( 'b.txt', 500, 36 );
+		$this->index( array( $a, $b ) );
+		ExportPlan::write(
+			$this->ctx->work(),
+			FileScanStep::SUMMARY,
+			array(
+				'root_ids'   => array( 'wp-content/uploads' => Links::fingerprint( $this->site ) ),
+				'root_nodes' => array( 'wp-content/uploads' => \WPCheckpoint\Files\ScanRoots::node( $this->site ) ),
+			)
+		);
+		$done = false;
+		$step = $this->step(
+			function ( string $p ) use ( $a, &$done ): void {
+				if ( $a === $p && ! $done ) {
+					rename( $this->site, $this->site . '.aside' );
+					mkdir( $this->site, 0700 );
+					$done = true;
+				}
+			}
+		);
+		list( $result, $ticks ) = $this->drive( $step );
+		$this->assertTrue( $done );
+		$this->assertSame( 1, $ticks, 'the control: both files in one tick' );
+		$this->assertSame( array( $a ), array_column( $this->packed(), 'p' ) );
+		$this->assertSame(
+			array(
+				'count'  => 1,
+				'listed' => array( $b ),
+			),
+			$this->summary()['moved']
+		);
+		$this->assertSame( 0, $this->summary()['skipped']['count'], 'not "missing or unreadable"' );
+	}
+
+	/**
+	 * Between two chunks of one tick, the root of the file in progress pointed at another directory that holds the
+	 * very same file (a hard link: the same device and inode, so the packer's own check cannot tell), or a directory on
+	 * the way replaced by a link outside the root to it: the chunk's own judgement leaves the file out ('moved',
+	 * 'outside'); the packer would have read it on through the handle it holds.
+	 */
+	public function test_between_two_chunks_a_changed_root_is_seen_even_where_the_packer_holds_the_same_file(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'symlinks need privileges on Windows' );
+		}
+		foreach ( array( 'moved', 'outside' ) as $kind ) {
+			$this->ctx->remove();
+			$this->set_up();
+			$shared = $this->ctx->root . '/shared/uploads';
+			mkdir( dirname( $shared ), 0700 );
+			rename( $this->site, $shared );
+			symlink( $shared, $this->site );
+			$p = $this->file( 'sub/big.bin', 3 * self::CHUNK, 37 );
+			$this->index( array( $p ) );
+			$this->scanned_at( $this->site );
+			$other = $this->ctx->root . '/other';
+			mkdir( $other . '/sub', 0700, true );
+			$this->assertTrue( link( $shared . '/sub/big.bin', $other . '/sub/big.bin' ), 'a hard link' );
+			$done = false;
+			$step = $this->step(
+				function ( string $path, int $chunk ) use ( $kind, $shared, $other, &$done ): void {
+					if ( $done || 0 !== $chunk ) {
+						return;
+					}
+					if ( 'moved' === $kind ) {
+						rename( $this->site, $this->ctx->root . '/the-link-as-it-was' );
+						symlink( $other, $this->site );
+					} else {
+						rename( $shared . '/sub', $shared . '/sub.aside' );
+						symlink( $other . '/sub', $shared . '/sub' );
+					}
+					$done = true;
+				}
+			);
+			list( $result, $ticks ) = $this->drive( $step );
+			$this->assertTrue( $done, $kind );
+			$this->assertSame( array(), $this->packed(), $kind );
+			$this->assertSame(
+				array(
+					'count'  => 1,
+					'listed' => array( $p ),
+				),
+				$this->summary()[ $kind ],
+				$kind
+			);
+		}
+	}
+
+	/**
 	 * A group WordPress gives another path at pack time than at the scan (here a link to the very same directory) is a
 	 * root changed after the scan: its lines are left out ('moved'). The control: the path as at the scan packs them.
 	 */
