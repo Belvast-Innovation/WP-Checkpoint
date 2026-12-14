@@ -118,13 +118,14 @@ final class FileScanStep implements Step {
 
 	/**
 	 * How many times a scan starts over because its roots resolved differently from one tick to the next. Every pass
-	 * lists the whole site again, so this bounds the work a scan can do to MAX_RESCANS + 1 passes (FileScanStepTest
-	 * measures four passes over a site of many files against the step's budget). Three: a directory that is moved
-	 * or pointed elsewhere once (a deployment, an update that renames a directory) costs one pass, and a second
-	 * such change in the same backup costs another; a third time in one backup is a directory that is changing on its
-	 * own, and listing it a fourth time would not give a listing that holds. After that, where nobody answers the
-	 * job stops; where someone does, the groups that still change are held out of the scan (ScanRoots::resolve_held())
-	 * and the review asks about them (settle()).
+	 * lists the whole site again, so this bounds the work a scan can do to MAX_RESCANS + 1 full passes, and one more for
+	 * each group held where someone answers (settle(); ExportShiftsTest measures the most passes, 4 + 5, over a site of
+	 * many files on the real clock and the smallest tick budget, and the stop after four where nobody answers).
+	 * Three: a directory that is moved or pointed elsewhere once (a deployment, an update that renames a directory)
+	 * costs one pass, and a second such change in the same backup costs another; a third time in one backup is a
+	 * directory that is changing on its own, and listing it a fourth time would not give a listing that holds. After
+	 * that, where nobody answers the job stops; where someone does, the groups that still change are held out of the
+	 * scan (ScanRoots::resolve_held()) and the review asks about them (settle()).
 	 */
 	const MAX_RESCANS = 3;
 

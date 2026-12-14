@@ -606,6 +606,116 @@ final class ExportShiftsTest extends TestCase {
 		$this->assertGreaterThan( $plain['saves']['scan'], $legacy['saves']['scan'], 'the scan began again' );
 	}
 
+	/**
+	 * The budget of the passes (MAX_RESCANS): a site of many files in all five groups, each pass changed right after it
+	 * listed everything (the change is seen by the comparison before "done": the whole pass is wasted, the worst place
+	 * for it), on the real clock and the smallest time budget a tick gets (5 seconds). Attended, the most passes a scan
+	 * can make: MAX_RESCANS + 1 full ones, then one for each group held (4 + 5), the last listing nothing. Unattended, it
+	 * stops after the fourth. Measured: the ticks and the time; held to: no more ticks than the listing needs at the
+	 * budget plus one a pass (a change seen before "done" ends its tick), and the whole under two minutes. The numbers
+	 * are written out (on the development machine: 9 ticks, under 2 seconds attended; 4 ticks, about 1 unattended).
+	 */
+	public function test_the_most_passes_a_scan_can_make_over_a_site_of_many_files_stay_within_reason(): void {
+		$sizes = array(
+			'uploads'       => 12000,
+			'plugins'       => 4000,
+			'themes'        => 2000,
+			'mu-plugins'    => 1000,
+			'other-content' => 1000,
+		);
+		$all   = array_sum( $sizes );
+		$base  = $this->sandbox . '/budget';
+		foreach ( $sizes as $group => $count ) {
+			$dir = 'other-content' === $group ? $base . '/site/wp-content' : $base . '/phys/' . $group;
+			for ( $i = 0; $i < $count; $i++ ) {
+				if ( 0 === $i % 100 ) {
+					mkdir( $dir . '/d' . intdiv( $i, 100 ), 0700, true );
+				}
+				file_put_contents( $dir . '/d' . intdiv( $i, 100 ) . '/f' . $i . '.txt', 'x' );
+			}
+		}
+		mkdir( $base . '/alt', 0700 );
+		$cases = array();
+		foreach ( array( 'ask', 'fail' ) as $policy ) {
+			$root = $base . '/' . $policy;
+			mkdir( $root . '/store', 0700, true );
+			$dirs = array(
+				'abspath'       => $base . '/site/',
+				'content'       => $base . '/site/wp-content',
+				'other-content' => $base . '/site/wp-content',
+			);
+			foreach ( array( 'plugins', 'themes', 'uploads', 'mu-plugins' ) as $group ) {
+				for ( $k = 0; $k < 6; $k++ ) {
+					symlink( $base . '/phys/' . $group, $root . '/' . $group . '-' . $k );
+				}
+				$dirs[ $group ] = $root . '/' . $group . '-0';
+			}
+			file_put_contents( $root . '/dirs.json', json_encode( $dirs, JSON_UNESCAPED_SLASHES ) );
+			// WordPress gives a group another path (another link to the same directory) after each pass listed all.
+			$set    = static function ( string $group, int $k ) use ( $root ): array {
+				return array( array( 'set', $group, $root . '/' . $group . '-' . $k ) );
+			};
+			$events = array();
+			for ( $pass = 0; $pass <= FileScanStep::MAX_RESCANS; $pass++ ) {
+				$events[] = array( 'step' => 'scan', 'lines' => $all, 'kind' => 'set', 'ops' => $set( 'mu-plugins', $pass + 1 ) );
+			}
+			$events[] = array( 'step' => 'scan', 'lines' => $all - 1000, 'kind' => 'set', 'ops' => $set( 'themes', 1 ) );
+			$events[] = array( 'step' => 'scan', 'lines' => $all - 3000, 'kind' => 'set', 'ops' => $set( 'plugins', 1 ) );
+			$events[] = array( 'step' => 'scan', 'lines' => $all - 7000, 'kind' => 'set', 'ops' => $set( 'uploads', 1 ) );
+			// The last group listed, other-content, is held by a change of the content directory (of no group's own).
+			$events[] = array(
+				'step'  => 'scan',
+				'lines' => 1000,
+				'kind'  => 'whole',
+				'ops'   => array( array( 'link', $root . '/wp-content-moved', $base . '/site/wp-content' ), array( 'set', 'content', $root . '/wp-content-moved' ) ),
+			);
+			$cases[] = array(
+				'work'       => $root . '/store/tmp/job-1',
+				'storage'    => $root . '/store',
+				'dirs_file'  => $root . '/dirs.json',
+				'groups'     => array_keys( $sizes ),
+				'policy'     => $policy,
+				'events'     => $events,
+				'kill'       => null,
+				'steps'      => array( 'scan' ),
+				'real_clock' => true,
+				'budget'     => 5,
+				'light'      => true,
+			);
+		}
+		list( $attended, $unattended ) = $this->run_child( $cases );
+
+		$this->assertSame( 'done', $attended['result'], $attended['message'] );
+		$this->assertCount( count( $cases[0]['events'] ), $attended['fired'], 'every pass was changed after it listed everything' );
+		$record = (array) $attended['record'];
+		$this->assertSame( FileScanStep::MAX_RESCANS + 5, (int) $record['rescans'], '4 + 5 passes' );
+		$this->assertEqualsCanonicalizing( array_keys( $sizes ), array_keys( (array) $record['held'] ), 'every group held, one more each pass' );
+		$this->assertSame( 0, $attended['count'], 'the last pass lists nothing' );
+
+		$this->assertSame( 'stopped', $unattended['result'] );
+		$this->assertCount( FileScanStep::MAX_RESCANS + 1, $unattended['fired'], 'stopped at the change after the fourth pass' );
+		$this->assertSame( FileScanStep::MAX_RESCANS, (int) $unattended['record']['rescans'] );
+
+		// Listed in all: four whole passes, then the site less each group held.
+		$listed = ( FileScanStep::MAX_RESCANS + 1 ) * $all + ( $all - 1000 ) + ( $all - 3000 ) + ( $all - 7000 ) + 1000;
+		fwrite(
+			STDERR,
+			sprintf(
+				"\nPasses over %d files, a 5-second tick: attended 4 + 5 passes (%d entries listed): %d ticks, %.1f s; unattended 4 passes: %d ticks, %.1f s\n",
+				$all,
+				$listed,
+				$attended['ticks']['scan'],
+				$attended['seconds']['scan'],
+				$unattended['ticks']['scan'],
+				$unattended['seconds']['scan']
+			)
+		);
+		// Within reason: no more ticks than one a pass beyond the ticks the listing itself needs at the budget, and the
+		// time in the order of the listing alone (a tick runs to its budget only when there is that much to list).
+		$this->assertLessThanOrEqual( (int) ceil( $attended['seconds']['scan'] / 5 ) + FileScanStep::MAX_RESCANS + 5 + 1, $attended['ticks']['scan'], 'ticks' );
+		$this->assertLessThan( 120.0, $attended['seconds']['scan'], 'time' );
+	}
+
 	public function test_generated_changes_keep_the_invariants(): void {
 		$count = max( 2, (int) ( getenv( 'WPCHECKPOINT_SHIFTS' ) ?: 160 ) );
 		$first = (int) ( getenv( 'WPCHECKPOINT_SHIFTS_SEED' ) ?: 1 );

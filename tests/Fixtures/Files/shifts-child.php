@@ -16,8 +16,14 @@
  * the scan instead of the pack, with a preflight that finds nothing); legacy: n, the scan's n-th tick (from 1) begins
  * from its cursor without the record of the roots (as a cursor an earlier version wrote).
  *
- * Writes, per case: {result, message, lines, packed, scan, pack, review, truth, record, fired, saves, killed}; review:
- * {kind, questions: [{id, text}]} (text: QuestionText::describe()) when the review ran to an answer or a question.
+ * Writes, per case: {result, message, lines, count, packed, scan, pack, review, truth, record, fired, saves, ticks,
+ * seconds, killed}; review: {kind, questions: [{id, text}]} (text: QuestionText::describe()) when the review ran to an
+ * answer or a question; ticks and seconds: per step run, the ticks it took and the time from its first to its last.
+ *
+ * For the budget of passes: real_clock (the step reads the time of day, not a clock that moves a quarter second a
+ * reading), budget (the time budget of a tick, default 5 seconds), unit_entries left out (the scanner's own), light
+ * (no lines and no truth in the results: count only), and events {step: scan, lines: n} (fire when the directories
+ * are asked for after a pass listed n lines, see $directories).
  *
  * @package WPCheckpoint
  */
@@ -150,15 +156,40 @@ foreach ( $cases as $case ) {
 	ExportPlan::write( $work, ExportPlan::PLAN, array( 'base' => 'shifts', 'tables' => array(), 'groups' => $case['groups'], 'exclusions' => array() ) );
 	ExportPlan::write( $work, ExportPlan::REVIEW, array( 'findings' => array(), 'decisions' => array( 'exclude_tables' => array(), 'exclude_oversize' => array(), 'exclude_paths' => array(), 'notes' => array() ) ) );
 	file_put_contents( $work . '/database.index.jsonl', '' );
-	$directories = static function () use ( $dirs_file ): array {
+	$fired   = array();
+	$events  = (array) $case['events'];
+	// Events {step: scan, lines: n}: in order, the first not fired fires when the directories are asked for and the
+	// index holds n lines or more (the scan has listed a whole pass: its last resolution is compared after that), and
+	// only after the index was seen shorter than when the last one fired (a pass that started over is cut back first).
+	$armed       = true;
+	$fired_at    = 0;
+	$current     = '';
+	$directories = static function () use ( $dirs_file, $events, $work, &$fired, &$armed, &$fired_at, &$current ): array {
+		$index = $work . '/files.index.jsonl';
+		$lines = 'scan' === $current && is_file( $index ) ? substr_count( (string) file_get_contents( $index ), "\n" ) : 0;
+		if ( $lines < $fired_at ) {
+			$armed = true;
+		}
+		foreach ( $events as $i => $event ) {
+			if ( ! isset( $event['lines'] ) || isset( $fired[ $i ] ) ) {
+				continue;
+			}
+			if ( 'scan' === $current && $armed && $lines >= (int) $event['lines'] ) {
+				$fired[ $i ] = true;
+				$armed       = false;
+				$fired_at    = $lines;
+				shifts_apply( (array) $event['ops'], $dirs_file );
+			}
+			break;
+		}
 		return (array) json_decode( (string) file_get_contents( $dirs_file ), true );
 	};
 	$logger  = new Logger( $work . '/log.txt', TextMask::redact_only( new Redactor() ) );
-	$fired   = array();
 	$saves   = array( 'scan' => 0, 'pack' => 0 );
+	$ticks   = array();
+	$seconds = array();
 	$killed  = false;
 	$judged  = 0;
-	$events  = (array) $case['events'];
 	$fire    = static function ( string $step, string $kind, int $n ) use ( $events, $dirs_file, &$fired ): void {
 		foreach ( $events as $i => $event ) {
 			if ( $step === $event['step'] && isset( $event[ $kind ] ) && $n === (int) $event[ $kind ] && ! isset( $fired[ $i ] ) ) {
@@ -184,7 +215,7 @@ foreach ( $cases as $case ) {
 	}
 	$steps = array(
 		'review' => new ReviewStep(),
-		'scan'   => FileScanStep::from_plan_in( $directories, SHIFTS_CHUNK, null, (int) $case['unit_entries'] ),
+		'scan'   => FileScanStep::from_plan_in( $directories, SHIFTS_CHUNK, null, isset( $case['unit_entries'] ) ? (int) $case['unit_entries'] : null ),
 		'pack' => PackStep::in_directories(
 			$directories,
 			array(
@@ -209,15 +240,22 @@ foreach ( $cases as $case ) {
 	$review  = null;
 	try {
 		foreach ( $wanted as $name ) {
-			$step   = $steps[ $name ];
-			$cursor = array();
-			$last   = array();
-			$clock  = 0;
-			$now    = 1000.0;
+			$step             = $steps[ $name ];
+			$current          = $name;
+			$cursor           = array();
+			$last             = array();
+			$clock            = 0;
+			$now              = 1000.0;
+			$wall             = ! empty( $case['real_clock'] );
+			$began            = microtime( true );
+			$ticks[ $name ]   = 0;
+			$seconds[ $name ] = 0.0;
 			for ( $tick = 0; ; $tick++ ) {
 				if ( $tick > 400 ) {
 					throw new \RuntimeException( "the {$name} step did not finish" );
 				}
+				$ticks[ $name ]   = $tick + 1;
+				$seconds[ $name ] = microtime( true ) - $began;
 				if ( 'scan' === $name && isset( $case['legacy'] ) && $tick + 1 === (int) $case['legacy'] ) {
 					unset( $cursor['roots'] ); // As an earlier version left its cursor.
 				}
@@ -235,17 +273,20 @@ foreach ( $cases as $case ) {
 				$context = new JobContext(
 					$job,
 					$cursor,
-					new Budget( 5, 33554432, false ),
+					new Budget( (int) ( $case['budget'] ?? 5 ), 33554432, false ),
 					$logger,
-					static function () use ( $fire, $name, &$clock, &$now ): float {
+					static function () use ( $fire, $name, $wall, &$clock, &$now ): float {
 						$fire( $name, 'clock', ++$clock );
+						if ( $wall ) {
+							return microtime( true );
+						}
 						$now += 0.25;
 						return $now;
 					},
 					static function (): int {
 						return memory_get_usage();
 					},
-					$now,
+					$wall ? microtime( true ) : $now,
 					-1,
 					static function ( array $saved ) use ( $save ): void {
 						$save( $saved );
@@ -256,6 +297,8 @@ foreach ( $cases as $case ) {
 				} catch ( ShiftsKill $e ) {
 					$cursor = $last; // The disk as the killed run left it; the cursor as last written.
 					continue;
+				} finally {
+					$seconds[ $name ] = microtime( true ) - $began;
 				}
 				if ( StepResult::DONE === $step_result->kind || StepResult::ASK === $step_result->kind ) {
 					if ( 'review' === $name ) {
@@ -281,7 +324,7 @@ foreach ( $cases as $case ) {
 				}
 				$cursor = $step_result->cursor;
 			}
-			if ( 'scan' === $name ) {
+			if ( 'scan' === $name && empty( $case['light'] ) ) {
 				$summary = ExportPlan::read( $work, FileScanStep::SUMMARY );
 				foreach ( (array) ( $summary['group_states'] ?? array() ) as $group => $state ) {
 					$source = (string) ( $summary['group_sources'][ $group ] ?? '' );
@@ -298,8 +341,12 @@ foreach ( $cases as $case ) {
 		$message = get_class( $e ) . ': ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine();
 	}
 	$lines = array();
+	$count = 0;
 	foreach ( file( $work . '/files.index.jsonl', FILE_IGNORE_NEW_LINES ) ?: array() as $line ) {
-		$lines[] = (string) json_decode( $line, true )['p'];
+		++$count;
+		if ( empty( $case['light'] ) ) {
+			$lines[] = (string) json_decode( $line, true )['p'];
+		}
 	}
 	$packed = array();
 	if ( is_file( $work . '/' . PackStep::PACKED_INDEX ) ) {
@@ -315,7 +362,10 @@ foreach ( $cases as $case ) {
 		'result'  => $result,
 		'message' => $message,
 		'lines'   => $lines,
+		'count'   => $count,
 		'packed'  => $packed,
+		'ticks'   => $ticks,
+		'seconds' => $seconds,
 		'scan'    => ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : null,
 		'pack'    => ExportPlan::exists( $work, PackStep::SUMMARY ) ? ExportPlan::read( $work, PackStep::SUMMARY ) : null,
 		'review'  => $review,
