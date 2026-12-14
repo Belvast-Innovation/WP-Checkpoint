@@ -1012,6 +1012,72 @@ final class PackStepTest extends TestCase {
 	}
 
 	/**
+	 * A file already being finished as it is (past MAX_RESTARTS) and then replaced by writing a copy and renaming it over
+	 * the path, between two chunks: the next tick's packer opens the path again. The rest of the entry must not come
+	 * from the other file: the file is left out ('unstable'), not packed as the first chunks of one file and the last
+	 * of another. Before the stat check and the packer's own (device and inode) covered this phase, it was packed so,
+	 * with only the "may be inconsistent" warning; the failure message says which chunks came from which file.
+	 */
+	public function test_a_file_renamed_over_while_it_is_finished_as_it_is_is_left_out_not_packed_from_two_files(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'A file open for reading cannot be renamed over on Windows (access denied), and there is no inode to tell the files apart.' );
+		}
+		$p = $this->file( 'rot.bin', 3 * self::CHUNK, 25 );
+		$this->index( array( $p ) );
+		$abs     = $this->site . '/rot.bin';
+		$zero    = 0;
+		$swapped = false;
+		$old     = array();
+		$new     = array();
+		$step    = $this->step(
+			function ( string $path, int $chunk ) use ( $abs, &$zero, &$swapped, &$old, &$new ): void {
+				if ( 0 === $chunk && ++$zero <= PackStep::MAX_RESTARTS + 1 ) {
+					// Grown before every attempt up to the last restart: the file is then finished as it is.
+					file_put_contents( $abs, str_repeat( 'g', 10 ), FILE_APPEND );
+					touch( $abs, time() + 100 + $zero );
+					clearstatcache( true, $abs );
+					return;
+				}
+				if ( ! $swapped && 1 === $chunk && $zero > PackStep::MAX_RESTARTS + 1 ) {
+					// The attempt that finishes it as it is: after its second chunk, a copy of the same size and second,
+					// other content, renamed over the path (an editor's or a deploy's save).
+					$old  = ChunkHasher::hash_chunks( $abs, self::CHUNK );
+					$copy = $abs . '.new';
+					clearstatcache( true, $abs );
+					file_put_contents( $copy, str_repeat( 'N', (int) filesize( $abs ) ) );
+					touch( $copy, (int) filemtime( $abs ) );
+					rename( $copy, $abs );
+					clearstatcache( true, $abs );
+					$new     = ChunkHasher::hash_chunks( $abs, self::CHUNK );
+					$swapped = true;
+				}
+			}
+		);
+		// One unit a tick: the chunk after the swap is read by another tick's packer, which opens the path again.
+		$this->ctx->tick = 5.0;
+		list( $result )  = $this->drive( $step, array(), 20, 400 );
+		$this->assertSame( StepResult::DONE, $result->kind );
+		$this->assertTrue( $swapped, 'the swap happened while the file was being finished as it is' );
+		$this->assertSame( 1, substr_count( $this->ctx->log(), 'packed as it is now' ), 'it was being finished as it is' );
+		$packed = $this->packed();
+		$from   = array();
+		foreach ( isset( $packed[0]['hc'] ) ? $packed[0]['hc'] : array() as $i => $h ) {
+			$from[] = ( $old[ $i ] ?? null ) === $h ? 'old' : ( ( $new[ $i ] ?? null ) === $h ? 'new' : 'neither' );
+		}
+		$this->assertSame( array(), array_column( $packed, 'p' ), 'not packed; its chunks came from: ' . implode( ', ', $from ) );
+		$summary = $this->summary();
+		$this->assertSame(
+			array(
+				'count'  => 1,
+				'listed' => array( 'wp-content/uploads/rot.bin' ),
+			),
+			$summary['unstable']
+		);
+		$this->assertSame( 0, $summary['changed']['count'], 'not counted as packed with a warning' );
+		$this->assertStringContainsString( 'File changed again while it was being packed as it was; left out', $this->ctx->log() );
+	}
+
+	/**
 	 * An export whose scan a version before the canonical paths began has an index under that version's prefixes.
 	 * The pack step that resolves the roots itself (the export's) does not go on with it: under the roots of now a
 	 * line would have no root, or another root's directory.

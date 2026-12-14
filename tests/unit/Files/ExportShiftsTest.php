@@ -268,6 +268,175 @@ final class ExportShiftsTest extends TestCase {
 		return implode( '; ', $bad );
 	}
 
+	/**
+	 * What the site's content directory holds now, by archive path => content: a file inside the real directory of a
+	 * chosen group (as WordPress gives it now) under that group's prefix, every other file under the content directory
+	 * under other-content's (wp-content/<path>); but a directory of other-content at a chosen group's archive path (a
+	 * group given elsewhere, its old directory still there) is the group's path in a backup: it is not packed, and is
+	 * recorded as left out (FileScanner's group_paths list). Links below a directory are not followed (as the scan).
+	 *
+	 * @param array<string, mixed> $case   Case.
+	 * @param string[]             $groups The chosen groups other than other-content.
+	 * @return array{0: array<string, string>, 1: string[]} The files, and the directories left out.
+	 */
+	private static function expected( array $case, array $groups ): array {
+		$dirs  = (array) json_decode( (string) file_get_contents( (string) $case['dirs_file'] ), true );
+		$homes = array();
+		$out   = array();
+		$left  = array();
+		foreach ( $groups as $group ) {
+			$real = realpath( (string) $dirs[ $group ] );
+			if ( false !== $real ) {
+				$homes[] = $real;
+				foreach ( self::tree( $real ) as $rel => $content ) {
+					$out[ 'wp-content/' . $group . '/' . $rel ] = $content;
+				}
+			}
+		}
+		$content = (string) realpath( (string) $dirs['content'] );
+		foreach ( self::tree( $content ) as $rel => $text ) {
+			$inside = false;
+			foreach ( $homes as $home ) {
+				$inside = $inside || 0 === strpos( $content . '/' . $rel, $home . '/' );
+			}
+			$top = explode( '/', $rel )[0];
+			if ( ! $inside && in_array( $top, $groups, true ) ) {
+				$left[ 'wp-content/' . $top ] = true;
+			} elseif ( ! $inside ) {
+				$out[ 'wp-content/' . $rel ] = $text;
+			}
+		}
+		ksort( $out, SORT_STRING );
+		ksort( $left, SORT_STRING );
+		return array( $out, array_keys( $left ) );
+	}
+
+	/**
+	 * Every file under a directory, links below it not followed: relative path => content.
+	 *
+	 * @param string $dir Directory.
+	 * @return array<string, string>
+	 */
+	private static function tree( string $dir ): array {
+		$out  = array();
+		$walk = static function ( string $abs, string $rel ) use ( &$walk, &$out ): void {
+			foreach ( (array) scandir( $abs ) as $name ) {
+				if ( '.' === $name || '..' === $name ) {
+					continue;
+				}
+				$path = $abs . '/' . $name;
+				$sub  = '' === $rel ? $name : $rel . '/' . $name;
+				if ( is_link( $path ) ) {
+					continue;
+				}
+				if ( is_dir( $path ) ) {
+					$walk( $path, $sub );
+				} elseif ( is_file( $path ) ) {
+					$out[ $sub ] = (string) file_get_contents( $path );
+				}
+			}
+		};
+		$walk( $dir, '' );
+		return $out;
+	}
+
+	/**
+	 * other-content is what the content directory holds outside the other groups: when another group's path changes
+	 * while the scan runs, other-content is listed again with it, as a whole (the scan starts over). Whatever the moment
+	 * of the change, and with the scan killed after it: no file is in other-content and in its own group, and no file is
+	 * in neither (every file of the site at the end is packed once, by content; or recorded as left out, with a reason).
+	 */
+	public function test_other_content_starts_over_with_a_group_whose_path_changed_and_has_each_file_once(): void {
+		$groups = array( 'plugins', 'themes', 'uploads' );
+		$cases  = array();
+		$labels = array();
+		$seed   = 0;
+		foreach ( array( 'moved inside', 'given outside' ) as $how ) {
+			foreach ( array( 4, 12, 20, 30 ) as $clock ) {
+				foreach ( array( null, 3, 6 ) as $kill ) {
+					$case = $this->site(
+						++$seed,
+						array(
+							'groups' => array_merge( $groups, array( 'other-content' ) ),
+							'layout' => array(
+								'plugins' => 'own',
+								'themes'  => 'own',
+								'uploads' => 'own',
+							),
+						)
+					);
+					$this->files( $case['root'] . '/site/wp-content/misc', 'OC' );
+					file_put_contents( $case['root'] . '/site/wp-content/notes.txt', 'OC:notes.txt' );
+					$content = $case['root'] . '/site/wp-content';
+					if ( 'moved inside' === $how ) {
+						// WordPress's plugins directory becomes another directory under wp-content, the old one stays
+						// (moved aside): before the change ext/ is other-content's and plugins/ the group's, after it the
+						// other way around.
+						$ops = array(
+							array( 'clone', $content . '/ext', $content . '/plugins' ),
+							array( 'aside', $content . '/plugins' ),
+							array( 'set', 'plugins', $content . '/ext' ),
+						);
+					} else {
+						// The plugins directory given outside the content directory: plugins/ (still there) becomes
+						// other-content's.
+						$ops = array(
+							array( 'link', $case['root'] . '/alt/plugins', $case['root'] . '/phys/D1' ),
+							array( 'set', 'plugins', $case['root'] . '/alt/plugins' ),
+						);
+					}
+					$case['events'] = array(
+						array(
+							'step'  => 'scan',
+							'clock' => $clock,
+							'kind'  => $how,
+							'ops'   => $ops,
+						),
+					);
+					if ( null !== $kill ) {
+						$case['kill'] = array(
+							'step' => 'scan',
+							'save' => $kill,
+						);
+					}
+					$cases[]  = $case;
+					$labels[] = "{$how} at clock {$clock}" . ( null === $kill ? '' : ", killed at scan save {$kill}" );
+				}
+			}
+		}
+		$results = $this->run_child( $cases );
+		$started = 0;
+		$lefts   = array();
+		foreach ( $results as $i => $result ) {
+			$case  = $cases[ $i ];
+			$label = $labels[ $i ];
+			$this->assertSame( 'done', $result['result'], $label . ': ' . $result['message'] );
+			$this->assertSame( array( 0 ), $result['fired'], $label . ': the change happened' );
+			$this->assertSame( isset( $case['kill'] ), $result['killed'], $label . ': killed where the case says' );
+			$record   = (array) $result['record'];
+			$started += (int) ( $record['rescans'] ?? 0 ) > 0 ? 1 : 0;
+			list( $want, $left ) = self::expected( $case, $groups );
+			$lefts[ $case['events'][0]['kind'] ] = ( $lefts[ $case['events'][0]['kind'] ] ?? 0 ) + count( $left );
+			// A file of neither: only a directory at a group's archive path, recorded as left out with its reason.
+			$this->assertSame( $left, (array) ( $result['scan']['lists']['group_paths'] ?? array() ), $label . ': left out, and recorded' );
+			$this->assertSame( count( $left ), (int) $result['scan']['left_out']['count'], $label . ': counted as left out' );
+			// The scan's lines: the site's files as they are at the end, each once, under the group or other-content.
+			$lines = $result['lines'];
+			sort( $lines, SORT_STRING );
+			$this->assertSame( array_keys( $want ), $lines, $label . ': listed as the site is at the end, each file once' );
+			// What was packed: each file of the site at the end, by its content, once.
+			$packed = array();
+			foreach ( $result['packed'] as $entry ) {
+				$packed[ (string) $entry['p'] ] = (string) $entry['h'];
+			}
+			ksort( $packed, SORT_STRING );
+			$this->assertSame( array_map( static function ( string $text ): string { return hash( 'sha256', $text ); }, $want ), $packed, $label . ': packed: each file once, with its content' );
+		}
+		$this->assertSame( count( $cases ), $started, 'every change made the scan start over' );
+		$this->assertSame( 0, $lefts['moved inside'], 'the control: a group moved inside the content directory leaves nothing at its archive path' );
+		$this->assertGreaterThan( 0, $lefts['given outside'], 'the control: a group given elsewhere leaves its old directory at its archive path' );
+	}
+
 	public function test_generated_changes_keep_the_invariants(): void {
 		$count = max( 2, (int) ( getenv( 'WPCHECKPOINT_SHIFTS' ) ?: 160 ) );
 		$first = (int) ( getenv( 'WPCHECKPOINT_SHIFTS_SEED' ) ?: 1 );
