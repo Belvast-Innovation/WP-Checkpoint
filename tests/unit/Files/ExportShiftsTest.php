@@ -437,6 +437,174 @@ final class ExportShiftsTest extends TestCase {
 		$this->assertGreaterThan( 0, $lefts['given outside'], 'the control: a group given elsewhere leaves its old directory at its archive path' );
 	}
 
+	/**
+	 * A case whose groups are directories of their own, with changes made while the scan runs, each seen by a tick of
+	 * its own (a tick reads the clock about twenty times): uploads pointed back and forth, or the content directory
+	 * given another path each time ('whole').
+	 *
+	 * @param int    $seed    Seed.
+	 * @param string $kind    'repoint' or 'whole'.
+	 * @param int    $changes How many changes.
+	 * @param string $policy  'ask' or 'fail'.
+	 * @param array  $with    Other fields of the case.
+	 * @return array<string, mixed>
+	 */
+	private function changing( int $seed, string $kind, int $changes, string $policy, array $with = array() ): array {
+		$case = $this->site(
+			$seed,
+			array_merge(
+				array(
+					'layout' => array(
+						'plugins' => 'own',
+						'themes'  => 'own',
+						'uploads' => 'own',
+					),
+					'policy' => $policy,
+				),
+				$with
+			)
+		);
+		// The fields site() does not take.
+		foreach ( array( 'steps', 'legacy' ) as $key ) {
+			if ( isset( $with[ $key ] ) ) {
+				$case[ $key ] = $with[ $key ];
+			}
+		}
+		$events = array();
+		for ( $i = 0; $i < $changes; $i++ ) {
+			$events[] = array(
+				'step'  => 'scan',
+				'clock' => 3 + $i * 24,
+				'kind'  => $kind,
+				'ops'   => 'whole' === $kind
+					? array( array( 'link', $case['root'] . '/site/wp-content-f' . $i, $case['root'] . '/site/wp-content' ), array( 'set', 'content', $case['root'] . '/site/wp-content-f' . $i ) )
+					: array( array( 'link', $case['root'] . '/site/wp-content/uploads', $case['root'] . '/phys/D' . ( $i % 2 ) ) ),
+			);
+		}
+		$case['events'] = $events;
+		return $case;
+	}
+
+	/**
+	 * The lines of a group (relative to it), sorted.
+	 *
+	 * @param array<string, mixed> $result Result.
+	 * @param string               $group  Group.
+	 * @return string[]
+	 */
+	private static function lines_of( array $result, string $group ): array {
+		$out = array();
+		foreach ( $result['lines'] as $p ) {
+			if ( 0 === strpos( $p, 'wp-content/' . $group . '/' ) ) {
+				$out[] = substr( $p, strlen( 'wp-content/' . $group . '/' ) );
+			}
+		}
+		sort( $out, SORT_STRING );
+		return $out;
+	}
+
+	/**
+	 * Attended: a group whose directory keeps changing makes the scan start over MAX_RESCANS times, then the group is
+	 * held out at the path it had and the scan makes one more pass; the question is built on that pass's listing and
+	 * says why. Unattended, the change after MAX_RESCANS starts over stops the backup with the reason, and no extra pass
+	 * is made; with no more changes than that, it goes on.
+	 */
+	public function test_a_group_that_keeps_changing_is_held_out_when_attended_and_stops_the_backup_when_not(): void {
+		$cases   = array(
+			$this->changing( 1, 'repoint', FileScanStep::MAX_RESCANS + 2, 'ask', array( 'steps' => array( 'scan', 'review' ) ) ),
+			$this->changing( 2, 'repoint', FileScanStep::MAX_RESCANS + 2, 'fail' ),
+			$this->changing( 3, 'repoint', FileScanStep::MAX_RESCANS, 'fail' ),
+		);
+		$results = $this->run_child( $cases );
+
+		// Attended.
+		list( $attended, $unattended, $enough ) = $results;
+		$this->assertSame( 'done', $attended['result'], $attended['message'] );
+		$this->assertCount( FileScanStep::MAX_RESCANS + 2, $attended['fired'], 'every change happened during the scan: the last one while the group was held, which did not start it over' );
+		$record = (array) $attended['record'];
+		$this->assertSame( FileScanStep::MAX_RESCANS + 1, $record['rescans'] );
+		$this->assertSame( array( 'uploads' ), array_keys( (array) $record['held'] ), 'only the group that changed' );
+		$this->assertSame( $cases[0]['root'] . '/site/wp-content/uploads', $record['held']['uploads'], 'at the path it had' );
+		$this->assertFalse( $record['held_whole'] );
+		$this->assertSame( 'unread', $attended['scan']['group_states']['uploads'] );
+		$this->assertSame( 'kept-changing', $attended['scan']['group_reasons']['uploads'] );
+		$this->assertSame( array(), self::lines_of( $attended, 'uploads' ), 'none of its lines from any pass' );
+		foreach ( array( 'plugins', 'themes' ) as $group ) {
+			$this->assertSame( 'listed', $attended['scan']['group_states'][ $group ] );
+			$this->assertSame( self::FILES, self::lines_of( $attended, $group ), "{$group} listed whole, once" );
+		}
+		$this->assertSame( FileScanStep::MAX_RESCANS, substr_count( $attended['log'], 'the listing starts over' ) );
+		$this->assertSame( 1, substr_count( $attended['log'], 'kept changing while the files were listed; they are left out' ) );
+		$this->assertSame( 'ask', $attended['review']['kind'] );
+		$this->assertSame( array( 'unreadable' ), array_column( $attended['review']['questions'], 'id' ), 'asked with the entries that cannot be read' );
+		$this->assertStringStartsWith( 'The directory of the uploads content group kept changing while the backup listed the files (it was moved, replaced or pointed elsewhere again and again), so the backup would hold none of its files. ', $attended['review']['questions'][0]['text'] );
+		$this->assertStringContainsString( 'Continue without them', $attended['review']['questions'][0]['text'] );
+
+		// Unattended: stopped at the change after MAX_RESCANS starts over, with nothing held.
+		$this->assertSame( 'stopped', $unattended['result'] );
+		$this->assertSame( \WPCheckpoint\Jobs\ReviewStep::kept_changing_stop( array( 'uploads' ), false ), $unattended['message'] );
+		$this->assertStringContainsString( 'Try again later', $unattended['message'] );
+		$this->assertSame( FileScanStep::MAX_RESCANS, (int) $unattended['record']['rescans'], 'the last pass saved was the fourth' );
+		$this->assertSame( array(), (array) $unattended['record']['held'] );
+		$this->assertSame( 0, substr_count( $unattended['log'], 'left out' ), 'no pass with the group held' );
+		$this->assertNull( $unattended['scan'], 'the scan did not finish' );
+
+		// The control: MAX_RESCANS changes, each seen: unattended, the fourth pass finishes and the backup goes on.
+		$this->assertSame( 'done', $enough['result'], $enough['message'] );
+		$this->assertCount( FileScanStep::MAX_RESCANS, $enough['fired'] );
+		$this->assertSame( FileScanStep::MAX_RESCANS, (int) $enough['record']['rescans'] );
+		$this->assertSame( array(), (array) $enough['record']['held'] );
+		$this->assertSame( 'listed', $enough['scan']['group_states']['uploads'] );
+		$this->assertSame( array( 'a.txt', 'b.txt', 'sub/c.txt', 'sub/d.txt', 'sub/deep/e.txt' ), self::lines_of( $enough, 'uploads' ) );
+	}
+
+	/**
+	 * Attended, when no single group's own directory changed (the content directory was given another path each time)
+	 * every group is held out, held_whole is recorded, and the question says the backup would hold the database alone.
+	 */
+	public function test_when_the_whole_keeps_changing_every_group_is_held_and_the_question_says_only_the_database(): void {
+		$case    = $this->changing( 4, 'whole', FileScanStep::MAX_RESCANS + 2, 'ask', array( 'steps' => array( 'scan', 'review' ) ) );
+		$result  = $this->run_child( array( $case ) )[0];
+		$this->assertSame( 'done', $result['result'], $result['message'] );
+		$record = (array) $result['record'];
+		$this->assertTrue( $record['held_whole'] );
+		$this->assertSame( array( 'plugins', 'themes', 'uploads' ), array_keys( (array) $record['held'] ) );
+		$this->assertTrue( $result['scan']['held_whole'] );
+		$this->assertSame( array(), $result['lines'], 'no file of any group' );
+		foreach ( array( 'plugins', 'themes', 'uploads' ) as $group ) {
+			$this->assertSame( 'kept-changing', $result['scan']['group_reasons'][ $group ] );
+		}
+		$this->assertSame( array( 'unreadable' ), array_column( $result['review']['questions'], 'id' ) );
+		$this->assertSame(
+			'None of the file groups would be in this backup, only the database: the content directory, the WordPress directory or the storage directory kept changing while the backup listed the files (moved, replaced or pointed elsewhere again and again), and that changes where every group is, so the backup would hold none of the files of the groups plugins, themes, uploads. Continue with a backup of the database alone (it is then marked incomplete and says why), or stop?',
+			$result['review']['questions'][0]['text']
+		);
+
+		// The control: one group held, the others listed: the question does not say "only the database".
+		$one = $this->run_child( array( $this->changing( 5, 'repoint', FileScanStep::MAX_RESCANS + 2, 'ask', array( 'steps' => array( 'scan', 'review' ) ) ) ) )[0];
+		$this->assertStringNotContainsString( 'only the database', $one['review']['questions'][0]['text'] );
+	}
+
+	/**
+	 * A scan begun by an earlier version (its cursor has no record of the roots) starts over once, not counted as one of
+	 * the MAX_RESCANS, and lists every file once.
+	 */
+	public function test_a_scan_an_earlier_version_began_starts_over_once_uncounted(): void {
+		$case = $this->changing( 6, 'repoint', 0, 'fail', array( 'legacy' => 2 ) );
+		$base = $this->changing( 7, 'repoint', 0, 'fail' );
+		list( $legacy, $plain ) = $this->run_child( array( $case, $base ) );
+		$this->assertSame( 'done', $legacy['result'], $legacy['message'] );
+		$this->assertSame( 1, substr_count( $legacy['log'], 'begun by an earlier version; it starts over' ), 'started over' );
+		$this->assertSame( 0, (int) $legacy['record']['rescans'], 'not counted' );
+		$this->assertSame( '', self::violations( $case, $legacy ) );
+		foreach ( array( 'plugins', 'themes', 'uploads' ) as $group ) {
+			$this->assertSame( self::FILES, self::lines_of( $legacy, $group ), "{$group} once" );
+		}
+		// The control: the same site without the earlier version's cursor does not start over.
+		$this->assertSame( 0, substr_count( $plain['log'], 'starts over' ) );
+		$this->assertGreaterThan( $plain['saves']['scan'], $legacy['saves']['scan'], 'the scan began again' );
+	}
+
 	public function test_generated_changes_keep_the_invariants(): void {
 		$count = max( 2, (int) ( getenv( 'WPCHECKPOINT_SHIFTS' ) ?: 160 ) );
 		$first = (int) ( getenv( 'WPCHECKPOINT_SHIFTS_SEED' ) ?: 1 );

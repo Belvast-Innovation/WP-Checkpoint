@@ -10,6 +10,7 @@ use WPCheckpoint\Archive\Packer;
 use WPCheckpoint\Archive\SealRequired;
 use WPCheckpoint\Archive\SourceChanged;
 use WPCheckpoint\Archive\SourceGone;
+use WPCheckpoint\Archive\SourceMoved;
 use WPCheckpoint\Archive\ZipFormat;
 use WPCheckpoint\Archive\ZipReader;
 use WPCheckpoint\Tests\Fixtures\Archive\ArchiveBuilder;
@@ -788,6 +789,97 @@ final class PackerTest extends TestCase {
 		$this->expectException( \RuntimeException::class );
 		$this->expectExceptionMessage( 'changed while it was being archived' );
 		$packer->write_piece( 100000 );
+	}
+
+	/**
+	 * The entry is held to the file the caller checked (its device and inode): another file at the path when the
+	 * entry is begun is refused before a byte is written; the control, the checked file's own identity, begins it.
+	 */
+	public function test_an_entry_is_begun_only_for_the_file_the_caller_checked(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows: the check cannot tell two files apart there (a known limit).' );
+		}
+		$source  = $this->source( 'a.bin', 5000, 1 );
+		$other   = $this->source( 'b.bin', 5000, 2 );
+		$checked = stat( $other );
+		$packer  = Packer::open( $this->out, 'site', array(), $this->options() );
+		$packer->open_volume( 5000 );
+		$before = $packer->state();
+		try {
+			$packer->add_entry(
+				$source,
+				'files/a.bin',
+				1758196800,
+				array(
+					'dev' => (int) $checked['dev'],
+					'ino' => (int) $checked['ino'],
+				)
+			);
+			$this->fail( 'begun for another file than the one checked' );
+		} catch ( SourceMoved $e ) {
+			$this->assertStringContainsString( 'not the file that was checked', $e->getMessage() );
+		}
+		$this->assertFalse( $packer->has_open_entry() );
+		$this->assertSame( $before, $packer->state(), 'nothing written, nothing recorded' );
+		// The control: its own identity.
+		$own = stat( $source );
+		$packer->add_entry(
+			$source,
+			'files/a.bin',
+			1758196800,
+			array(
+				'dev' => (int) $own['dev'],
+				'ino' => (int) $own['ino'],
+			)
+		);
+		$this->assertTrue( $packer->has_open_entry() );
+		$this->assertGreaterThan( 0, $packer->write_piece( 5000 ) );
+	}
+
+	/**
+	 * Every open of the source is checked by its handle (fstat()): a file renamed over the path after the entry was
+	 * begun (same size: the size check passes) is not read; the handle is closed and SourceMoved thrown, on the first
+	 * open and on the open of a later tick's packer. The control: the same steps without the rename read the file.
+	 */
+	public function test_a_file_renamed_over_the_source_is_not_read_through_the_handle_opened_on_it(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows, and a file open for reading cannot be renamed over there.' );
+		}
+		foreach ( array( 'before the first open', 'before a later tick opens it again' ) as $when ) {
+			$source = $this->source( 'a.bin', 300000, 1 );
+			$packer = Packer::open( $this->out, 'site', array(), $this->options() );
+			$this->add( $packer, $source, 'files/a.bin', 1758196800 );
+			if ( 'before a later tick opens it again' === $when ) {
+				$this->assertGreaterThan( 0, $packer->write_piece( 100000 ) );
+				$state = $packer->state();
+				$packer->close();
+				$packer = Packer::open( $this->out, 'site', $state, $this->options() );
+			}
+			$read = $packer->state()['volume']['bytes'];
+			$copy = $this->src . '/a.new';
+			file_put_contents( $copy, str_repeat( 'N', 300000 ) );
+			$this->assertTrue( rename( $copy, $source ) );
+			try {
+				$packer->write_piece( 100000 );
+				$this->fail( 'read through another file: ' . $when );
+			} catch ( SourceMoved $e ) {
+				$this->assertStringContainsString( 'not the file the entry was begun with', $e->getMessage() );
+			}
+			$this->assertSame( $read, $packer->state()['volume']['bytes'], 'nothing of it was written: ' . $when );
+			$packer->abort_entry();
+			$packer->close();
+			$this->rm( $this->out );
+			mkdir( $this->out, 0700 );
+		}
+		// The control: the same entry, no rename, is read.
+		$source = $this->source( 'a.bin', 300000, 3 );
+		$packer = Packer::open( $this->out, 'site', array(), $this->options() );
+		$this->add( $packer, $source, 'files/a.bin', 1758196800 );
+		$this->assertGreaterThan( 0, $packer->write_piece( 100000 ) );
+		$state = $packer->state();
+		$packer->close();
+		$packer = Packer::open( $this->out, 'site', $state, $this->options() );
+		$this->assertGreaterThan( 0, $packer->write_piece( 100000 ) );
 	}
 
 	public function test_a_crash_between_the_prepare_seal_and_its_checkpoint_is_replayed(): void {

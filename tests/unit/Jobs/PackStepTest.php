@@ -15,6 +15,7 @@ use WPCheckpoint\Jobs\FileScanStep;
 use WPCheckpoint\Jobs\PackStep;
 use WPCheckpoint\Jobs\StepResult;
 use WPCheckpoint\Tests\Fixtures\Jobs\WorkContext;
+use WPCheckpoint\Tests\Fixtures\Sandbox;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase;
 
 /**
@@ -760,6 +761,196 @@ final class PackStepTest extends TestCase {
 			);
 		} finally {
 			unlink( $this->site ); // The link only, before anything removes the sandbox.
+		}
+	}
+
+	/**
+	 * The root is judged for every file, not once a tick: pointed elsewhere after one file of a tick was packed, the
+	 * next file of the same tick is left out ('moved'), not read through the new target. (Found by ExportShiftsTest,
+	 * seed 1: the judgement was once a tick.)
+	 */
+	public function test_a_root_pointed_elsewhere_between_two_files_of_one_tick_leaves_the_rest_out(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'symlinks need privileges on Windows' );
+		}
+		$shared = $this->ctx->root . '/shared/uploads';
+		mkdir( dirname( $shared ), 0700 );
+		rename( $this->site, $shared );
+		symlink( $shared, $this->site );
+		$a = $this->file( 'a.txt', 500, 31 );
+		$b = $this->file( 'b.txt', 500, 32 );
+		$this->index( array( $a, $b ) );
+		$this->scanned_at( $this->site );
+		$other = $this->ctx->root . '/other/uploads';
+		mkdir( $other, 0700, true );
+		file_put_contents( $other . '/b.txt', 'secret b' );
+		$turned = false;
+		$step   = $this->step(
+			function ( string $p ) use ( $a, $other, &$turned ): void {
+				if ( $a === $p && ! $turned ) {
+					rename( $this->site, $this->ctx->root . '/the-link-as-it-was' );
+					symlink( $other, $this->site );
+					$turned = true;
+				}
+			}
+		);
+		list( $result, $ticks ) = $this->drive( $step );
+		$this->assertTrue( $turned );
+		$this->assertSame( 1, $ticks, 'the control: both files in one tick' );
+		$this->assertSame( array( $a ), array_column( $this->packed(), 'p' ) );
+		$this->assertSame(
+			array(
+				'count'  => 1,
+				'listed' => array( $b ),
+			),
+			$this->summary()['moved']
+		);
+		$this->assertStringNotContainsString( 'secret', implode( '', array_map( 'file_get_contents', glob( $this->ctx->work() . '/volumes/*' ) ?: array() ) ) );
+	}
+
+	/**
+	 * A root directory moved aside and another made at the same path (the same real path, the same fingerprint): told
+	 * apart by its identity (device and inode, the scan's root_nodes), before the pack and between two files of a tick.
+	 * (Found by ExportShiftsTest, seed 277.)
+	 */
+	public function test_a_root_directory_replaced_by_another_at_the_same_path_leaves_its_files_out(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows: a directory replaced at the same path cannot be told apart there (a known limit).' );
+		}
+		foreach ( array( 'before the pack', 'between two files of a tick' ) as $when ) {
+			if ( 'between two files of a tick' === $when ) {
+				$this->ctx->remove();
+				$this->set_up();
+			}
+			$a = $this->file( 'a.txt', 500, 33 );
+			$b = $this->file( 'b.txt', 500, 34 );
+			$this->index( array( $a, $b ) );
+			ExportPlan::write(
+				$this->ctx->work(),
+				FileScanStep::SUMMARY,
+				array(
+					'root_ids'   => array( 'wp-content/uploads' => Links::fingerprint( $this->site ) ),
+					'root_nodes' => array( 'wp-content/uploads' => \WPCheckpoint\Files\ScanRoots::node( $this->site ) ),
+				)
+			);
+			$replace = function (): void {
+				rename( $this->site, $this->site . '.aside' );
+				mkdir( $this->site, 0700 );
+				file_put_contents( $this->site . '/a.txt', 'secret a' );
+				file_put_contents( $this->site . '/b.txt', 'secret b' );
+				clearstatcache( true );
+			};
+			$done = false;
+			if ( 'before the pack' === $when ) {
+				$replace();
+				$step = $this->step();
+			} else {
+				$step = $this->step(
+					function ( string $p ) use ( $a, $replace, &$done ): void {
+						if ( $a === $p && ! $done ) {
+							$replace();
+							$done = true;
+						}
+					}
+				);
+			}
+			list( $result, $ticks ) = $this->drive( $step );
+			// The control: the replaced directory has the fingerprint the scan recorded; only its identity tells.
+			$this->assertSame( Links::fingerprint( $this->site ), ExportPlan::read( $this->ctx->work(), FileScanStep::SUMMARY )['root_ids']['wp-content/uploads'], $when );
+			$this->assertNotSame( \WPCheckpoint\Files\ScanRoots::node( $this->site ), ExportPlan::read( $this->ctx->work(), FileScanStep::SUMMARY )['root_nodes']['wp-content/uploads'], $when );
+			$this->assertSame( StepResult::DONE, $result->kind );
+			$want = 'before the pack' === $when ? array( $a, $b ) : array( $b );
+			$this->assertSame( 'before the pack' === $when ? array() : array( $a ), array_column( $this->packed(), 'p' ), $when );
+			$this->assertSame(
+				array(
+					'count'  => count( $want ),
+					'listed' => $want,
+				),
+				$this->summary()['moved'],
+				$when
+			);
+			if ( 'between two files of a tick' === $when ) {
+				$this->assertSame( 1, $ticks, 'the control: both files in one tick' );
+			}
+			$this->assertStringNotContainsString( 'secret', implode( '', array_map( 'file_get_contents', glob( $this->ctx->work() . '/volumes/*' ) ?: array() ) ), $when );
+		}
+	}
+
+	/**
+	 * A group WordPress gives another path at pack time than at the scan (here a link to the very same directory) is a
+	 * root changed after the scan: its lines are left out ('moved'). The control: the path as at the scan packs them.
+	 */
+	public function test_a_group_given_another_path_at_pack_time_than_at_the_scan_leaves_its_files_out(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'symlinks need privileges on Windows' );
+		}
+		$sandbox = Sandbox::make( 'pack-paths' );
+		try {
+			$content = $sandbox . '/site/wp-content';
+			$uploads = $content . '/uploads';
+			mkdir( $uploads, 0700, true );
+			file_put_contents( $uploads . '/a.txt', 'a' );
+			file_put_contents( $uploads . '/b.txt', 'b' );
+			symlink( $uploads, $sandbox . '/also-uploads' );
+			foreach ( array( 'as at the scan' => $uploads, 'another path' => $sandbox . '/also-uploads' ) as $how => $given ) {
+				$this->ctx->remove();
+				$this->set_up();
+				$lines = array();
+				foreach ( array( 'a.txt', 'b.txt' ) as $name ) {
+					$lines[] = json_encode(
+						array(
+							'p' => 'wp-content/uploads/' . $name,
+							'b' => 1,
+							'm' => filemtime( $uploads . '/' . $name ),
+						),
+						JSON_UNESCAPED_SLASHES
+					);
+				}
+				file_put_contents( $this->ctx->work() . '/files.index.jsonl', implode( "\n", $lines ) . "\n" );
+				ExportPlan::write(
+					$this->ctx->work(),
+					FileScanStep::SUMMARY,
+					array(
+						'layout'        => 'canonical',
+						'root_ids'      => array( 'wp-content/uploads' => Links::fingerprint( $uploads ) ),
+						'group_sources' => array( 'uploads' => $uploads ),
+					)
+				);
+				$dirs = array(
+					'abspath'       => $sandbox . '/site/',
+					'content'       => $content,
+					'other-content' => $content,
+					'plugins'       => $content . '/plugins',
+					'themes'        => $content . '/themes',
+					'mu-plugins'    => $content . '/mu-plugins',
+					'uploads'       => $given,
+				);
+				$step = PackStep::in_directories(
+					static function () use ( $dirs ): array {
+						return $dirs;
+					},
+					$this->options(),
+					self::CHUNK
+				);
+				list( $result ) = $this->drive( $step );
+				$this->assertSame( StepResult::DONE, $result->kind, $how );
+				if ( 'as at the scan' === $how ) {
+					$this->assertSame( array( 'wp-content/uploads/a.txt', 'wp-content/uploads/b.txt' ), array_column( $this->packed(), 'p' ), 'the control: packed' );
+					$this->assertSame( 0, $this->summary()['moved']['count'] );
+				} else {
+					$this->assertSame( array(), $this->packed(), $how );
+					$this->assertSame(
+						array(
+							'count'  => 2,
+							'listed' => array( 'wp-content/uploads/a.txt', 'wp-content/uploads/b.txt' ),
+						),
+						$this->summary()['moved'],
+						$how
+					);
+				}
+			}
+		} finally {
+			Sandbox::remove( $sandbox );
 		}
 	}
 

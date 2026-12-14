@@ -264,19 +264,22 @@ final class ScanRoots {
 
 	/**
 	 * What a resolution is made of, to tell whether the next one is the same (Jobs\FileScanStep compares them on every
-	 * tick of a scan, and the pack step its own with the scan's). 'groups': each chosen group's own, from its path as
-	 * given, where that path finally leads (Links::fingerprint()), whether it is a link, and the conclusion of its mark
-	 * root if it has one. 'context': the content and WordPress directories (as given and where they lead), the storage,
-	 * the groups chosen and the paths of the ones not. 'whole': all of it with every root as resolved: two resolutions
-	 * with one 'whole' give the same roots.
+	 * tick of a scan). 'groups': each chosen group's own, from its path as given, where that path finally leads
+	 * (Links::fingerprint()), whether it is a link, its directory's identity (node()), and the conclusion of its mark
+	 * root if it has one; a group held out (resolve_held()) by its recorded path alone: it is not listed, so where that
+	 * path leads now changes nothing of the scan (what it changes of the other roots is in their own resolution, below).
+	 * 'context': the content and WordPress directories (as given and where they lead), the storage, the groups chosen
+	 * and the paths of the ones not. 'whole': all of it with every root as resolved: two resolutions with one 'whole'
+	 * give the same roots.
 	 *
 	 * @param array{roots: array<int, array<string, mixed>>} $resolved    A resolution.
 	 * @param array<string, string>                          $dirs        The directories it was made from.
 	 * @param string[]                                       $groups      The groups chosen.
 	 * @param string                                         $storage_dir The storage directory.
+	 * @param array<string, string>                          $held        The groups held out (group => recorded path).
 	 * @return array{groups: array<string, string>, context: string, whole: string}
 	 */
-	public static function signature( array $resolved, array $dirs, array $groups, string $storage_dir ): array {
+	public static function signature( array $resolved, array $dirs, array $groups, string $storage_dir, array $held = array() ): array {
 		clearstatcache( true ); // A link pointed elsewhere in this process is seen (the realpath cache would not).
 		$at    = static function ( string $path ): array {
 			$path = rtrim( Paths::normalize( $path ), '/' );
@@ -285,10 +288,13 @@ final class ScanRoots {
 		$own   = array();
 		$roots = array();
 		foreach ( $resolved['roots'] as $root ) {
-			$here    = $at( (string) $root['path'] );
+			$group = (string) $root['group'];
+			$kept  = isset( $held[ $group ] ) && isset( $root['mark'] );
+			// A held group's mark root: by its path, not by what is there now.
+			$here    = $kept ? array( (string) $root['path'] ) : $at( (string) $root['path'] );
 			$roots[] = array( $root, $here );
-			if ( in_array( (string) $root['group'], $groups, true ) ) {
-				$own[ (string) $root['group'] ] = self::digest( array( $at( (string) ( $dirs[ $root['group'] ] ?? '' ) ), $root['mark'] ?? null ) );
+			if ( in_array( $group, $groups, true ) ) {
+				$own[ $group ] = self::digest( array( $kept ? array( rtrim( Paths::normalize( (string) $held[ $group ] ), '/' ) ) : $at( (string) ( $dirs[ $group ] ?? '' ) ), $root['mark'] ?? null ) );
 			}
 		}
 		ksort( $own ); // Every chosen group has a root: one to scan, or a mark root (merged, absent, held, not read).

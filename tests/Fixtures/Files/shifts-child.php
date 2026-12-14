@@ -12,9 +12,12 @@
  * (moved aside), [clone, path, source] (moved aside, then a copy of source made at path), [set, key, value]
  * (dirs_file's key set). kill: {step, save: k}: the k-th save of that step (a
  * checkpoint, or the cursor a tick ends with) is not written and the step is run again from the save before it, the
- * disk as the killed run left it.
+ * disk as the killed run left it. Optional: steps (default [scan, pack]; [scan, review] runs the export's review on
+ * the scan instead of the pack, with a preflight that finds nothing); legacy: n, the scan's n-th tick (from 1) begins
+ * from its cursor without the record of the roots (as a cursor an earlier version wrote).
  *
- * Writes, per case: {result, message, lines, packed, scan, pack, truth, record, fired, saves, killed}.
+ * Writes, per case: {result, message, lines, packed, scan, pack, review, truth, record, fired, saves, killed}; review:
+ * {kind, questions: [{id, text}]} (text: QuestionText::describe()) when the review ran to an answer or a question.
  *
  * @package WPCheckpoint
  */
@@ -44,6 +47,8 @@ use WPCheckpoint\Jobs\FileScanStep;
 use WPCheckpoint\Jobs\Job;
 use WPCheckpoint\Jobs\JobContext;
 use WPCheckpoint\Jobs\PackStep;
+use WPCheckpoint\Jobs\QuestionText;
+use WPCheckpoint\Jobs\ReviewStep;
 use WPCheckpoint\Jobs\StepResult;
 use WPCheckpoint\Jobs\Stopped;
 use WPCheckpoint\Support\Logger;
@@ -162,8 +167,24 @@ foreach ( $cases as $case ) {
 			}
 		}
 	};
+	$wanted = isset( $case['steps'] ) ? (array) $case['steps'] : array( 'scan', 'pack' );
+	if ( in_array( 'review', $wanted, true ) ) {
+		ExportPlan::write(
+			$work,
+			ExportPlan::PREFLIGHT,
+			array(
+				'checks'   => array(
+					'int_size'        => 8,
+					'max_entry_bytes' => 4398046511104,
+				),
+				'findings' => array( 'oversize' => array() ),
+				'warnings' => array(),
+			)
+		);
+	}
 	$steps = array(
-		'scan' => FileScanStep::from_plan_in( $directories, SHIFTS_CHUNK, null, (int) $case['unit_entries'] ),
+		'review' => new ReviewStep(),
+		'scan'   => FileScanStep::from_plan_in( $directories, SHIFTS_CHUNK, null, (int) $case['unit_entries'] ),
 		'pack' => PackStep::in_directories(
 			$directories,
 			array(
@@ -185,8 +206,10 @@ foreach ( $cases as $case ) {
 	$message = '';
 	$truth   = array();
 	$record  = null;
+	$review  = null;
 	try {
-		foreach ( $steps as $name => $step ) {
+		foreach ( $wanted as $name ) {
+			$step   = $steps[ $name ];
 			$cursor = array();
 			$last   = array();
 			$clock  = 0;
@@ -194,6 +217,9 @@ foreach ( $cases as $case ) {
 			for ( $tick = 0; ; $tick++ ) {
 				if ( $tick > 400 ) {
 					throw new \RuntimeException( "the {$name} step did not finish" );
+				}
+				if ( 'scan' === $name && isset( $case['legacy'] ) && $tick + 1 === (int) $case['legacy'] ) {
+					unset( $cursor['roots'] ); // As an earlier version left its cursor.
 				}
 				$save    = static function ( array $saved ) use ( $name, $case, &$saves, &$killed, &$last, &$record ): void {
 					++$saves[ $name ];
@@ -231,7 +257,20 @@ foreach ( $cases as $case ) {
 					$cursor = $last; // The disk as the killed run left it; the cursor as last written.
 					continue;
 				}
-				if ( StepResult::DONE === $step_result->kind ) {
+				if ( StepResult::DONE === $step_result->kind || StepResult::ASK === $step_result->kind ) {
+					if ( 'review' === $name ) {
+						$findings = (array) ( ExportPlan::read( $work, ExportPlan::REVIEW )['findings'] ?? array() );
+						$review   = array(
+							'kind'      => $step_result->kind,
+							'questions' => array(),
+						);
+						foreach ( (array) $step_result->questions as $question ) {
+							$review['questions'][] = array(
+								'id'   => (string) $question['id'],
+								'text' => QuestionText::describe( (string) $question['id'], (array) $question, $findings ),
+							);
+						}
+					}
 					break;
 				}
 				try {
@@ -279,6 +318,7 @@ foreach ( $cases as $case ) {
 		'packed'  => $packed,
 		'scan'    => ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : null,
 		'pack'    => ExportPlan::exists( $work, PackStep::SUMMARY ) ? ExportPlan::read( $work, PackStep::SUMMARY ) : null,
+		'review'  => $review,
 		'truth'   => $truth,
 		'record'  => $record,
 		'fired'   => array_keys( $fired ),

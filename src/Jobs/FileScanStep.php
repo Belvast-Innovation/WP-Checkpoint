@@ -359,7 +359,11 @@ final class FileScanStep implements Step {
 	 * is "fail", UNATTENDED) the job stops then (Stopped), with no further pass. Otherwise the groups whose own
 	 * signature changed (all the chosen ones not held yet, when the change is not in any group's own) are held out at
 	 * the path recorded for them, and the scan starts over without them, so that what the review asks is about one
-	 * listing made from one resolution. Each such pass holds at least one more group, so the passes end.
+	 * listing made from one resolution. A held group is in the signature by its recorded path alone (it is not listed:
+	 * where its path leads now does not start the scan over). Each such pass holds at least one more group, and once
+	 * every chosen group is held the scan is not compared any more (it lists nothing), so the passes end: at most
+	 * MAX_RESCANS + 1 passes before any group is held, then at most one more for each chosen group (4 + 5 with all five
+	 * groups chosen), the last of them listing nothing when it comes to that.
 	 *
 	 * @throws Stopped When the scan would start over a fifth time and nobody answers.
 	 *
@@ -378,6 +382,12 @@ final class FileScanStep implements Step {
 		$rescans          = null === $record ? 0 : (int) ( $record['rescans'] ?? 0 );
 		$this->held_whole = null !== $record && ! empty( $record['held_whole'] );
 		if ( $started && null !== $record && (string) ( $record['whole'] ?? '' ) === $now['signature']['whole'] ) {
+			$this->adopt( $now, $held, $rescans );
+			return $cursor;
+		}
+		if ( $started && null !== $record && array() === array_diff( $groups, array_keys( $held ) ) ) {
+			// Every chosen group is held out: this pass lists nothing, so no change can make its listing another (and
+			// starting over would hold no further group: the passes would not end).
 			$this->adopt( $now, $held, $rescans );
 			return $cursor;
 		}
@@ -445,7 +455,7 @@ final class FileScanStep implements Step {
 		}
 		return array(
 			'resolved'  => $resolved,
-			'signature' => ScanRoots::signature( $resolved, $dirs, $groups, $storage ),
+			'signature' => ScanRoots::signature( $resolved, $dirs, $groups, $storage, $held ),
 			'dirs'      => $dirs,
 		);
 	}
