@@ -8,8 +8,10 @@ use WPCheckpoint\Tests\Fixtures\Sandbox;
 /**
  * bin/hooks/claude-git-guard.sh, the hook .claude/settings.json runs before a call of Claude Code's Bash tool: a git
  * command that changes the working tree in a way that is hard to take back is let through alone and refused (status
- * 2) when it stands with other commands; a call that cannot be judged is refused. A call without the word git in it
- * is let through whatever is wrong with the hook; where the hook itself fails, a call with the word is refused.
+ * 2) when it stands with other commands; a command that edits a file in place (sed -i, perl -i, ruby -i, awk -i
+ * inplace) is refused alone or not; a call that cannot be judged is refused. A call without the words git, sed, perl,
+ * ruby and awk in it is let through whatever is wrong with the hook; where the hook itself fails, a call with one of
+ * them is refused.
  *
  * The hook only reads the call's text: no command of a test is run, and no git.
  */
@@ -236,6 +238,156 @@ final class ClaudeGitGuardTest extends TestCase {
 		$this->assertSame( 0, $this->judge( 'echo $(git rev-parse HEAD)' )[0] );
 	}
 
+	/**
+	 * Commands that edit a file in place, one of each form.
+	 *
+	 * @return array<string, array{0: string, 1: string}> The command and the edit the refusal names.
+	 */
+	public function in_place(): array {
+		$out = array();
+		foreach ( array(
+			array( "sed -i 's/a/b/' a.txt", 'sed -i' ),
+			array( "sed -i.bak -e 's/a/b/' a.txt", 'sed -i' ),
+			array( "sed -i'' 's/a/b/' a.txt", 'sed -i' ),
+			array( "sed -I '' 's/a/b/' a.txt", 'sed -i' ),
+			array( "sed --in-place 's/a/b/' a.txt", 'sed -i' ),
+			array( "sed --in-place=.bak 's/a/b/' a.txt", 'sed -i' ),
+			array( "sed --in 's/a/b/' a.txt", 'sed -i' ),
+			array( "sed -ni 'p' a.txt", 'sed -i' ),
+			array( "sed -Ei 's/a+/b/' a.txt", 'sed -i' ),
+			array( "sed -ie 's/a/b/' a.txt", 'sed -i' ),
+			array( "sed -n -e 'p' a.txt -i", 'sed -i' ),
+			array( "sed '-i' 's/a/b/' a.txt", 'sed -i' ),
+			array( "'sed' -i 's/a/b/' a.txt", 'sed -i' ),
+			array( "sed -e 's/a/b/' -i a.txt", 'sed -i' ),
+			array( 'gsed -i s/a/b/ a.txt', 'sed -i' ),
+			array( '/usr/bin/sed -i s/a/b/ a.txt', 'sed -i' ),
+			array( 'sudo sed -i s/a/b/ a.txt', 'sed -i' ),
+			array( 'env LC_ALL=C sed -i s/a/b/ a.txt', 'sed -i' ),
+			array( 'xargs sed -i s/a/b/ < list.txt', 'sed -i' ),
+			array( "find src -name '*.php' -exec sed -i 's/a/b/' {} +", 'sed -i' ),
+			array( '(sed -i s/a/b/ a.txt)', 'sed -i' ),
+			array( 'ls && sed -i s/a/b/ a.txt', 'sed -i' ),
+			array( 'sed -i s/a/b/ a.txt && git add a.txt', 'sed -i' ),
+			array( "perl -i -pe 's/a/b/' a.txt", 'perl -i' ),
+			array( "perl -pi -e 's/a/b/' a.txt", 'perl -i' ),
+			array( "perl -pie 's/a/b/' a.txt", 'perl -i' ),
+			array( "perl -i.bak -pe 's/a/b/' a.txt", 'perl -i' ),
+			array( "perl -lpi -e 's/a/b/' a.txt", 'perl -i' ),
+			array( "perl -0777 -pi -e 's/a/b/' a.txt", 'perl -i' ),
+			array( "perl -0777pi -e 's/a/b/' a.txt", 'perl -i' ),
+			array( "perl -pe 's/a/b/' -i a.txt", 'perl -i' ),
+			array( "perl -w -i -p -e 's/a/b/' a.txt", 'perl -i' ),
+			array( "perl -I lib -pi -e 's/a/b/' a.txt", 'perl -i' ),
+			array( "ruby -i -pe 'sub(/a/, %q(b))' a.txt", 'ruby -i' ),
+			array( "ruby -pi -e 'sub(/a/, %q(b))' a.txt", 'ruby -i' ),
+			array( "gawk -i inplace '{ print }' a.txt", 'awk -i inplace' ),
+			array( "awk -i inplace '{ print }' a.txt", 'awk -i inplace' ),
+			array( "gawk -iinplace '{ print }' a.txt", 'awk -i inplace' ),
+			array( "gawk --include=inplace '{ print }' a.txt", 'awk -i inplace' ),
+			array( "gawk --include inplace '{ print }' a.txt", 'awk -i inplace' ),
+			array( "gawk -v n=1 -i inplace '{ print }' a.txt", 'awk -i inplace' ),
+			array( "sed -i -e '' /dev/null", 'sed -i' ),
+		) as $given ) {
+			$out[ $given[0] ] = $given;
+		}
+		return $out;
+	}
+
+	/**
+	 * @dataProvider in_place
+	 */
+	public function test_an_edit_in_place_is_refused_alone_and_with_other_commands( string $command, string $named ): void {
+		foreach ( array( $command, 'cd /somewhere/else && ' . $command, $command . ' && echo done' ) as $given ) {
+			list( $status, $out, $err ) = $this->judge( $given );
+			$this->assertSame( 2, $status, 'refused: ' . $given );
+			$this->assertSame( '', $out, $given );
+			$this->assertStringContainsString( $named . ' edits a file in place', $err, $given );
+			$this->assertStringContainsString( 'Change files with the Edit or Write tool', $err, $given );
+		}
+	}
+
+	/**
+	 * What reads with these programs, the words in quotes or as no command, and other options with an i in them.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public function in_place_let_through(): array {
+		$out = array();
+		foreach ( array(
+			"sed -n '1,5p' a.txt",
+			'sed -n 1,5p a.txt | head -3',
+			"sed 's/a/b/' a.txt > /dev/null",
+			"sed -e 's/a/b/' -f script.sed a.txt",
+			"sed -n -l 5 'l' a.txt",
+			"sed --expression='s/a/b/' a.txt",
+			"sed -n 'p' -- -i",
+			'grep -i x a.txt',
+			'grep -rni sed src',
+			'ls -i',
+			"grep -n 'sed -i' CLAUDE.md",
+			'grep -n "perl -pi" CLAUDE.md && echo found',
+			'git commit -s -m "Refuse sed -i and perl -pi in the hook" && git push',
+			"git log --grep='sed -i' --oneline",
+			'echo used && ls -li',
+			"perl -ne 'print if /x/' a.txt",
+			"perl -MList::Util=sum -le 'print sum( 1, 2 )'",
+			"perl -Ilib -e 'print 1'",
+			"perl -e 'print 1' a.txt -i",
+			"ruby -e 'puts 1'",
+			"ruby -rjson -e 'puts 1'",
+			"awk '{ print \$1 }' a.txt",
+			"awk -F: '{ print \$1 }' a.txt",
+			"awk -v i=1 '{ print i }' a.txt",
+			"gawk -i other.awk '{ print }' a.txt",
+			"awk '{ print }' -i a.txt",
+			'echo $(sed -n 1p a.txt)',
+			"bash -c 'sed -n 1p a.txt'",
+			'n=$(find . -name a -print) && sed -n 1p a.txt',
+		) as $command ) {
+			$out[ $command ] = array( $command );
+		}
+		return $out;
+	}
+
+	/**
+	 * @dataProvider in_place_let_through
+	 */
+	public function test_what_does_not_edit_a_file_in_place_is_let_through( string $command ): void {
+		list( $status, $out, $err ) = $this->judge( $command );
+		$this->assertSame( array( 0, '', '' ), array( $status, $out, $err ), $command );
+	}
+
+	public function test_an_edit_in_place_where_the_commands_cannot_be_told_from_the_text_is_refused(): void {
+		// In quotes: only the reading of the text as it is finds them.
+		foreach ( array(
+			"bash -c 'sed -i s/a/b/ a.txt'"                    => 'sed -i',
+			'sh -c "perl -pi -e 1 a.txt"'                      => 'perl -i',
+			'eval "sed -i s/a/b/ a.txt"'                       => 'sed -i',
+			'echo "$(sed -i s/a/b/ a.txt)"'                    => 'sed -i',
+			'echo "`ruby -pi -e 1 a.txt`"'                     => 'ruby -i',
+			"x=\$(ls) && echo \"\$(gawk -i inplace 1 a.txt)\"" => 'awk -i inplace',
+		) as $command => $named ) {
+			list( $status, $out, $err ) = $this->judge( $command );
+			$this->assertSame( 2, $status, $command );
+			$this->assertSame( '', $out, $command );
+			$this->assertStringContainsString( $named . ' edits a file in place in a call whose commands cannot be told from its text', $err, $command );
+		}
+		// A here document is no quote: its lines are commands to the first reading already. A commit message given in
+		// one that mentions an edit in place is refused with it (a message given with -m is let through, above).
+		foreach ( array(
+			"bash <<'SH'\nsed -i s/a/b/ a.txt\nSH"             => 'sed -i',
+			"git commit -s -F - <<'EOF'\nUse sed -i here\nEOF" => 'sed -i',
+		) as $command => $named ) {
+			list( $status, , $err ) = $this->judge( $command );
+			$this->assertSame( 2, $status, $command );
+			$this->assertStringContainsString( $named . ' edits a file in place', $err, $command );
+		}
+		// The controls: the same shapes with the quoted text alone are let through (the provider above has more).
+		$this->assertSame( 0, $this->judge( "grep -n 'sed -i s/a/b/ a.txt' CLAUDE.md" )[0] );
+		$this->assertSame( 0, $this->judge( "bash -c 'sed -n 1p a.txt'" )[0] );
+	}
+
 	public function test_another_tool_is_none_of_the_hooks_business(): void {
 		$this->assertSame(
 			0,
@@ -330,6 +482,9 @@ final class ClaudeGitGuardTest extends TestCase {
 		$real = $this->copy_with( (string) file_get_contents( dirname( self::hook() ) . '/claude-git-guard.php' ) );
 		$this->assertSame( 0, $this->run_hook( $call( 'ls' ), $real )[0] );
 		$this->assertSame( 0, $this->run_hook( $call( 'git status' ), $real )[0] );
+		foreach ( array( 'sed -n 1p a.txt', 'perl -ne print a.txt', 'ruby -e 1', 'awk 1 a.txt' ) as $command ) {
+			$this->assertSame( array( 0, '', '' ), $this->run_hook( $call( $command ), $real ), 'the control: ' . $command );
+		}
 
 		// A PATH with what the hook itself needs (cat, dirname) and no php.
 		$bin = $this->sandbox . '/without-php';
@@ -342,7 +497,7 @@ final class ClaudeGitGuardTest extends TestCase {
 
 		foreach ( array(
 			'the judging script is not there (a commit without it is checked out)' => array( $this->copy_with( null ), '', 'claude-git-guard.php is not beside the hook' ),
-			'the judging script cannot be parsed'                                  => array( $this->copy_with( "<?php\nthis is no php (\n" ), '', 'a call that names git is refused' ),
+			'the judging script cannot be parsed'                                  => array( $this->copy_with( "<?php\nthis is no php (\n" ), '', 'the check ended with status 255' ),
 			'the judging script ends with another status'                          => array( $this->copy_with( "<?php\nexit( 1 );\n" ), '', 'the check ended with status 1' ),
 			'the judging script ends with a status above 2'                        => array( $this->copy_with( "<?php\nexit( 3 );\n" ), '', 'the check ended with status 3' ),
 			'no php'                                                               => array( $real, $bin, 'php is not found' ),
@@ -351,14 +506,15 @@ final class ClaudeGitGuardTest extends TestCase {
 			foreach ( array( 'ls -la', 'composer install', 'vendor/bin/phpunit --filter X && echo done' ) as $command ) {
 				$this->assertSame( array( 0, '', '' ), $this->run_hook( $call( $command ), $given[0], $given[1] ), $case . ': ' . $command );
 			}
-			// With it: refused, with what failed and how to go on. A command that would be let through alone, too.
-			foreach ( array( 'git status', 'git switch main', 'git stash && ls' ) as $command ) {
+			// With one of the words: refused, with what failed and how to go on. A command that would be let through
+			// alone, and a command that only reads, too: each word is one the hook hands to the judging.
+			foreach ( array( 'git status', 'git switch main', 'git stash && ls', 'sed -n 1p a.txt', 'perl -ne print a.txt', 'ruby -e 1', 'awk 1 a.txt' ) as $command ) {
 				list( $status, $out, $err ) = $this->run_hook( $call( $command ), $given[0], $given[1] );
 				$this->assertSame( 2, $status, $case . ': ' . $command );
 				$this->assertSame( '', $out, $case );
-				$this->assertStringContainsString( $given[2], $err, $case );
-				$this->assertStringContainsString( 'a call that names git is refused', $err, $case );
-				$this->assertStringContainsString( 'To go on: run a command without the word git in it', $err, $case . ': how to go on' );
+				$this->assertStringContainsString( $given[2], $err, $case . ': ' . $command );
+				$this->assertStringContainsString( 'a call that names git, sed, perl, ruby or awk is refused', $err, $case . ': ' . $command );
+				$this->assertStringContainsString( 'To go on: run a command without the words git, sed, perl, ruby and awk in it', $err, $case . ': how to go on' );
 			}
 		}
 
