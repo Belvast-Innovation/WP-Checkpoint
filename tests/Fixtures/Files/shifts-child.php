@@ -8,7 +8,7 @@
  * unit_entries, events, kill}. The directories are read from dirs_file on every call (an event may rewrite it). An
  * event: {step: scan|pack, clock: n} (fires on the n-th reading of the clock in that step: between two units) or
  * {step: pack, judge: n} (fires after the pack step judged the n-th file and before the packer opens it), with ops:
- * [link, path, target] (whatever is at path is moved aside or unlinked, then path is a link to target), [aside, path]
+ * [link, path, target] (whatever is at path is moved aside, then path is a link to target), [aside, path]
  * (moved aside), [clone, path, source] (moved aside, then a copy of source made at path), [set, key, value]
  * (dirs_file's key set). kill: {step, save: k}: the k-th save of that step (a
  * checkpoint, or the cursor a tick ends with) is not written and the step is run again from the save before it, the
@@ -72,9 +72,8 @@ function shifts_apply( array $ops, string $dirs_file ): void {
 			file_put_contents( $dirs_file, json_encode( $dirs, JSON_UNESCAPED_SLASHES ) );
 			continue;
 		}
-		if ( is_link( $path ) ) {
-			unlink( $path );
-		} elseif ( file_exists( $path ) ) {
+		if ( is_link( $path ) || file_exists( $path ) ) {
+			// Moved aside, a link as a directory: nothing is deleted here (the sandbox is removed by the test).
 			rename( $path, $path . '.aside-' . ( ++$aside ) );
 		}
 		if ( 'link' === $op[0] ) {
