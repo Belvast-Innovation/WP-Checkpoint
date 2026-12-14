@@ -16,6 +16,7 @@ use WPCheckpoint\Archive\Packer;
 use WPCheckpoint\Archive\SealRequired;
 use WPCheckpoint\Archive\SourceChanged;
 use WPCheckpoint\Archive\SourceGone;
+use WPCheckpoint\Archive\SourceMoved;
 use WPCheckpoint\Files\Exclusions;
 use WPCheckpoint\Files\Links;
 use WPCheckpoint\Files\ScanRoots;
@@ -45,12 +46,14 @@ use WPCheckpoint\Support\HostFunctions;
  * are cut back to their committed lengths and the packer cuts its volume;
  * a file shorter than its committed length is damage and fails.
  *
- * A file that changes while it is being packed (size, mtime or inode
- * differ from the stat taken when its entry began, checked before every
- * chunk and reported by the packer on a short read) is started over from
- * a fresh stat, at most MAX_RESTARTS times; after that a file that shrank
- * is left out and one that only changed is finished as declared, both
- * with a warning. The abort moves the packer's state back to the entry
+ * A file that changes while it is being packed (size, mtime, device or
+ * inode differ from the stat taken when its entry began, checked before
+ * every chunk and reported by the packer on a short read) is sent back to
+ * its index line and judged again from there, at most MAX_RESTARTS times;
+ * after that a file that shrank is left out and one that only changed is
+ * finished as declared, both with a warning. Before every chunk, the root
+ * and the file's place in it are judged as for a file begun, so an entry
+ * kept open across ticks is never read through a root that changed. The abort moves the packer's state back to the entry
  * header without touching the volume; the unit ends there and the next
  * one cuts the volume when it opens the packer, so the committed length
  * never exceeds the file.
@@ -131,6 +134,21 @@ final class PackStep implements Step {
 	private $after_chunk;
 
 	/**
+	 * The site's directories, when given (in_directories()); null: asked of WordPress (ScanRoots::directories()).
+	 *
+	 * @var callable|null
+	 */
+	private $directories = null;
+
+	/**
+	 * Called with the archive path and source of a file once it has been judged (its root, its place inside the
+	 * root, its identity) and before the packer opens it (tests change the path in between with it).
+	 *
+	 * @var callable|null
+	 */
+	private $after_judge = null;
+
+	/**
 	 * Cached export finishing time for database entries (per run).
 	 *
 	 * @var int|null
@@ -156,6 +174,24 @@ final class PackStep implements Step {
 		$this->packer_options = self::packer_options_for( $packer_options, $chunk_bytes );
 		$this->chunk_bytes    = $chunk_bytes;
 		$this->after_chunk    = is_callable( $after_chunk ) ? $after_chunk : null;
+	}
+
+	/**
+	 * The step of the export with the site's directories given instead of asked of WordPress (tests: the generated
+	 * changes run the export's own scan and pack steps on directories of their own; ScanRoots::resolve_dirs()).
+	 *
+	 * @param callable             $directories function(): array<string, string>, as FileScanStep::from_plan_in().
+	 * @param array<string, mixed> $packer_options Packer options.
+	 * @param int                  $chunk_bytes    Content chunk size.
+	 * @param callable|null        $after_chunk    Test seam, see $after_chunk.
+	 * @param callable|null        $after_judge    Test seam, see $after_judge.
+	 * @return PackStep
+	 */
+	public static function in_directories( callable $directories, array $packer_options = array(), int $chunk_bytes = Manifest::DEFAULT_CHUNK, $after_chunk = null, $after_judge = null ): PackStep {
+		$step              = new self( null, $packer_options, $chunk_bytes, $after_chunk );
+		$step->directories = $directories;
+		$step->after_judge = is_callable( $after_judge ) ? $after_judge : null;
+		return $step;
 	}
 
 	/**
@@ -246,8 +282,22 @@ final class PackStep implements Step {
 		} else {
 			$scanned = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
 		}
-		$root_ids               = isset( $scanned['root_ids'] ) && is_array( $scanned['root_ids'] ) ? array_map( 'strval', $scanned['root_ids'] ) : null;
-		$roots                  = self::judged( null === $this->roots ? self::scanned_roots( ScanRoots::resolve( $active['groups'], $context->storage_path() )['roots'] ) : $this->roots, $root_ids, defined( 'ABSPATH' ) ? (string) ABSPATH : '' );
+		$root_ids = isset( $scanned['root_ids'] ) && is_array( $scanned['root_ids'] ) ? array_map( 'strval', $scanned['root_ids'] ) : null;
+		$then     = isset( $scanned['group_sources'] ) && is_array( $scanned['group_sources'] ) ? array_map( 'strval', $scanned['group_sources'] ) : null;
+		$abspath  = defined( 'ABSPATH' ) ? (string) ABSPATH : '';
+		$found    = $this->roots;
+		$now      = null;
+		if ( null === $this->roots ) {
+			$dirs     = null === $this->directories ? ScanRoots::directories() : (array) call_user_func( $this->directories );
+			$resolved = ScanRoots::resolve_dirs( $dirs, $active['groups'], $context->storage_path() );
+			$found    = self::scanned_roots( $resolved['roots'] );
+			$now      = $resolved['sources'];
+			if ( null !== $this->directories ) {
+				$abspath = (string) ( $dirs['abspath'] ?? '' );
+			}
+		}
+		$nodes                  = isset( $scanned['root_nodes'] ) && is_array( $scanned['root_nodes'] ) ? array_map( 'strval', $scanned['root_nodes'] ) : array();
+		$roots                  = self::judged( $found, $root_ids, $abspath, $then, $now, array_map( 'strval', (array) $cursor['moved_roots'] ), $nodes );
 		$this->scanned_prefixes = null === $root_ids ? null : array_map( 'strval', array_keys( $root_ids ) );
 		$exclusions             = new Exclusions( $active['exclusions'], array() );
 		$since                  = 0;
@@ -420,53 +470,53 @@ final class PackStep implements Step {
 			return 0;
 		}
 		$picked = $this->line_root( $roots, $p );
-		if ( $picked['gone'] ) {
-			$context->logger()->warning( 'File left out: its content directory changed after the scan', array( 'p' => $p ) );
-			$this->left( $cursor, 'outside', $p );
-			$cursor['offset']  = $line['next'];
-			$cursor['pending'] = null;
-			return 0;
-		}
-		$root = $picked['root'];
-		// The root itself is judged again (judged()): by the scan's rule, and by whether it still leads where it led.
-		// Before anything is looked up through it: a file not found where a changed root leads now is not gone from
-		// the site, it is left out with its root.
-		$changed = null !== $root && ! empty( $root['refused'] );
-		if ( $changed ) {
-			$context->logger()->warning( 'File left out: its content directory changed after the scan', array( 'p' => $p ) );
-			$this->left( $cursor, 'outside', $p );
+		$root   = $picked['root'];
+		// The root itself is judged again (judged()): by the scan's rule, by whether it still leads where it led, and
+		// by whether its group still has the path it had. Before anything is looked up through it: a file not found
+		// where a changed root leads now is not gone from the site, it is left out with its root.
+		if ( $picked['gone'] || ( null !== $root && ! empty( $root['refused'] ) ) ) {
+			$this->left_moved( $context, $cursor, $p );
 			$cursor['offset']  = $line['next'];
 			$cursor['pending'] = null;
 			return 0;
 		}
 		$source = null === $root ? null : self::source_of( array( $root ), $p );
-		$stat   = null === $source ? false : self::fresh_stat( $source );
-		if ( false === $stat || ! is_readable( $source ) ) {
-			$this->left( $cursor, 'skipped', $p, $source );
+		$vetted = null === $source ? array( 'kind' => 'skipped' ) : self::vet( $root, $source );
+		if ( 'moved' === $vetted['kind'] ) {
+			$this->root_moved( $context, $cursor, (string) $root['prefix'], $p );
 			$cursor['offset']  = $line['next'];
 			$cursor['pending'] = null;
 			return 0;
 		}
-		if ( ! Paths::is_inside( (string) $root['path'], $source ) ) {
-			// The scan saw a directory; a link put in its place since would take the backup outside the
-			// content directory (another site's files on a shared host). Resolved paths only.
-			$context->logger()->warning( 'File left out: it resolves outside its content directory', array( 'p' => $p ) );
-			$this->left( $cursor, 'outside', $p );
+		if ( 'ok' !== $vetted['kind'] ) {
+			if ( 'outside' === $vetted['kind'] ) {
+				// The scan saw a directory; a link put in its place since would take the backup outside the
+				// content directory (another site's files on a shared host). Resolved paths only.
+				$context->logger()->warning( 'File left out: it resolves outside its content directory', array( 'p' => $p ) );
+			}
+			$this->left( $cursor, $vetted['kind'], $p, $source );
 			$cursor['offset']  = $line['next'];
 			$cursor['pending'] = null;
 			return 0;
 		}
+		$stat = $vetted['stat'];
 		if ( $this->make_room( $context, $packer, $cursor, (int) $stat['size'] ) ) {
 			return 0; // The line is read again by the next unit.
 		}
+		if ( null !== $this->after_judge ) {
+			call_user_func( $this->after_judge, $p, (string) $source );
+		}
 		try {
-			$this->open_entry( $packer, $source, $p, $stat, $cursor, null === $pending ? 0 : (int) $pending['restarts'], (int) $cursor['offset'] );
+			$this->open_entry( $packer, (string) $source, $p, $stat, $cursor, null === $pending ? 0 : (int) $pending['restarts'], (int) $cursor['offset'] );
 			if ( null !== $pending && ! empty( $pending['final'] ) ) {
 				$cursor['file']['final'] = true;
 			}
 		} catch ( SourceGone $e ) {
 			// Gone between the stat above and the packer's own look: the same outcome as gone before it.
 			$this->left( $cursor, 'skipped', $p, $source );
+		} catch ( SourceMoved $e ) {
+			// Another file than the one judged: a directory on the way was replaced since. The root changed (B).
+			$this->root_moved( $context, $cursor, (string) $root['prefix'], $p );
 		} catch ( SealRequired $e ) {
 			// Grown between the stat above and the packer's own (the platform bound): nothing was written and
 			// the line is read again; make_room() seals first then. The counts carried so far stay.
@@ -520,12 +570,22 @@ final class PackStep implements Step {
 	 * @return void
 	 */
 	private function open_entry( Packer $packer, string $source, string $p, array $stat, array &$cursor, int $restarts, int $line_offset ): void {
-		$packer->add_entry( $source, ArchiveVerifier::FILES_PREFIX . $p, (int) $stat['mtime'] );
+		// The packer holds the entry to the file judged (device and inode), at its own stat and at every open.
+		$packer->add_entry(
+			$source,
+			ArchiveVerifier::FILES_PREFIX . $p,
+			(int) $stat['mtime'],
+			array(
+				'dev' => (int) $stat['dev'],
+				'ino' => (int) $stat['ino'],
+			)
+		);
 		$cursor['file']         = array(
 			'p'        => $p,
 			'line'     => $line_offset,
 			'size'     => (int) $stat['size'],
 			'mtime'    => (int) $stat['mtime'],
+			'dev'      => (int) $stat['dev'],
 			'ino'      => (int) $stat['ino'],
 			'chunk'    => 0,
 			'restarts' => $restarts,
@@ -534,9 +594,12 @@ final class PackStep implements Step {
 	}
 
 	/**
-	 * One content chunk of the file in progress. Checks the file against
-	 * the stat its entry began with first; a change starts the entry over
-	 * (bounded), a short read reported by the packer does the same.
+	 * One content chunk of the file in progress. Its root and its place are judged first, as for a file begun
+	 * (begin_file()), on every chunk of every tick: an entry kept open across ticks is read through the root as it is
+	 * now, and a root changed since leaves the file out with it ('moved'), a file that now resolves outside its root
+	 * leaves it out ('outside'). Then the file is checked against the stat its entry began with; a change starts the
+	 * entry over from its index line (restart(), bounded), a short read reported by the packer does the same, and a
+	 * file the packer finds not to be the one the entry began with (SourceMoved) is a change of the root.
 	 *
 	 * @param JobContext                       $context Context.
 	 * @param string                           $work    Work directory.
@@ -547,12 +610,36 @@ final class PackStep implements Step {
 	 */
 	private function chunk( JobContext $context, string $work, array $roots, Packer $packer, array &$cursor ): int {
 		$file   = $cursor['file'];
-		$root   = $this->line_root( $roots, (string) $file['p'] )['root'];
-		$source = null === $root ? null : self::source_of( array( $root ), (string) $file['p'] );
+		$p      = (string) $file['p'];
+		$picked = $this->line_root( $roots, $p );
+		$root   = $picked['root'];
+		if ( $picked['gone'] || ( null !== $root && ! empty( $root['refused'] ) ) ) {
+			$this->drop_entry( $packer, $cursor );
+			$this->left_moved( $context, $cursor, $p );
+			return 0;
+		}
+		$source = null === $root ? null : self::source_of( array( $root ), $p );
+		$vetted = null === $source ? array( 'kind' => 'skipped' ) : self::vet( $root, $source );
+		if ( 'moved' === $vetted['kind'] ) {
+			$this->drop_entry( $packer, $cursor );
+			$this->root_moved( $context, $cursor, (string) $root['prefix'], $p );
+			return 0;
+		}
+		if ( 'outside' === $vetted['kind'] ) {
+			$this->drop_entry( $packer, $cursor );
+			$context->logger()->warning( 'File left out: it resolves outside its content directory', array( 'p' => $p ) );
+			$this->left( $cursor, 'outside', $p );
+			return 0;
+		}
+		$stat = 'ok' === $vetted['kind'] ? $vetted['stat'] : false;
+		if ( false !== $stat && ! self::same_identity( $stat, $file ) ) {
+			// Inside its root, and another file than the entry began with (another device or inode): judged again
+			// from its line, where the packer holds the new entry to it.
+			return $this->restart( $context, $packer, $source, $stat, $cursor, 'replaced before chunk ' . ( (int) $file['chunk'] + 1 ) );
+		}
 		if ( empty( $file['final'] ) ) {
 			// Compared with the stat the entry began with; a file already past MAX_RESTARTS is finished as declared.
-			$stat = null === $source ? false : self::fresh_stat( $source );
-			$same = false !== $stat && (int) $stat['size'] === (int) $file['size'] && (int) $stat['mtime'] === (int) $file['mtime'] && (int) $stat['ino'] === (int) $file['ino'];
+			$same = false !== $stat && (int) $stat['size'] === (int) $file['size'] && (int) $stat['mtime'] === (int) $file['mtime'];
 			if ( ! $same ) {
 				return $this->restart( $context, $packer, $source, $stat, $cursor, 'changed before chunk ' . ( (int) $file['chunk'] + 1 ) );
 			}
@@ -577,6 +664,12 @@ final class PackStep implements Step {
 			return $this->restart( $context, $packer, $source, self::fresh_stat( (string) $source ), $cursor, 'shrank during chunk ' . ( (int) $file['chunk'] + 1 ) );
 		} catch ( SourceGone $e ) {
 			return $this->restart( $context, $packer, $source, false, $cursor, 'vanished during chunk ' . ( (int) $file['chunk'] + 1 ) );
+		} catch ( SourceMoved $e ) {
+			// The packer opened another file than the entry began with, after the file was judged here: a directory on
+			// the way was replaced in between. Nothing of it was read; the root changed (B).
+			$this->drop_entry( $packer, $cursor );
+			$this->root_moved( $context, $cursor, null === $root ? '' : (string) $root['prefix'], $p );
+			return 0;
 		}
 		if ( null !== $this->after_chunk ) {
 			call_user_func( $this->after_chunk, (string) $file['p'], (int) $file['chunk'] );
@@ -641,7 +734,7 @@ final class PackStep implements Step {
 			// It keeps changing without shrinking: finish it as declared now and say so (counted as "changed"
 			// when its entry is complete, in finish_file(), so a file sent back to its line is counted once).
 			$context->logger()->warning( 'File changed repeatedly; packed as it is now', array( 'p' => $p ) );
-			return $this->reopen( $packer, $source, $p, $stat, $cursor, $restarts, (int) $file['line'], true );
+			return self::back_to_line( $cursor, (int) $file['line'], $restarts, true );
 		}
 		$context->logger()->info(
 			'File changed while it was being packed; starting it over',
@@ -651,43 +744,22 @@ final class PackStep implements Step {
 				'restart' => $restarts,
 			)
 		);
-		return $this->reopen( $packer, $source, $p, $stat, $cursor, $restarts, (int) $file['line'], false );
+		return self::back_to_line( $cursor, (int) $file['line'], $restarts, false );
 	}
 
 	/**
-	 * Begin a restarted file's entry again, or, when the open volume can no
-	 * longer take it (it grew past the platform bound, which only 32-bit
-	 * PHP reaches), send it back to its index line with its restart count
-	 * and its "finish as it is" decision in cursor['pending']: begin_file()
-	 * seals the volume first (make_room()) and carries both over, so
-	 * MAX_RESTARTS still bounds the file.
+	 * Send a restarted file back to its index line, with its restart count and its "finish as it is" decision in
+	 * cursor['pending']: begin_file() reads the line again and judges everything again (its root, its place, its
+	 * identity, the room in the volume) before an entry is begun, and carries both over, so MAX_RESTARTS bounds the
+	 * file. An entry is never begun again here: the root or a directory on the way may have changed with the file.
 	 *
-	 * @param Packer               $packer   Packer.
-	 * @param string               $source   Absolute path.
-	 * @param string               $p        Archive path.
-	 * @param array<string, mixed> $stat     Fresh stat.
 	 * @param array<string, mixed> $cursor   Cursor (updated).
-	 * @param int                  $restarts Restarts so far, this one included.
 	 * @param int                  $line     Offset of the file's index line.
+	 * @param int                  $restarts Restarts so far, this one included.
 	 * @param bool                 $as_is    Finish as declared, without further stat checks.
 	 * @return int
 	 */
-	private function reopen( Packer $packer, string $source, string $p, array $stat, array &$cursor, int $restarts, int $line, bool $as_is ): int {
-		if ( $packer->has_room( (int) $stat['size'] ) ) {
-			try {
-				$this->open_entry( $packer, $source, $p, $stat, $cursor, $restarts, $line );
-				if ( $as_is ) {
-					$cursor['file']['final'] = true;
-				}
-				return 0;
-			} catch ( SealRequired $e ) {
-				// Grown again between the two stats: back to its line, like no room at all.
-				unset( $e );
-			} catch ( SourceGone $e ) {
-				$this->left( $cursor, 'skipped', $p, $source );
-				return 0;
-			}
-		}
+	private static function back_to_line( array &$cursor, int $line, int $restarts, bool $as_is ): int {
 		$cursor['offset']  = $line;
 		$cursor['pending'] = array(
 			'line'     => $line,
@@ -695,6 +767,98 @@ final class PackStep implements Step {
 			'final'    => $as_is,
 		);
 		return 0;
+	}
+
+	/**
+	 * Abandon the entry in progress (its bytes are cut when the packer opens next, Packer::abort_entry()); the unit
+	 * ends with a checkpoint (run(), 'restarted').
+	 *
+	 * @param Packer               $packer Packer.
+	 * @param array<string, mixed> $cursor Cursor (updated).
+	 * @return void
+	 */
+	private function drop_entry( Packer $packer, array &$cursor ): void {
+		$packer->abort_entry();
+		$cursor['chunks_bytes'] = 0;
+		$cursor['file']         = null;
+		$cursor['restarted']    = true;
+	}
+
+	/**
+	 * A file left out because its root changed after the scan (judged(), or found by the packer).
+	 *
+	 * @param JobContext           $context Context.
+	 * @param array<string, mixed> $cursor  Cursor (updated).
+	 * @param string               $p       Archive path.
+	 * @return void
+	 */
+	private function left_moved( JobContext $context, array &$cursor, string $p ): void {
+		$context->logger()->warning( 'File left out: its content directory changed after the scan', array( 'p' => $p ) );
+		$this->left( $cursor, 'moved', $p );
+	}
+
+	/**
+	 * The packer found a file under a root that is not the one judged (SourceMoved): the root counts as changed after
+	 * the scan for the rest of the pack (cursor 'moved_roots', judged()), and the file is left out with it.
+	 *
+	 * @param JobContext           $context Context.
+	 * @param array<string, mixed> $cursor  Cursor (updated).
+	 * @param string               $prefix  The root's prefix ('' when none).
+	 * @param string               $p       Archive path.
+	 * @return void
+	 */
+	private function root_moved( JobContext $context, array &$cursor, string $prefix, string $p ): void {
+		if ( '' !== $prefix && ! in_array( $prefix, (array) $cursor['moved_roots'], true ) ) {
+			$cursor['moved_roots'][] = $prefix;
+		}
+		$this->left_moved( $context, $cursor, $p );
+	}
+
+	/**
+	 * Where a file is now, judged against its root by positive evidence: 'ok' with its stat when it is a readable
+	 * regular file, its root still leads where it led at the scan (judged() is once a tick; a root can change between
+	 * two files), and its real path is inside the root's real path; 'moved' when the root leads elsewhere now;
+	 * 'outside' when the file resolves outside the root; 'skipped' when it is not there or not readable. The stat is
+	 * taken first: a root pointed elsewhere or a directory on the way replaced after it is seen here, or gives the
+	 * packer another device and inode than this stat (Packer::add_entry(), and every open, Packer::open_source()), and
+	 * nothing of the other file is read.
+	 *
+	 * @param array<string, mixed> $root   The root (judged()).
+	 * @param string               $source The file's path through it.
+	 * @return array{kind: string, stat?: array<int|string, int>}
+	 */
+	private static function vet( array $root, string $source ): array {
+		clearstatcache( true ); // Where a link leads now, not where PHP's realpath cache last saw it lead.
+		$stat = self::fresh_stat( $source );
+		if ( false === $stat || ! is_readable( $source ) ) {
+			return array( 'kind' => 'skipped' );
+		}
+		$path = rtrim( (string) $root['path'], '/\\' );
+		if ( ( isset( $root['id'] ) && Links::fingerprint( $path ) !== (string) $root['id'] ) || ( '' !== (string) ( $root['node'] ?? '' ) && ScanRoots::node( $path ) !== (string) $root['node'] ) ) {
+			return array( 'kind' => 'moved' );
+		}
+		if ( ! Paths::is_inside( $path, $source ) ) {
+			return array( 'kind' => 'outside' );
+		}
+		return array(
+			'kind' => 'ok',
+			'stat' => $stat,
+		);
+	}
+
+	/**
+	 * Whether a stat is of the file a cursor's entry (or another stat) names: its device and inode (a platform with no
+	 * inode, 0: as before the check was made).
+	 *
+	 * @param array<int|string, mixed> $stat  stat().
+	 * @param array<int|string, mixed> $other The entry in the cursor, or another stat.
+	 * @return bool
+	 */
+	private static function same_identity( array $stat, array $other ): bool {
+		if ( 0 === (int) ( $other['ino'] ?? 0 ) || 0 === (int) $stat['ino'] ) {
+			return true;
+		}
+		return (int) $stat['ino'] === (int) $other['ino'] && ( ! isset( $other['dev'] ) || (int) $stat['dev'] === (int) $other['dev'] );
 	}
 
 	/**
@@ -931,22 +1095,44 @@ final class PackStep implements Step {
 	}
 
 	/**
-	 * The roots, each marked 'refused' when the scan's judgement of a root (Files\Links::root_verdict()) no longer
-	 * lets it be scanned, or when it no longer leads where it led at the scan (a link pointed elsewhere since, or
-	 * a directory replaced by a link): judged once per tick, where the scan judged once per root.
+	 * The roots, each marked 'refused' when it changed after the scan: the scan's judgement of a root
+	 * (Files\Links::root_verdict()) no longer lets it be scanned; it no longer leads where it led at the scan (a link
+	 * pointed elsewhere since, or a directory replaced by a link); its group is given another path than at the scan
+	 * (WordPress reports another directory for it); or the packer found a file under it that was not the one checked
+	 * (cursor 'moved_roots'). Judged once per tick, where the scan judged once per root; every line of such a root left
+	 * is left out as 'moved'.
 	 *
-	 * @param array<int, array<string, mixed>> $roots Roots.
-	 * @param array<string, string>|null       $ids   Prefix => Links::fingerprint() at the scan; null when the scan
-	 *                                                summary predates them (no comparison then).
+	 * @param array<int, array<string, mixed>> $roots   Roots.
+	 * @param array<string, string>|null       $ids     Prefix => Links::fingerprint() at the scan; null when the scan
+	 *                                                  summary predates them (no comparison then).
 	 * @param string                           $abspath The WordPress directory.
+	 * @param array<string, string>|null       $then    Group => the path the scan was given for it (its summary's
+	 *                                                  group_sources); null: not compared.
+	 * @param array<string, string>|null       $now     Group => the path given now; null: not compared (roots given).
+	 * @param string[]                         $moved   Prefixes of roots found changed by the packer this pack.
+	 * @param array<string, string>            $nodes   Prefix => ScanRoots::node() at the scan ('' or none: not
+	 *                                                  compared): a directory replaced by another at the same path.
 	 * @return array<int, array<string, mixed>>
 	 */
-	private static function judged( array $roots, $ids, string $abspath ): array {
+	private static function judged( array $roots, $ids, string $abspath, $then = null, $now = null, array $moved = array(), array $nodes = array() ): array {
 		foreach ( $roots as $i => $root ) {
-			$path                   = rtrim( (string) $root['path'], '/\\' );
-			$verdict                = Links::root_verdict( $path, $abspath, isset( $root['skip'] ) ? (array) $root['skip'] : array(), null, isset( $root['hold'] ) ? (array) $root['hold'] : array() );
-			$moved                  = null !== $ids && isset( $ids[ (string) $root['prefix'] ] ) && Links::fingerprint( $path ) !== (string) $ids[ (string) $root['prefix'] ];
-			$roots[ $i ]['refused'] = '' !== $verdict['refusal'] || $moved || ( isset( $root['refuse'] ) && '' !== (string) $root['refuse'] );
+			$path    = rtrim( (string) $root['path'], '/\\' );
+			$prefix  = (string) $root['prefix'];
+			$group   = (string) ( $root['group'] ?? '' );
+			$verdict = Links::root_verdict( $path, $abspath, isset( $root['skip'] ) ? (array) $root['skip'] : array(), null, isset( $root['hold'] ) ? (array) $root['hold'] : array() );
+			$changed = null !== $ids && isset( $ids[ $prefix ] ) && Links::fingerprint( $path ) !== (string) $ids[ $prefix ];
+			if ( null !== $then && null !== $now && isset( $then[ $group ] ) && (string) ( $now[ $group ] ?? '' ) !== $then[ $group ] ) {
+				$changed = true;
+			}
+			$roots[ $i ]['refused'] = '' !== $verdict['refusal'] || $changed || in_array( $prefix, $moved, true ) || ( isset( $root['refuse'] ) && '' !== (string) $root['refuse'] );
+			$node                   = (string) ( $nodes[ $prefix ] ?? '' );
+			if ( '' !== $node && ScanRoots::node( $path ) !== $node ) {
+				$roots[ $i ]['refused'] = true;
+			}
+			// Where it led at the scan, and which directory that was, for every file judged under it (vet()): the root
+			// can change within a tick.
+			$roots[ $i ]['id']   = null !== $ids && isset( $ids[ $prefix ] ) ? (string) $ids[ $prefix ] : null;
+			$roots[ $i ]['node'] = $node;
 		}
 		return $roots;
 	}
@@ -1078,7 +1264,8 @@ final class PackStep implements Step {
 			'skipped'  => '%d files listed by the scan were missing or unreadable when they were packed and are not in the backup: %s',
 			'unstable' => '%d files changed repeatedly while they were being packed and are not in the backup: %s',
 			'changed'  => '%d files were modified while they were being packed; their content in the backup may be inconsistent: %s',
-			'outside'  => '%d files resolve outside their content directory (through a link), or their content directory no longer leads where it did at the scan, and are not in the backup: %s',
+			'outside'  => '%d files resolve outside their content directory (through a link) and are not in the backup: %s',
+			'moved'    => '%d files are not in the backup because their content directory changed after the files were listed (it was moved, pointed elsewhere, given another path, or no longer allowed): %s',
 		);
 		$out   = array();
 		foreach ( $texts as $kind => $text ) {
@@ -1125,11 +1312,11 @@ final class PackStep implements Step {
 
 	/**
 	 * A file the scan listed and the backup does not hold: noted under its kind (note()), and put in the manifest's
-	 * list it belongs to (LISTS): 'outside' and 'unstable' are left out; 'skipped' is not readable unless its source
-	 * is positively gone (then the site no longer has it: in no list), by positive evidence only.
+	 * list it belongs to (LISTS): 'outside', 'moved' and 'unstable' are left out; 'skipped' is not readable unless its
+	 * source is positively gone (then the site no longer has it: in no list), by positive evidence only.
 	 *
 	 * @param array<string, mixed> $cursor Cursor (updated).
-	 * @param string               $kind   'skipped', 'outside' or 'unstable'.
+	 * @param string               $kind   'skipped', 'outside', 'moved' or 'unstable'.
 	 * @param string               $p      Archive path.
 	 * @param string|null          $source Where it was read from ('skipped'; null when no root has it).
 	 * @return void
@@ -1190,6 +1377,12 @@ final class PackStep implements Step {
 					'count'  => 0,
 					'listed' => array(),
 				),
+				'moved'          => array(
+					'count'  => 0,
+					'listed' => array(),
+				),
+				// The prefixes of the roots the packer found a file under that was not the one judged (root_moved()).
+				'moved_roots'    => array(),
 				'restarted'      => false,
 				'pending'        => null,
 				// The lists of files left out (LISTS): committed length and count of each.
@@ -1265,6 +1458,7 @@ final class PackStep implements Step {
 			'changed'  => $cursor['changed'],
 			'unstable' => $cursor['unstable'],
 			'outside'  => $cursor['outside'],
+			'moved'    => $cursor['moved'],
 			'warnings' => self::warnings( $cursor ),
 		);
 		if ( empty( $cursor['lists_unknown'] ) ) {

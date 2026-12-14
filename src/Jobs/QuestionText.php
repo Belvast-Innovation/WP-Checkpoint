@@ -436,7 +436,11 @@ final class QuestionText {
 		if ( 'unreadable' === $id ) {
 			$listed   = isset( $findings['unreadable']['listed'] ) ? array_slice( array_filter( (array) $findings['unreadable']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();
 			$changing = isset( $findings['changing'] ) && is_array( $findings['changing'] ) ? array_values( array_filter( $findings['changing'], 'is_string' ) ) : array();
-			return ( array() === $changing ? '' : ReviewStep::changing_text( $changing ) . ' ' ) . sprintf( '%d files or directories cannot be read and would not be in the backup (a directory with all it holds)%s. Continue without them (the backup is then marked incomplete and names them), or stop?', $count, array() === $listed ? '' : ': for example ' . implode( ', ', $listed ) );
+			if ( array() !== $changing && ! empty( $findings['all_held'] ) ) {
+				// No group was listed: said as what the backup would be, not as a list of entries that cannot be read.
+				return ReviewStep::changing_text( $changing, ! empty( $findings['changed_whole'] ), true ) . ' Continue with a backup of the database alone (it is then marked incomplete and says why), or stop?';
+			}
+			return ( array() === $changing ? '' : ReviewStep::changing_text( $changing, ! empty( $findings['changed_whole'] ), ! empty( $findings['all_held'] ) ) . ' ' ) . sprintf( '%d files or directories cannot be read and would not be in the backup (a directory with all it holds)%s. Continue without them (the backup is then marked incomplete and names them), or stop?', $count, array() === $listed ? '' : ': for example ' . implode( ', ', $listed ) );
 		}
 		if ( ReviewStep::GROUP_PATHS === $id ) {
 			$listed = isset( $findings['group_paths']['listed'] ) ? array_slice( array_filter( (array) $findings['group_paths']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();

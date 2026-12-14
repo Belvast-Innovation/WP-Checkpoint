@@ -280,7 +280,7 @@ final class ScanRoots {
 		clearstatcache( true ); // A link pointed elsewhere in this process is seen (the realpath cache would not).
 		$at    = static function ( string $path ): array {
 			$path = rtrim( Paths::normalize( $path ), '/' );
-			return array( $path, '' === $path ? '' : Links::fingerprint( $path ), '' !== $path && is_link( $path ) );
+			return array( $path, '' === $path ? '' : Links::fingerprint( $path ), '' !== $path && is_link( $path ), self::node( $path ) );
 		};
 		$own   = array();
 		$roots = array();
@@ -304,6 +304,23 @@ final class ScanRoots {
 			'context' => $context,
 			'whole'   => self::digest( array( $roots, $context ) ),
 		);
+	}
+
+	/**
+	 * Which directory (or file) a path leads to, by identity: the device and inode stat() gives through it ('' when it
+	 * cannot be looked at, or the platform gives no inode). A directory replaced by another at the same path (moved
+	 * aside, a new one made in its place) has the same real path and another node.
+	 *
+	 * @param string $path Path.
+	 * @return string
+	 */
+	public static function node( string $path ): string {
+		if ( '' === $path ) {
+			return '';
+		}
+		clearstatcache( true, $path );
+		$stat = @stat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
+		return false === $stat || 0 === (int) $stat['ino'] ? '' : (int) $stat['dev'] . ':' . (int) $stat['ino'];
 	}
 
 	/**

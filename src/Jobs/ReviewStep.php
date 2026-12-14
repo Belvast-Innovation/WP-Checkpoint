@@ -9,6 +9,7 @@ namespace WPCheckpoint\Jobs;
 
 use WPCheckpoint\Archive\Completeness;
 use WPCheckpoint\Files\FileScanner;
+use WPCheckpoint\Files\ScanRoots;
 
 // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- messages carry table names, paths and numbers; the runner stores them through the redactor and the presenter cleans them before display.
 
@@ -221,7 +222,7 @@ final class ReviewStep implements Step {
 	 *
 	 * @param array<string, mixed> $preflight preflight.json.
 	 * @param array<string, mixed> $scan      scan.summary.json (empty when no files were scanned).
-	 * @return array{unreadable: array{count: int, listed: string[]}, unread_roots: string[], changing: string[], group_paths: array{count: int, listed: string[]}, too_large: array{count: int, listed: string[]}, over_volume: array{count: int, listed: string[], volume_bytes: int}, heavy: array<int, array{p: string, bytes: int}>, oversize: array<int, array{table: string, exact: bool, count: int|null, limit: int}>, foreign: array<int, array{prefix: string, count: int, listed: string[], kept: int, kept_listed: string[]}>}
+	 * @return array{unreadable: array{count: int, listed: string[]}, unread_roots: string[], changing: string[], changed_whole: bool, all_held: bool, group_paths: array{count: int, listed: string[]}, too_large: array{count: int, listed: string[]}, over_volume: array{count: int, listed: string[], volume_bytes: int}, heavy: array<int, array{p: string, bytes: int}>, oversize: array<int, array{table: string, exact: bool, count: int|null, limit: int}>, foreign: array<int, array{prefix: string, count: int, listed: string[], kept: int, kept_listed: string[]}>}
 	 */
 	public static function findings( array $preflight, array $scan ): array {
 		$lists  = isset( $scan['lists'] ) && is_array( $scan['lists'] ) ? $scan['lists'] : array();
@@ -275,18 +276,22 @@ final class ReviewStep implements Step {
 			}
 		}
 		return array(
-			'unreadable'   => $listed( 'unreadable' ),
+			'unreadable'    => $listed( 'unreadable' ),
 			// The groups whose own directory could not be read (each is one of the unreadable entries too).
-			'unread_roots' => isset( $scan['unread_roots'] ) && is_array( $scan['unread_roots'] ) ? array_values( array_map( 'strval', $scan['unread_roots'] ) ) : array(),
+			'unread_roots'  => isset( $scan['unread_roots'] ) && is_array( $scan['unread_roots'] ) ? array_values( array_map( 'strval', $scan['unread_roots'] ) ) : array(),
 			// Of those, the ones held out because their directory kept changing while the scan listed it.
-			'changing'     => self::changing( $scan ),
-			'group_paths'  => $listed( FileScanner::GROUP_PATHS ),
-			'too_large'    => $listed( 'too_large' ),
+			'changing'      => self::changing( $scan ),
+			// For a change in none of their own directories (the content, WordPress or storage directory).
+			'changed_whole' => ! empty( $scan['held_whole'] ),
+			// Every group the backup was to hold was held out: it would hold the database alone.
+			'all_held'      => self::all_held( $scan, self::changing( $scan ) ),
+			'group_paths'   => $listed( FileScanner::GROUP_PATHS ),
+			'too_large'     => $listed( 'too_large' ),
 			// The size the scanner judged with, from its summary: the note never uses a threshold of its own.
-			'over_volume'  => $listed( 'over_volume' ) + array( 'volume_bytes' => (int) ( $scan['limits']['volume_bytes'] ?? 0 ) ),
-			'heavy'        => $heavy,
-			'oversize'     => $oversize,
-			'foreign'      => $foreign,
+			'over_volume'   => $listed( 'over_volume' ) + array( 'volume_bytes' => (int) ( $scan['limits']['volume_bytes'] ?? 0 ) ),
+			'heavy'         => $heavy,
+			'oversize'      => $oversize,
+			'foreign'       => $foreign,
 		);
 	}
 
@@ -303,7 +308,7 @@ final class ReviewStep implements Step {
 		$groups   = array_values( array_diff( $groups, $changing ) );
 		$texts    = array();
 		if ( array() !== $changing ) {
-			$texts[] = self::changing_text( $changing ) . ' A backup made with --yes does not leave out a whole group unasked: try again later, when nothing is moving or replacing ' . ( 1 === count( $changing ) ? 'that directory' : 'those directories' ) . '.';
+			$texts[] = self::kept_changing_stop( $changing, false );
 		}
 		if ( array() !== $groups ) {
 			$texts[] = self::unreadable_roots_text( $groups );
@@ -312,13 +317,45 @@ final class ReviewStep implements Step {
 	}
 
 	/**
-	 * What a group held out of the scan because its directory kept changing is (the scan started over
-	 * FileScanStep::MAX_RESCANS times).
+	 * Why a run nobody attends stops when the scan would start over a fifth time (FileScanStep::settle()).
 	 *
-	 * @param string[] $groups Groups.
+	 * @param string[] $groups The groups whose directory kept changing (every group, for a change of the whole).
+	 * @param bool     $whole  Whether the change was in none of the groups' own directories but in the content,
+	 *                         WordPress or storage directory.
 	 * @return string
 	 */
-	public static function changing_text( array $groups ): string {
+	public static function kept_changing_stop( array $groups, bool $whole ): string {
+		return self::kept_changing_cause( $groups, $whole ) . ' A backup made with --yes does not leave out a whole group unasked. Try again later, when nothing is moving or replacing ' . ( ! $whole && 1 === count( $groups ) ? 'that directory' : 'these directories' ) . '.';
+	}
+
+	/**
+	 * What the review says of the groups held out of the scan because their directory kept changing (the scan
+	 * started over FileScanStep::MAX_RESCANS times), where someone is asked: when no group is left, that the backup
+	 * would hold the database alone, first.
+	 *
+	 * @param string[] $groups The groups held out.
+	 * @param bool     $whole  Whether they were held for a change in none of their own directories.
+	 * @param bool     $all    Whether every group chosen was held out.
+	 * @return string
+	 */
+	public static function changing_text( array $groups, bool $whole = false, bool $all = false ): string {
+		if ( $all ) {
+			return 'None of the file groups would be in this backup, only the database: ' . lcfirst( self::kept_changing_cause( $groups, $whole ) );
+		}
+		return self::kept_changing_cause( $groups, $whole );
+	}
+
+	/**
+	 * What kept changing, and what that leaves out of the backup.
+	 *
+	 * @param string[] $groups Groups.
+	 * @param bool     $whole  Whether the change was of the whole (the content, WordPress or storage directory).
+	 * @return string
+	 */
+	private static function kept_changing_cause( array $groups, bool $whole ): string {
+		if ( $whole ) {
+			return sprintf( 'The content directory, the WordPress directory or the storage directory kept changing while the backup listed the files (moved, replaced or pointed elsewhere again and again), and that changes where every group is, so the backup would hold none of the files of the groups %s.', implode( ', ', $groups ) );
+		}
 		return sprintf(
 			1 === count( $groups )
 				? 'The directory of the %s content group kept changing while the backup listed the files (it was moved, replaced or pointed elsewhere again and again), so the backup would hold none of its files.'
@@ -336,6 +373,19 @@ final class ReviewStep implements Step {
 	private static function changing( array $scan ): array {
 		$reasons = isset( $scan['group_reasons'] ) && is_array( $scan['group_reasons'] ) ? $scan['group_reasons'] : array();
 		return array_values( array_map( 'strval', array_keys( array_intersect( $reasons, array( Completeness::REASON_KEPT_CHANGING ) ) ) ) );
+	}
+
+	/**
+	 * Whether groups were held out because they kept changing and no group was listed at all: the backup would hold
+	 * the database alone.
+	 *
+	 * @param array<string, mixed> $scan     scan.summary.json.
+	 * @param string[]             $changing The groups held out (changing()).
+	 * @return bool
+	 */
+	private static function all_held( array $scan, array $changing ): bool {
+		$states = isset( $scan['group_states'] ) && is_array( $scan['group_states'] ) ? array_map( 'strval', $scan['group_states'] ) : array();
+		return array() !== $changing && ! in_array( ScanRoots::LISTED, $states, true );
 	}
 
 	/**

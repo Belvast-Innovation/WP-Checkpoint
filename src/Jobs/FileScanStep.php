@@ -79,6 +79,13 @@ final class FileScanStep implements Step {
 	private $directories = null;
 
 	/**
+	 * Entries a scanner unit handles at most, when given (from_plan_in()); null: FileScanner::UNIT_ENTRIES.
+	 *
+	 * @var int|null
+	 */
+	private $unit_entries = null;
+
+	/**
 	 * Where this site has each group to back up, group => directory (ScanRoots::resolve()'s "sources").
 	 *
 	 * @var array<string, string>
@@ -102,14 +109,22 @@ final class FileScanStep implements Step {
 	private $record = null;
 
 	/**
+	 * Whether groups were held out for a change in no group's own signature (the content, WordPress or storage
+	 * directory): then every group not held yet was held, and the review says the change was of the whole.
+	 *
+	 * @var bool
+	 */
+	private $held_whole = false;
+
+	/**
 	 * How many times a scan starts over because its roots resolved differently from one tick to the next. Every pass
 	 * lists the whole site again, so this bounds the work a scan can do to MAX_RESCANS + 1 passes (FileScanStepTest
 	 * measures four passes over a site of many files against the step's budget). Three: a directory that is moved
 	 * or pointed elsewhere once (a deployment, an update that renames a directory) costs one pass, and a second
 	 * such change in the same backup costs another; a third time in one backup is a directory that is changing on its
-	 * own, and listing it a fourth time would not give a listing that holds. After that, the groups that still change
-	 * are held out of the scan (ScanRoots::resolve_held()): asked about where someone answers, a failure where nobody
-	 * does (ReviewStep).
+	 * own, and listing it a fourth time would not give a listing that holds. After that, where nobody answers the
+	 * job stops; where someone does, the groups that still change are held out of the scan (ScanRoots::resolve_held())
+	 * and the review asks about them (settle()).
 	 */
 	const MAX_RESCANS = 3;
 
@@ -169,14 +184,17 @@ final class FileScanStep implements Step {
 	 * The step of from_plan() with the site's directories given instead of asked of WordPress (tests: the generated
 	 * layouts run the export's own step on directories of their own; ScanRoots::resolve_dirs()).
 	 *
-	 * @param callable      $directories function(): array<string, string>, the directories of ScanRoots::resolve_dirs().
-	 * @param int           $chunk_bytes Content chunk size.
-	 * @param callable|null $clean       Text cleaner, as from_plan().
+	 * @param callable      $directories  function(): array<string, string>, the directories of ScanRoots::resolve_dirs().
+	 * @param int           $chunk_bytes  Content chunk size.
+	 * @param callable|null $clean        Text cleaner, as from_plan().
+	 * @param int|null      $unit_entries Entries a scanner unit handles at most (FileScanner's 'unit_entries'); null:
+	 *                                    the scanner's own.
 	 * @return FileScanStep
 	 */
-	public static function from_plan_in( callable $directories, int $chunk_bytes = Manifest::DEFAULT_CHUNK, $clean = null ): FileScanStep {
-		$step              = self::from_plan( $chunk_bytes, $clean );
-		$step->directories = $directories;
+	public static function from_plan_in( callable $directories, int $chunk_bytes = Manifest::DEFAULT_CHUNK, $clean = null, ?int $unit_entries = null ): FileScanStep {
+		$step               = self::from_plan( $chunk_bytes, $clean );
+		$step->directories  = $directories;
+		$step->unit_entries = $unit_entries;
 		return $step;
 	}
 
@@ -253,6 +271,9 @@ final class FileScanStep implements Step {
 		);
 		if ( null !== $this->clean ) {
 			$options['mask'] = $this->clean;
+		}
+		if ( null !== $this->unit_entries ) {
+			$options['unit_entries'] = $this->unit_entries;
 		}
 		$scanner = new FileScanner( $this->roots, $this->exclusions, PHP_INT_SIZE, $this->chunk_bytes, $options );
 		$since   = 0;
@@ -334,9 +355,13 @@ final class FileScanStep implements Step {
 	 * anything yet takes the resolution of now. A scan begun by a version that kept no record starts over too (once,
 	 * not counted): nothing says which directories its lines came from.
 	 *
-	 * After MAX_RESCANS passes, a change does not start a plain pass: the groups whose own signature changed (all the
-	 * chosen ones not held yet, when the change is not in any group's own) are held out at the path recorded for them,
-	 * and the scan starts over without them. Each such pass holds at least one more group, so the passes end.
+	 * After MAX_RESCANS passes, a change does not start a plain pass. Where nobody answers (the policy for unread_roots
+	 * is "fail", UNATTENDED) the job stops then (Stopped), with no further pass. Otherwise the groups whose own
+	 * signature changed (all the chosen ones not held yet, when the change is not in any group's own) are held out at
+	 * the path recorded for them, and the scan starts over without them, so that what the review asks is about one
+	 * listing made from one resolution. Each such pass holds at least one more group, so the passes end.
+	 *
+	 * @throws Stopped When the scan would start over a fifth time and nobody answers.
 	 *
 	 * @param JobContext           $context Context.
 	 * @param string[]             $groups  The plan's groups.
@@ -344,13 +369,14 @@ final class FileScanStep implements Step {
 	 * @return array<string, mixed> The cursor to go on from (a fresh one when the scan started over).
 	 */
 	private function settle( JobContext $context, array $groups, array $cursor ): array {
-		$dirs    = null === $this->directories ? ScanRoots::directories() : (array) call_user_func( $this->directories );
-		$storage = $context->storage_path();
-		$record  = isset( $cursor['roots'] ) && is_array( $cursor['roots'] ) ? $cursor['roots'] : null;
-		$held    = null === $record ? array() : array_map( 'strval', (array) ( $record['held'] ?? array() ) );
-		$now     = self::resolution( $dirs, $groups, $storage, $held );
-		$started = isset( $cursor['scan'] ) && is_array( $cursor['scan'] );
-		$rescans = null === $record ? 0 : (int) ( $record['rescans'] ?? 0 );
+		$dirs             = null === $this->directories ? ScanRoots::directories() : (array) call_user_func( $this->directories );
+		$storage          = $context->storage_path();
+		$record           = isset( $cursor['roots'] ) && is_array( $cursor['roots'] ) ? $cursor['roots'] : null;
+		$held             = null === $record ? array() : array_map( 'strval', (array) ( $record['held'] ?? array() ) );
+		$now              = self::resolution( $dirs, $groups, $storage, $held );
+		$started          = isset( $cursor['scan'] ) && is_array( $cursor['scan'] );
+		$rescans          = null === $record ? 0 : (int) ( $record['rescans'] ?? 0 );
+		$this->held_whole = null !== $record && ! empty( $record['held_whole'] );
 		if ( $started && null !== $record && (string) ( $record['whole'] ?? '' ) === $now['signature']['whole'] ) {
 			$this->adopt( $now, $held, $rescans );
 			return $cursor;
@@ -367,14 +393,22 @@ final class FileScanStep implements Step {
 						$changed[] = $group;
 					}
 				}
-				if ( array() === $changed ) {
+				$whole = array() === $changed;
+				if ( $whole ) {
+					// The change is in no group's own: the content, WordPress or storage directory, or a group not chosen.
 					$changed = array_values( array_diff( $groups, array_keys( $held ) ) );
+				}
+				$policy = isset( $context->options()['policy'] ) && is_array( $context->options()['policy'] ) ? $context->options()['policy'] : array();
+				if ( 'fail' === ( $policy['unread_roots'] ?? 'ask' ) ) {
+					// Nobody answers (UNATTENDED): no backup leaves out a whole group unasked, so no further pass either.
+					throw new Stopped( ReviewStep::kept_changing_stop( $changed, $whole ), array( 'unread_roots' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- names content groups only; the runner stores it through the redactor and the presenter cleans it before display.
 				}
 				$paths = (array) ( $record['paths'] ?? array() );
 				foreach ( $changed as $group ) {
 					$held[ $group ] = (string) ( $paths[ $group ] ?? ( $dirs[ $group ] ?? '' ) );
 				}
-				$now = self::resolution( $dirs, $groups, $storage, $held );
+				$this->held_whole = $whole || ! empty( $record['held_whole'] );
+				$now              = self::resolution( $dirs, $groups, $storage, $held );
 				$context->logger()->warning( 'The directories of these content groups kept changing while the files were listed; they are left out of this backup', array( 'groups' => $changed ) );
 			} else {
 				$context->logger()->warning(
@@ -434,11 +468,12 @@ final class FileScanStep implements Step {
 			$paths[ $group ] = rtrim( Paths::normalize( (string) ( $now['dirs'][ $group ] ?? '' ) ), '/' );
 		}
 		$this->record = array(
-			'whole'   => $now['signature']['whole'],
-			'groups'  => $now['signature']['groups'],
-			'paths'   => $paths,
-			'held'    => $held,
-			'rescans' => $rescans,
+			'whole'      => $now['signature']['whole'],
+			'groups'     => $now['signature']['groups'],
+			'paths'      => $paths,
+			'held'       => $held,
+			'held_whole' => $this->held_whole,
+			'rescans'    => $rescans,
 		);
 	}
 
@@ -544,6 +579,7 @@ final class FileScanStep implements Step {
 			'warnings'                => array_merge( $this->root_warnings, $state['warnings'], PathKey::normalization_available() ? array() : array( self::normalization_warning() ) ),
 			'normalization_available' => PathKey::normalization_available(),
 			'root_ids'                => isset( $state['root_ids'] ) && is_array( $state['root_ids'] ) ? $state['root_ids'] : array(),
+			'root_nodes'              => isset( $state['root_nodes'] ) && is_array( $state['root_nodes'] ) ? $state['root_nodes'] : array(),
 			'root_groups'             => isset( $state['root_groups'] ) && is_array( $state['root_groups'] ) ? $state['root_groups'] : array(),
 			// The most entries a listing of each listed group's own directory had (none: the group was empty).
 			'root_entries'            => isset( $state['root_entries'] ) && is_array( $state['root_entries'] ) ? $state['root_entries'] : array(),
@@ -556,6 +592,8 @@ final class FileScanStep implements Step {
 			// The layout of the paths, when the whole scan was made with it; where the site has each group.
 			'layout'                  => isset( $state['layout'] ) && is_string( $state['layout'] ) ? $state['layout'] : '',
 			'group_sources'           => $this->sources,
+			// The groups held out because they kept changing were all the groups, for a change in none of their own.
+			'held_whole'              => $this->held_whole,
 			'exclusions'              => $this->exclusions->globs(),
 		);
 		foreach ( null === $lengths ? array() : $lengths as $list => $bytes ) {

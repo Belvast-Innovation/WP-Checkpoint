@@ -366,7 +366,8 @@ final class PackStepTest extends TestCase {
 		$restarted = array_filter(
 			$this->ctx->checkpoints,
 			static function ( array $c ): bool {
-				return isset( $c['cursor']['file']['restarts'] ) && $c['cursor']['file']['restarts'] > 0;
+				// Sent back to its index line with its count (begin_file() judges it again from there).
+				return isset( $c['cursor']['pending']['restarts'] ) && $c['cursor']['pending']['restarts'] > 0;
 			}
 		);
 		$this->assertNotEmpty( $restarted, 'the restart count is in the cursor: a restart is progress for the runner' );
@@ -646,7 +647,7 @@ final class PackStepTest extends TestCase {
 			),
 			$summary['outside']
 		);
-		$this->assertContains( '2 files resolve outside their content directory (through a link), or their content directory no longer leads where it did at the scan, and are not in the backup: wp-content/uploads/media/a.txt, wp-content/uploads/media/b.txt', $summary['warnings'] );
+		$this->assertContains( '2 files resolve outside their content directory (through a link) and are not in the backup: wp-content/uploads/media/a.txt, wp-content/uploads/media/b.txt', $summary['warnings'] );
 		$this->assertStringContainsString( 'resolves outside its content directory', $this->ctx->log() );
 		$this->assertStringNotContainsString( 'secret', implode( '', array_map( 'file_get_contents', glob( $this->ctx->work() . '/volumes/*' ) ?: array() ) ) );
 	}
@@ -698,7 +699,7 @@ final class PackStepTest extends TestCase {
 		list( $result ) = $this->drive( $this->step() );
 		$this->assertSame( StepResult::DONE, $result->kind );
 		$this->assertSame( array(), $this->packed() );
-		$this->assertSame( array( 'count' => 1, 'listed' => array( $photo ) ), $this->summary()['outside'] );
+		$this->assertSame( array( 'count' => 1, 'listed' => array( $photo ) ), $this->summary()['moved'] );
 	}
 
 	/**
@@ -727,7 +728,7 @@ final class PackStepTest extends TestCase {
 		list( $result ) = $this->drive( $this->step() );
 		$this->assertSame( StepResult::DONE, $result->kind );
 		$this->assertSame( array(), $this->packed() );
-		$this->assertSame( 1, $this->summary()['outside']['count'], 'left out because its root changed' );
+		$this->assertSame( 1, $this->summary()['moved']['count'], 'left out because its root changed' );
 		$this->assertSame( 0, $this->summary()['skipped']['count'], 'not "missing or unreadable"' );
 		$this->assertSame( array( 'count' => 1, 'bytes' => strlen( json_encode( $photo, JSON_UNESCAPED_SLASHES ) ) + 1 ), $this->summary()['left_out'] );
 		$this->assertSame( '"' . $photo . "\"\n", (string) file_get_contents( $this->ctx->work() . '/' . PackStep::LISTS['left_out'] ) );
@@ -755,7 +756,7 @@ final class PackStepTest extends TestCase {
 					'count'  => 1,
 					'listed' => array( $p ),
 				),
-				$this->summary()['outside']
+				$this->summary()['moved']
 			);
 		} finally {
 			unlink( $this->site ); // The link only, before anything removes the sandbox.
@@ -780,7 +781,7 @@ final class PackStepTest extends TestCase {
 		list( $result ) = $this->drive( new PackStep( $only_content, $this->options(), self::CHUNK ) );
 		$this->assertSame( StepResult::DONE, $result->kind );
 		$this->assertSame( array(), $this->packed() );
-		$this->assertSame( array( 'count' => 1, 'listed' => array( $photo ) ), $this->summary()['outside'] );
+		$this->assertSame( array( 'count' => 1, 'listed' => array( $photo ) ), $this->summary()['moved'] );
 		$this->assertStringContainsString( 'File left out: its content directory changed after the scan', $this->ctx->log() );
 	}
 
@@ -880,7 +881,7 @@ final class PackStepTest extends TestCase {
 		list( $result ) = $this->drive( new PackStep( $roots, $this->options(), self::CHUNK ) );
 		$this->assertSame( StepResult::DONE, $result->kind );
 		$this->assertSame( array(), $this->packed() );
-		$this->assertSame( 1, $this->summary()['outside']['count'] );
+		$this->assertSame( 1, $this->summary()['moved']['count'] );
 	}
 
 	public function test_listed_paths_stop_at_the_cap_while_the_count_and_the_warning_go_on(): void {
