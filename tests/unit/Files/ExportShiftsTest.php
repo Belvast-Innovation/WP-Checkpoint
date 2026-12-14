@@ -529,6 +529,8 @@ final class ExportShiftsTest extends TestCase {
 		$this->assertFalse( $record['held_whole'] );
 		$this->assertSame( 'unread', $attended['scan']['group_states']['uploads'] );
 		$this->assertSame( 'kept-changing', $attended['scan']['group_reasons']['uploads'] );
+		$this->assertSame( array( 'wp-content/uploads' ), $attended['scan']['lists']['unreadable'], 'its prefix among the entries not read (files.unread)' );
+		$this->assertSame( array( 'uploads' ), $attended['scan']['unread_roots'] );
 		$this->assertSame( array(), self::lines_of( $attended, 'uploads' ), 'none of its lines from any pass' );
 		foreach ( array( 'plugins', 'themes' ) as $group ) {
 			$this->assertSame( 'listed', $attended['scan']['group_states'][ $group ] );
