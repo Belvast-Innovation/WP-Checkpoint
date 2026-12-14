@@ -120,6 +120,212 @@ final class ManifestTest extends TestCase {
 		$this->assertSame( $none->to_json(), Manifest::from_json( $none->to_json() )->to_json() );
 	}
 
+	/**
+	 * Each of files.unread, files.left_out and files.not_held on base.json: what each variant does in the runtime
+	 * (accepted, or the field it reports) and whether the schema can say so (runtime_only: the schema must accept
+	 * the document while the runtime rejects it). The three lists have one shape and one set of limits.
+	 *
+	 * @return array<string, array{string, mixed, string|null, bool}>
+	 */
+	public static function unread_cases(): array {
+		$long = static function ( int $n, int $bytes ): array {
+			$out = array();
+			for ( $i = 0; $i < $n; $i++ ) {
+				$out[] = str_pad( sprintf( 'wp-content/uploads/%04d/', $i ), $bytes, 'x' );
+			}
+			return $out;
+		};
+		$cases = array(
+			'complete'                       => array( array( 'count' => 0, 'paths' => array(), 'more' => 0 ), null, false ),
+			'all listed'                     => array( array( 'count' => 2, 'paths' => array( 'wp-content/uploads/locked', 'wp-content/a.txt' ), 'more' => 0 ), null, false ),
+			'some not listed'                => array( array( 'count' => 5000, 'paths' => array( 'wp-content/uploads/locked' ), 'more' => 4999 ), null, false ),
+			'at the most paths'              => array( array( 'count' => 1000, 'paths' => $long( 1000, 200 ), 'more' => 0 ), null, false ),
+			'at the most bytes'              => array( array( 'count' => 64, 'paths' => $long( 64, 4096 ), 'more' => 0 ), null, false ),
+			'an unknown key'                 => array( array( 'count' => 0, 'paths' => array(), 'more' => 0, 'later' => true ), null, false ),
+			'not an object'                  => array( array( 1, 2 ), '', false ),
+			'without the count'              => array( array( 'paths' => array(), 'more' => 0 ), '.count', false ),
+			'without the more'               => array( array( 'count' => 0, 'paths' => array() ), '.more', false ),
+			'without the paths'              => array( array( 'count' => 0, 'more' => 0 ), '.paths', false ),
+			'a negative count'               => array( array( 'count' => -1, 'paths' => array(), 'more' => 0 ), '.count', false ),
+			'a path not a string'            => array( array( 'count' => 1, 'paths' => array( 7 ), 'more' => 0 ), '.paths[0]', false ),
+			'paths as an object'             => array( array( 'count' => 1, 'paths' => array( 'a' => 'b' ), 'more' => 0 ), '.paths', false ),
+			'one path too many'              => array( array( 'count' => 1001, 'paths' => $long( 1001, 30 ), 'more' => 0 ), '.paths', false ),
+			'one byte too many'              => array( array( 'count' => 65, 'paths' => array_merge( $long( 64, 4096 ), array( 'x' ) ), 'more' => 0 ), '.paths', true ),
+			'listed and not do not add up'   => array( array( 'count' => 3, 'paths' => array( 'a' ), 'more' => 1 ), '.more', true ),
+			'more listed than counted'       => array( array( 'count' => 0, 'paths' => array( 'a' ), 'more' => 0 ), '.more', true ),
+		);
+		$out = array();
+		foreach ( Manifest::ENTRY_LISTS as $list ) {
+			foreach ( $cases as $name => $case ) {
+				$out[ $list . ': ' . $name ] = array( $list, $case[0], null === $case[1] ? null : 'files.' . $list . $case[1], $case[2] );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * @dataProvider unread_cases
+	 *
+	 * @param string      $list         One of Manifest::ENTRY_LISTS.
+	 * @param mixed       $unread       The list.
+	 * @param string|null $field        The field reported, or null when accepted.
+	 * @param bool        $runtime_only Only the runtime can say so.
+	 */
+	public function test_the_entries_a_backup_could_not_read_are_checked_alike_by_the_runtime_and_the_schema( string $list, $unread, $field, bool $runtime_only ): void {
+		$base                   = json_decode( (string) file_get_contents( self::FIXTURES . '/valid/base.json' ), true );
+		$base['files'][ $list ] = $unread;
+		$json                   = (string) json_encode( $base );
+		if ( null === $field ) {
+			$manifest = Manifest::from_json( $json );
+			$this->assertTrue( $this->schema_accepts( $json ), 'the schema accepts what the runtime accepts' );
+			$expected = array_intersect_key( $unread, array_flip( array( 'count', 'paths', 'more' ) ) );
+			$this->assertSame( $expected, $manifest->{$list}() );
+			foreach ( array_diff( Manifest::ENTRY_LISTS, array( $list ) ) as $other ) {
+				$this->assertNull( $manifest->{$other}(), 'the other lists are not said' );
+			}
+			$out = $manifest->to_json();
+			$this->assertStringContainsString( '"' . $list . '":' . json_encode( $expected, JSON_UNESCAPED_SLASHES ), $out, 'written back as read, without what this version does not know' );
+			$this->assertSame( $out, Manifest::from_json( $out )->to_json(), 'stable' );
+			return;
+		}
+		try {
+			Manifest::from_json( $json );
+			$this->fail( 'expected ManifestError' );
+		} catch ( ManifestError $e ) {
+			$this->assertSame( $field, $e->field(), $e->getMessage() );
+		}
+		$this->assertSame( $runtime_only, $this->schema_accepts( $json ), $runtime_only ? 'a runtime-only rule: the schema must accept the document' : 'the schema rejects what the runtime rejects' );
+	}
+
+	public function test_a_manifest_written_before_the_unread_entries_were_says_nothing_of_them(): void {
+		$base = Manifest::from_json( (string) file_get_contents( self::FIXTURES . '/valid/base.json' ) );
+		$this->assertNull( $base->unread(), 'not known: not "complete"' );
+		$this->assertStringNotContainsString( '"unread"', $base->to_json() );
+	}
+
+	/**
+	 * files.unread, files.left_out and files.not_held each at its most (MAX_UNREAD_BYTES, paths of the longest a
+	 * string may be), every group with a reason, and every other list at the realistic most of
+	 * test_the_largest_legal_manifest_stays_under_the_size_limit(): within MAX_JSON_BYTES, and read within the
+	 * step's memory budget.
+	 */
+	public function test_the_most_unread_entries_with_the_largest_manifest_stay_under_the_size_and_memory_limits(): void {
+		$base                       = json_decode( (string) file_get_contents( self::FIXTURES . '/valid/base.json' ), true );
+		$base['database']['tables'] = array();
+		for ( $i = 0; $i < Manifest::MAX_TABLES; $i++ ) {
+			$base['database']['tables'][] = array( 'name' => str_pad( 'wp_' . $i . '_', Manifest::MAX_TABLE_NAME, 'x' ), 'rows' => Manifest::MAX_BYTES, 'bytes' => Manifest::MAX_BYTES, 'chunks' => Manifest::MAX_TABLE_CHUNKS, 'sha256' => hash( 'sha256', (string) $i ) );
+		}
+		$base['volumes'] = array();
+		$four            = array( hash( 'sha256', 'a' ), hash( 'sha256', 'b' ), hash( 'sha256', 'c' ), hash( 'sha256', 'd' ) );
+		for ( $i = 0; $i < Manifest::MAX_VOLUMES; $i++ ) {
+			$base['volumes'][] = array( 'path' => sprintf( 'site-20260918-100000-a1b2.part%04d.wpcheckpoint.zip', $i ), 'bytes' => 1073741824, 'chunks' => $four, 'sha256' => hash( 'sha256', implode( '', $four ) ) );
+		}
+		$base['warnings'] = array_fill( 0, Manifest::MAX_WARNINGS, str_repeat( 'w', 200 ) );
+		// JSON escapes a "/" when not told otherwise; the canonical output does not: the worst case is the bytes.
+		$paths = array();
+		$per   = 4096;
+		for ( $i = 0; $i < intdiv( Manifest::MAX_UNREAD_BYTES, $per ); $i++ ) {
+			$paths[] = str_pad( sprintf( 'wp-content/uploads/%04d/', $i ), $per, 'x' );
+		}
+		$this->assertSame( Manifest::MAX_UNREAD_BYTES, strlen( implode( '', $paths ) ), 'the control: the paths are at their most' );
+		foreach ( Manifest::ENTRY_LISTS as $list ) {
+			$base['files'][ $list ] = array( 'count' => Manifest::MAX_BYTES, 'paths' => $paths, 'more' => Manifest::MAX_BYTES - count( $paths ) );
+		}
+		$base['files']['count'] = 0;
+		$base['files']['groups'] = array();
+		foreach ( $base['contents']['files'] as $group ) {
+			$base['files']['groups'][ $group ] = array( 'count' => 0, 'state' => 'unread', 'reason' => str_repeat( 'r', 32 ), 'source' => '/' . str_repeat( 's', 4095 ) );
+		}
+		$json = (string) json_encode( $base, JSON_UNESCAPED_SLASHES );
+		$this->assertLessThanOrEqual( Manifest::MAX_JSON_BYTES, strlen( $json ) );
+		$manifest = \WPCheckpoint\Tests\Fixtures\MemoryBudget::within(
+			32 * 1048576,
+			static function () use ( $json ): Manifest {
+				return Manifest::from_json( $json );
+			}
+		);
+		$out = $manifest->to_json();
+		$this->assertLessThanOrEqual( Manifest::MAX_JSON_BYTES, strlen( $out ), 'the canonical output fits the limit' );
+		$this->assertSame( $out, Manifest::from_json( $out )->to_json(), 'and reads back' );
+		foreach ( Manifest::ENTRY_LISTS as $list ) {
+			$this->assertSame( count( $paths ), count( $manifest->{$list}()['paths'] ), $list );
+		}
+		$this->assertCount( count( $base['contents']['files'] ), $manifest->group_reasons_declared() );
+	}
+
+	public function test_the_reasons_and_the_lists_of_entries_not_in_the_archive_are_read_and_written_back_the_same(): void {
+		$manifest = Manifest::from_json( (string) file_get_contents( self::FIXTURES . '/valid/group_reasons_and_entry_lists.json' ) );
+		$this->assertSame( array( 'themes' => 'cannot-be-read', 'mu-plugins' => 'merged' ), $manifest->group_reasons_declared() );
+		$this->assertSame( array( 'count' => 1, 'paths' => array( 'wp-content/themes' ), 'more' => 0 ), $manifest->unread() );
+		$this->assertSame( array( 'count' => 3, 'paths' => array( "wp-content/uploads/a\u{e9}" ), 'more' => 2 ), $manifest->left_out() );
+		$this->assertSame( array( 'count' => 2, 'paths' => array( 'wp-content/plugins/dev-plugin', 'wp-content/uploads/fifo' ), 'more' => 0 ), $manifest->not_held() );
+		$out = $manifest->to_json();
+		$this->assertStringContainsString( '"themes":{"count":0,"state":"unread","reason":"cannot-be-read"}', $out );
+		$this->assertStringContainsString( '"unread":{"count":1,"paths":["wp-content/themes"],"more":0},"left_out":{"count":3,', $out );
+		$this->assertSame( $out, Manifest::from_json( $out )->to_json(), 'stable' );
+		$this->assertTrue( $this->schema_accepts( $out ) );
+
+		// The control: a manifest without them says none.
+		$base = Manifest::from_json( (string) file_get_contents( self::FIXTURES . '/valid/group_states_of_each_kind.json' ) );
+		$this->assertSame( array(), $base->group_reasons_declared() );
+		$this->assertNull( $base->left_out() );
+		$this->assertNull( $base->not_held() );
+	}
+
+	/**
+	 * files.groups.<group>.reason on group_states_of_each_kind.json (themes unread, mu-plugins absent, plugins listed):
+	 * group => [state (null: as it is), reason], the field reported (null: accepted), runtime only.
+	 *
+	 * @return array<string, array{string, string|null, mixed, string|null, bool}>
+	 */
+	public static function reason_cases(): array {
+		return array(
+			'a known code on a group not read'       => array( 'themes', null, 'cannot-be-read', null, false ),
+			'another known code'                     => array( 'themes', null, 'merged', null, false ),
+			'a code of a later version'              => array( 'themes', null, 'later-reason', null, false ),
+			'on a state of a later version'          => array( 'themes', 'later', 'cannot-be-read', null, false ),
+			'not the shape of a code'                => array( 'themes', null, 'Cannot Be Read', 'files.groups.themes.reason', false ),
+			'too long'                               => array( 'themes', null, str_repeat( 'r', 33 ), 'files.groups.themes.reason', false ),
+			'not a string'                           => array( 'themes', null, 7, 'files.groups.themes.reason', false ),
+			'on a listed group'                      => array( 'plugins', null, 'cannot-be-read', 'files.groups.plugins.reason', true ),
+			'on a group not there'                   => array( 'mu-plugins', null, 'cannot-be-read', 'files.groups.mu-plugins.reason', true ),
+			'on a group read and not archived'       => array( 'themes', 'not-archived', 'cannot-be-read', 'files.groups.themes.reason', true ),
+		);
+	}
+
+	/**
+	 * @dataProvider reason_cases
+	 *
+	 * @param string      $group        Group.
+	 * @param string|null $state        Its state instead of the fixture's.
+	 * @param mixed       $reason       Its reason.
+	 * @param string|null $field        The field reported, or null when accepted.
+	 * @param bool        $runtime_only Only the runtime can say so.
+	 */
+	public function test_a_groups_reason_is_checked_alike_by_the_runtime_and_the_schema( string $group, $state, $reason, $field, bool $runtime_only ): void {
+		$base = json_decode( (string) file_get_contents( self::FIXTURES . '/valid/group_states_of_each_kind.json' ), true );
+		if ( null !== $state ) {
+			$base['files']['groups'][ $group ]['state'] = $state;
+		}
+		$base['files']['groups'][ $group ]['reason'] = $reason;
+		$json                                        = (string) json_encode( $base );
+		if ( null === $field ) {
+			$manifest = Manifest::from_json( $json );
+			$this->assertTrue( $this->schema_accepts( $json ), 'the schema accepts what the runtime accepts' );
+			$this->assertSame( array( $group => $reason ), $manifest->group_reasons_declared() );
+			$out = $manifest->to_json();
+			$this->assertSame( $out, Manifest::from_json( $out )->to_json(), 'stable' );
+			return;
+		}
+		try {
+			Manifest::from_json( $json );
+			$this->fail( 'expected ManifestError' );
+		} catch ( ManifestError $e ) {
+			$this->assertSame( $field, $e->field(), $e->getMessage() );
+		}
+		$this->assertSame( $runtime_only, $this->schema_accepts( $json ), $runtime_only ? 'a runtime-only rule: the schema must accept the document' : 'the schema rejects what the runtime rejects' );
+	}
+
 	public function test_document_level_rejections(): void {
 		foreach ( array( '', 'null', '[]', '"x"', '{"format": ', str_repeat( '[', 40 ) . str_repeat( ']', 40 ) ) as $json ) {
 			try {

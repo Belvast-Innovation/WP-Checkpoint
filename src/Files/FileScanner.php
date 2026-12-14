@@ -7,9 +7,11 @@
 
 namespace WPCheckpoint\Files;
 
+use WPCheckpoint\Archive\Completeness;
 use WPCheckpoint\Archive\EntryPath;
 use WPCheckpoint\Archive\Manifest;
 use WPCheckpoint\Archive\Packer;
+use WPCheckpoint\Support\Listing;
 use WPCheckpoint\Support\Paths;
 use WPCheckpoint\Support\Utf8;
 
@@ -56,6 +58,12 @@ final class FileScanner {
 	 */
 	const SKIP    = 'skip';
 	const COLLIDE = 'collide';
+	/**
+	 * An entry of the content directory at a named group's own path ('own' of a root, ScanRoots): whatever is there
+	 * (a directory, a link, a file), the group's own root or mark says what was done with it; the content
+	 * directory's root neither lists it nor reports it.
+	 */
+	const OWN = 'own';
 
 	/**
 	 * The finding (a counter and a list of the summary) for the entries left out as COLLIDE: an entry of the content
@@ -80,7 +88,7 @@ final class FileScanner {
 	 * hold (what a root that is a link must not lead to or above: Links::root_verdict()), refuse (why the root is
 	 * not scanned at all, '' when it is): see ScanRoots::resolve().
 	 *
-	 * @var array<int, array{group: string, path: string, prefix: string, skip: string[], also: string[], hold: string[], collide: string[], refuse: string}>
+	 * @var array<int, array{group: string, path: string, prefix: string, skip: string[], also: string[], hold: string[], collide: string[], own: string[], refuse: string, mark?: array{state: string, reason: string, record: bool}}>
 	 */
 	private $roots;
 
@@ -135,6 +143,22 @@ final class FileScanner {
 	private $root_base;
 
 	/**
+	 * Where each entry not in the backup goes, by list (Manifest::ENTRY_LISTS: 'unread', 'left_out', 'not_held'), all
+	 * of them in order: the step writes each list to a work file the manifest takes them from.
+	 *
+	 * @var callable|null function( string $list, string $p ): void
+	 */
+	private $lists;
+
+	/**
+	 * Listings of directories already made in this unit for Listing::kind() (of a name it cannot look at, whose
+	 * directory it lists to see whether the name is gone): each directory once per unit, however many such names.
+	 *
+	 * @var array<string, array<int, string>|null>
+	 */
+	private $listings = array();
+
+	/**
 	 * Per root: the skipped directories by comparison key. 'skip' and 'also' as SKIP, by Links::key() (the real
 	 * path, or the spelling when it does not resolve); 'collide' as COLLIDE, by the real path of the directory the
 	 * entry is in and the entry's own name (never where a link of that name leads).
@@ -153,15 +177,16 @@ final class FileScanner {
 	/**
 	 * Constructor.
 	 *
-	 * @param array<int, array{group: string, path: string, prefix: string, skip?: string[], also_skip?: string[], hold?: string[], collide?: string[], refuse?: string}> $roots Roots in scan order (ScanRoots::resolve()).
-	 * @param Exclusions                                                                                                                                                  $exclusions Exclusions.
-	 * @param int                                                                                                                                                         $int_size   PHP_INT_SIZE of the platform.
-	 * @param int                                                                                                                                                         $chunk_bytes Content chunk size (bounds the largest indexable file).
-	 * @param array{abspath?: string, mask?: callable, link_state?: callable, probed?: callable, root_base?: callable}                                                    $options    'abspath': the WordPress directory ('' refuses every root that is a link);
-	 *                                                                                                                                       'mask': function( string $path ): string for the target of a followed root (without it the
-	 *                                                                                                                                       target is not shown); 'link_state': the link test (Links::state()); 'probed': whether a link
-	 *                                                                                                                                       answer can only have come from probing the entries (Links::only_probed()); 'root_base': what entries are
-	 *                                                                                                                                                          compared with (the root's real path, Links::key()).
+	 * @param array<int, array{group: string, path: string, prefix: string, skip?: string[], also_skip?: string[], hold?: string[], collide?: string[], refuse?: string, mark?: array{state: string, reason: string, record: bool}}> $roots Roots in scan order (ScanRoots::resolve(): a group with a mark is not scanned, only recorded).
+	 * @param Exclusions                                                                                                                                                                                                             $exclusions Exclusions.
+	 * @param int                                                                                                                                                                                                                    $int_size   PHP_INT_SIZE of the platform.
+	 * @param int                                                                                                                                                                                                                    $chunk_bytes Content chunk size (bounds the largest indexable file).
+	 * @param array{abspath?: string, mask?: callable, link_state?: callable, probed?: callable, root_base?: callable, lists?: callable}                                                                                             $options    'lists': function( string $list, string $p ): void, called with every entry not in the backup, by list (see $lists);
+	 *                                                                                                                                                                                                                                           'abspath': the WordPress directory ('' refuses every root that is a link);
+	 *                                                                                                                                                                                                  'mask': function( string $path ): string for the target of a followed root (without it the
+	 *                                                                                                                                                                                                  target is not shown); 'link_state': the link test (Links::state()); 'probed': whether a link
+	 *                                                                                                                                                                                                  answer can only have come from probing the entries (Links::only_probed()); 'root_base': what entries are
+	 *                                                                                                                                                                                                                     compared with (the root's real path, Links::key()).
 	 */
 	public function __construct( array $roots, Exclusions $exclusions, int $int_size = PHP_INT_SIZE, int $chunk_bytes = Manifest::DEFAULT_CHUNK, array $options = array() ) {
 		$this->roots = array();
@@ -182,7 +207,17 @@ final class FileScanner {
 				'refuse'  => isset( $root['refuse'] ) ? (string) $root['refuse'] : '',
 				// Left out, and listed as GROUP_PATHS (ScanRoots: an entry at another group's path).
 				'collide' => isset( $root['collide'] ) ? array_map( 'strval', (array) $root['collide'] ) : array(),
+				// The named groups' own paths in the content directory (OWN).
+				'own'     => isset( $root['own'] ) ? array_map( 'strval', (array) $root['own'] ) : array(),
 			);
+			if ( isset( $root['mark'] ) && is_array( $root['mark'] ) ) {
+				// A group without a directory to scan (ScanRoots): what it records when the scan comes to it.
+				$this->roots[ count( $this->roots ) - 1 ]['mark'] = array(
+					'state'  => (string) $root['mark']['state'],
+					'reason' => (string) $root['mark']['reason'],
+					'record' => ! empty( $root['mark']['record'] ),
+				);
+			}
 		}
 		foreach ( $this->roots as $i => $root ) {
 			// By real path (the spelling when it does not resolve yet): a root reached through a link lists its
@@ -190,6 +225,14 @@ final class FileScanner {
 			$this->skip_keys[ $i ] = array();
 			foreach ( array_merge( $root['skip'], $root['also'] ) as $dir ) {
 				$this->skip_keys[ $i ][ Links::key( $dir ) ] = self::SKIP;
+			}
+			foreach ( $root['own'] as $dir ) {
+				// The entry of that name itself, whatever it is: its directory's real path and its name (as COLLIDE).
+				// A group's directory that is skipped (SKIP, by where it is) stays so.
+				$key = Links::key( Links::key( dirname( $dir ) ) . '/' . basename( $dir ), false );
+				if ( ! isset( $this->skip_keys[ $i ][ $key ] ) ) {
+					$this->skip_keys[ $i ][ $key ] = self::OWN;
+				}
 			}
 			foreach ( $root['collide'] as $dir ) {
 				// The entry of that name itself, not where a link of that name leads (a link is never entered, and
@@ -209,6 +252,7 @@ final class FileScanner {
 		$this->link_state = isset( $options['link_state'] ) && is_callable( $options['link_state'] ) ? $options['link_state'] : array( Links::class, 'state' );
 		$this->probed     = isset( $options['probed'] ) && is_callable( $options['probed'] ) ? $options['probed'] : array( Links::class, 'only_probed' );
 		$this->root_base  = isset( $options['root_base'] ) && is_callable( $options['root_base'] ) ? $options['root_base'] : array( Links::class, 'key' );
+		$this->lists      = isset( $options['lists'] ) && is_callable( $options['lists'] ) ? $options['lists'] : null;
 	}
 
 	/**
@@ -218,10 +262,10 @@ final class FileScanner {
 	 */
 	public static function initial_state(): array {
 		return array(
-			'root'     => 0,
-			'stack'    => array(),
-			'done'     => false,
-			'counts'   => array(
+			'root'           => 0,
+			'stack'          => array(),
+			'done'           => false,
+			'counts'         => array(
 				'files'            => 0,
 				'bytes'            => 0,
 				'directories'      => 0,
@@ -238,15 +282,23 @@ final class FileScanner {
 				'undecided'        => 0,
 				self::GROUP_PATHS  => 0,
 			),
-			'lists'    => array(
+			'lists'          => array(
 				'unreadable'      => array(),
 				self::GROUP_PATHS => array(),
 				'too_large'       => array(),
 				'over_volume'     => array(),
 				'heavy'           => array(),
 			),
-			'warnings' => array(),
-			'limits'   => array(),
+			'warnings'       => array(),
+			'limits'         => array(),
+			// Every entry not in the backup, counted by list (Manifest::ENTRY_LISTS; listed()).
+			'unread_paths'   => 0,
+			'left_out_paths' => 0,
+			'not_held_paths' => 0,
+			// The groups whose own directory could not be read: listed, entered, or looked at.
+			'unread_roots'   => array(),
+			// Why each group not scanned was not (Completeness's codes; none for a group positively not there).
+			'group_reasons'  => array(),
 		);
 	}
 
@@ -272,7 +324,8 @@ final class FileScanner {
 				$this->warn( $state, 'invalid_patterns', 'An exclusion pattern could not be used: ' . $glob );
 			}
 		}
-		$handled = 0;
+		$handled        = 0;
+		$this->listings = array(); // A unit's own: a listing made in an earlier unit may be out of date.
 		while ( $handled < self::UNIT_ENTRIES ) {
 			if ( array() === $state['stack'] ) {
 				if ( (int) $state['root'] >= count( $this->roots ) ) {
@@ -295,8 +348,15 @@ final class FileScanner {
 			$root  = $this->roots[ (int) $state['root'] ];
 			$abs   = '' === $frame['dir'] ? $root['path'] : $root['path'] . '/' . $frame['dir'];
 			$names = $this->sorted_names( $abs );
-			if ( null === $names ) {
+			// A directory that lists but cannot be entered holds what its names say, and none of it can be looked at
+			// (every look fails as if it were gone): one unreadable entry, as one that does not list. One that lists
+			// nothing has nothing missing, entered or not.
+			if ( null === $names || ( array() !== $names && ! Listing::enterable( $abs ) ) ) {
 				$this->record( $state, 'unreadable', $this->archive_path( $root, $frame['dir'] ) );
+				if ( '' === $frame['dir'] ) {
+					// Its group's directory: not listed (with no file, that would say the group was empty).
+					$this->unread_root( $state, $root['group'] );
+				}
 				array_pop( $state['stack'] );
 				$this->leave( $state );
 				continue;
@@ -347,28 +407,39 @@ final class FileScanner {
 	 * pre-flight asks before backing up without it). A root that is a link is followed when Links::root_refusal()
 	 * allows it, and the report says so and where it leads (masked).
 	 *
-	 * @param array<string, mixed>                                                                                                                  $state State (updated).
-	 * @param array{group: string, path: string, prefix: string, skip: string[], also: string[], hold: string[], collide: string[], refuse: string} $root  Root.
+	 * Every group not scanned ends here with its state and reason: one with a mark (ScanRoots gave it no directory to
+	 * scan), a refused one, and one whose directory is not one to enter by now (judged as at the resolution,
+	 * ScanRoots::judge_path()). A group that cannot be read has its prefix recorded as unreadable, once.
+	 *
+	 * @param array<string, mixed>                                                                                                                                                                             $state State (updated).
+	 * @param array{group: string, path: string, prefix: string, skip: string[], also: string[], hold: string[], collide: string[], refuse: string, mark?: array{state: string, reason: string, record: bool}} $root  Root.
 	 * @return bool
 	 */
 	private function root_usable( array &$state, array $root ): bool {
+		if ( isset( $root['mark'] ) ) {
+			// Said by the resolution's warnings.
+			$this->conclude( $state, $root, $root['mark'] );
+			return false;
+		}
 		if ( '' !== $root['refuse'] ) {
 			$this->warn( $state, 'unreadable', sprintf( 'The "%1$s" content directory was not scanned: %2$s (%3$s).', $root['group'], $root['refuse'], $root['prefix'] ), true );
-			$state['group_states'][ $root['group'] ] = ScanRoots::UNREAD;
+			$this->conclude( $state, $root, ScanRoots::judged( ScanRoots::UNREAD ) );
 			return false;
 		}
 		$verdict = Links::root_verdict( $root['path'], $this->abspath, $root['skip'], $this->link_state, $root['hold'] );
 		if ( $verdict['unknown'] ) {
 			$this->undecided( $state );
 		}
-		if ( '' !== $verdict['refusal'] ) {
+		if ( '' !== $verdict['refusal'] && isset( ScanRoots::REFUSALS[ $verdict['refusal'] ] ) ) {
 			$this->warn( $state, 'unreadable', sprintf( $verdict['link'] ? 'The "%1$s" content directory is a link and was not scanned: %2$s (%3$s).' : 'The "%1$s" content directory was not scanned: %2$s (%3$s).', $root['group'], Links::refusal_text( $verdict['refusal'], $verdict['link'] ), $root['prefix'] ), true );
-			$state['group_states'][ $root['group'] ] = ScanRoots::UNREAD;
+			$this->conclude( $state, $root, ScanRoots::judged( ScanRoots::UNREAD, ScanRoots::REFUSALS[ $verdict['refusal'] ] ) );
 			return false;
 		}
-		if ( ! $verdict['link'] && ! is_dir( $root['path'] ) ) {
-			$this->warn( $state, 'unreadable', 'A content directory is missing and was not scanned: ' . $root['prefix'], true );
-			$state['group_states'][ $root['group'] ] = Paths::positively_gone( $root['path'] ) ? ScanRoots::ABSENT : ScanRoots::UNREAD;
+		if ( '' !== $verdict['refusal'] || ( ! $verdict['link'] && ! is_dir( $root['path'] ) ) ) {
+			// Not a directory to enter (by now; or a link that does not lead to one): what is there, judged once.
+			$judged = ScanRoots::judge_path( $root['path'] );
+			$this->warn( $state, 'unreadable', self::not_scanned_text( $root, $verdict['link'] || '' !== $verdict['refusal'], $judged['reason'] ), true );
+			$this->conclude( $state, $root, $judged );
 			return false;
 		}
 		if ( $verdict['link'] ) {
@@ -468,6 +539,21 @@ final class FileScanner {
 		if ( Utf8::scrub( $p ) !== $p || null !== EntryPath::problem( $p ) ) {
 			++$state['counts']['bad_names'];
 			$this->warn( $state, 'bad_names', 'A file or directory was skipped because its name cannot be stored in an archive: ' . $root['prefix'] . '/' . Utf8::scrub( $rel ) );
+			$shown = self::shown( $p );
+			if ( ! $this->exclusions->excludes( $shown ) ) {
+				// Readable and not in the backup: left out, under the name as it can be shown.
+				$this->listed( $state, 'left_out', $shown );
+			}
+			return null;
+		}
+		$skipped = $this->skipped( $state, $root, $rel, $abs );
+		if ( self::OWN === $skipped ) {
+			// A named group's own path (whatever is there): that group's root or mark says what was done with it.
+			return null;
+		}
+		if ( self::SKIP === $skipped ) {
+			// Another root's directory, a group not chosen, the storage: not this root's to list or report, a link included.
+			++$state['counts']['excluded'];
 			return null;
 		}
 		// A symbolic link, or on Windows a directory junction, which is_link() does not report (right after is_link(),
@@ -484,6 +570,10 @@ final class FileScanner {
 		}
 		if ( Links::LINK === $link ) {
 			++$state['counts']['links'];
+			if ( ! $this->exclusions->excludes( $p ) ) {
+				// A kind of entry the format does not hold (by the exclusions alone: where a link leads says nothing).
+				$this->listed( $state, 'not_held', $p );
+			}
 			return null;
 		}
 		if ( Links::UNKNOWN === $link && false === Paths::real( $abs ) ) {
@@ -504,10 +594,12 @@ final class FileScanner {
 			if ( ! $this->in_place( $state, $root, $rel, $abs ) ) {
 				++$state['counts']['links'];
 				$this->warn( $state, 'links', 'A directory that resolves to another place than where it is listed was left out: ' . $p );
+				if ( ! $this->exclusions->excludes( $p ) ) {
+					$this->listed( $state, 'not_held', $p ); // As a link.
+				}
 				return null;
 			}
 		}
-		$skipped = $this->skipped( $state, $root, $rel, $abs );
 		if ( self::COLLIDE === $skipped ) {
 			// A finding of its own, with what it is: nothing here could not be read.
 			$this->record( $state, self::GROUP_PATHS, $p );
@@ -534,10 +626,19 @@ final class FileScanner {
 			}
 			return $frame;
 		}
-		$type = @filetype( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a vanished entry is handled below.
-		if ( 'file' !== $type ) {
-			if ( false !== $type ) {
+		$kind = Listing::kind( $abs, $this->listings );
+		if ( Listing::REGULAR !== $kind ) {
+			if ( Listing::UNKNOWN === $kind ) {
+				// Listed, and not to be looked at: not one that went away since the listing.
+				$this->record( $state, 'unreadable', $p );
+			} elseif ( Listing::DIR === $kind ) {
+				// A directory by its own entry that is_dir() above did not reach: not one to enter, so not read.
+				$this->record( $state, 'unreadable', $p );
+			} elseif ( Listing::GONE !== $kind ) {
+				// A FIFO, a socket, a device (OTHER), or a link that the link test above did not see as one (LINK): not a
+				// kind the format holds.
 				++$state['counts']['special'];
+				$this->listed( $state, 'not_held', $p );
 			}
 			return null;
 		}
@@ -600,18 +701,73 @@ final class FileScanner {
 	 * @return string[]|null
 	 */
 	private function sorted_names( string $dir ) {
-		$entries = @scandir( $dir, SCANDIR_SORT_NONE ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an unreadable directory is recorded by the caller.
-		if ( false === $entries ) {
-			return null;
+		$listing = Listing::of( $dir );
+		if ( ! $listing->listable() ) {
+			return null; // Recorded by the caller.
 		}
-		$names = array();
-		foreach ( $entries as $entry ) {
-			if ( '.' !== $entry && '..' !== $entry ) {
-				$names[] = $entry;
-			}
-		}
+		$names = $listing->names();
 		sort( $names, SORT_STRING );
 		return $names;
+	}
+
+	/**
+	 * Name a group whose own directory could not be read (once).
+	 *
+	 * @param array<string, mixed> $state State (updated).
+	 * @param string               $group Group.
+	 * @return void
+	 */
+	private function unread_root( array &$state, string $group ): void {
+		// A scan a version before this began has no place for it in its state yet.
+		$roots = isset( $state['unread_roots'] ) && is_array( $state['unread_roots'] ) ? $state['unread_roots'] : array();
+		if ( ! in_array( $group, $roots, true ) ) {
+			$roots[] = $group;
+		}
+		$state['unread_roots']            = $roots;
+		$state['group_states'][ $group ]  = ScanRoots::UNREAD;
+		$state['group_reasons'][ $group ] = Completeness::REASON_CANNOT_BE_READ;
+	}
+
+	/**
+	 * What the scan says of a root that is not a directory to enter when it comes to it (ScanRoots::judge_path()).
+	 *
+	 * @param array<string, mixed> $root   Root.
+	 * @param bool                 $link   Whether it is a link.
+	 * @param string               $reason The reason judged ('' when positively not there).
+	 * @return string
+	 */
+	private static function not_scanned_text( array $root, bool $link, string $reason ): string {
+		if ( Completeness::REASON_CANNOT_BE_READ === $reason ) {
+			return sprintf( $link ? 'The "%1$s" content directory is a link and was not scanned: where it leads cannot be looked at (%2$s).' : 'The "%1$s" content directory cannot be looked at and was not scanned (%2$s).', $root['group'], $root['prefix'] );
+		}
+		if ( Completeness::REASON_NOT_A_DIRECTORY === $reason ) {
+			return sprintf( $link ? 'The "%1$s" content directory is a link and was not scanned: it does not lead to a directory (%2$s).' : 'The "%1$s" content directory is not a directory and was not scanned (%2$s).', $root['group'], $root['prefix'] );
+		}
+		return $link ? sprintf( 'The "%1$s" content directory is a link and was not scanned: it leads to nothing that exists (%2$s).', $root['group'], $root['prefix'] ) : 'A content directory is missing and was not scanned: ' . $root['prefix'];
+	}
+
+	/**
+	 * A group not scanned, with its conclusion: its state and reason, and (when it cannot be read) its prefix recorded
+	 * as unreadable and the group named among the ones whose directory could not be read.
+	 *
+	 * @param array<string, mixed>                               $state  State (updated).
+	 * @param array<string, mixed>                               $root   Root.
+	 * @param array{state: string, reason: string, record: bool} $judged Conclusion (ScanRoots::judged()).
+	 * @return void
+	 */
+	private function conclude( array &$state, array $root, array $judged ): void {
+		$group = (string) $root['group'];
+		if ( $judged['record'] ) {
+			$this->record( $state, 'unreadable', (string) $root['prefix'] );
+			$this->unread_root( $state, $group );
+			return;
+		}
+		$state['group_states'][ $group ] = $judged['state'];
+		if ( '' !== $judged['reason'] ) {
+			$state['group_reasons'][ $group ] = $judged['reason'];
+		} else {
+			unset( $state['group_reasons'][ $group ] );
+		}
 	}
 
 	/**
@@ -639,6 +795,40 @@ final class FileScanner {
 		$state['lists'][ $kind ]  = isset( $state['lists'][ $kind ] ) && is_array( $state['lists'][ $kind ] ) ? $state['lists'][ $kind ] : array();
 		if ( count( $state['lists'][ $kind ] ) < self::MAX_LISTED ) {
 			$state['lists'][ $kind ][] = $p;
+		}
+		if ( 'unreadable' === $kind ) {
+			$this->listed( $state, 'unread', $p );
+		} elseif ( self::GROUP_PATHS === $kind ) {
+			// Left out whatever the review answers: a backup that is written without asking has left it out.
+			$this->listed( $state, 'left_out', $p );
+		}
+	}
+
+	/**
+	 * A path an archive cannot hold, as the manifest's list shows it: valid UTF-8 (Utf8::scrub()), and each control
+	 * character as "?" (readable where it is shown; the list's byte cap counts what JSON makes of each path,
+	 * ManifestStep::entry_lists()). A replacement that fails gives a fixed text, never the name as it was.
+	 *
+	 * @param string $p Archive path.
+	 * @return string
+	 */
+	private static function shown( string $p ): string {
+		$shown = preg_replace( '/[\x00-\x1F\x7F]/', '?', Utf8::scrub( $p ) );
+		return is_string( $shown ) ? $shown : '(a name that cannot be shown)';
+	}
+
+	/**
+	 * Count an entry not in the backup in its list (Manifest::ENTRY_LISTS) and hand it on to be written.
+	 *
+	 * @param array<string, mixed> $state State (updated): unread_paths, left_out_paths, not_held_paths.
+	 * @param string               $which 'unread', 'left_out' or 'not_held'.
+	 * @param string               $p     Archive path (one an archive could not hold is shown as Utf8::scrub() gives it).
+	 * @return void
+	 */
+	private function listed( array &$state, string $which, string $p ): void {
+		$state[ $which . '_paths' ] = (int) ( $state[ $which . '_paths' ] ?? 0 ) + 1;
+		if ( null !== $this->lists ) {
+			call_user_func( $this->lists, $which, $p );
 		}
 	}
 

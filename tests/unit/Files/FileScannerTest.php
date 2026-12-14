@@ -624,6 +624,149 @@ final class FileScannerTest extends TestCase {
 		$this->assertSame( array( 'wp-content/locked', 'wp-content/secret.txt' ), $state['lists']['unreadable'] );
 	}
 
+	/**
+	 * A directory that lists but cannot be entered (read, no search): the names of what it holds are there, what
+	 * each is is not. It is one unreadable entry, never a directory whose contents vanished.
+	 */
+	public function test_a_directory_that_lists_but_cannot_be_entered_is_unreadable_not_left_out(): void {
+		Permissions::require_enforced();
+		$this->put( 'c/a.txt' );
+		$this->put( 'c/shut/f.txt' );
+		$this->put( 'c/shut/sub/g.txt' );
+		$this->put( 'c/z.txt' );
+		chmod( $this->root . '/c/shut', 0644 );
+		$this->assertCount( 4, (array) @scandir( $this->root . '/c/shut' ), 'the control: it lists' );
+		$this->assertFalse( @is_file( $this->root . '/c/shut/f.txt' ), 'the control: what it holds cannot be looked at' );
+		$scanner               = new FileScanner( array( array( 'group' => 'other-content', 'path' => $this->root . '/c', 'prefix' => 'wp-content' ) ), new Exclusions( array(), array() ) );
+		list( $lines, $state ) = $this->run_all( $scanner );
+		$this->assertSame( array( 'wp-content/a.txt', 'wp-content/z.txt' ), $this->paths( $lines ) );
+		$this->assertSame( 1, $state['counts']['unreadable'] );
+		$this->assertSame( array( 'wp-content/shut' ), $state['lists']['unreadable'] );
+		$this->assertSame( array(), $state['unread_roots'], 'its group\'s own directory was read' );
+	}
+
+	/**
+	 * The group's own directory lists but cannot be entered: not "listed" (that, with no file, says the group was
+	 * empty, and a restore would empty the site's), but unread, and named as a root that could not be read.
+	 */
+	public function test_a_root_that_lists_but_cannot_be_entered_is_unread_not_listed(): void {
+		Permissions::require_enforced();
+		$this->put( 'content/plugins/a/a.php' );
+		$this->put( 'content/plugins/b.php' );
+		chmod( $this->root . '/content/plugins', 0644 );
+		$scanner               = new FileScanner( array( array( 'group' => 'plugins', 'path' => $this->root . '/content/plugins', 'prefix' => 'wp-content/plugins' ) ), new Exclusions( array(), array() ) );
+		list( $lines, $state ) = $this->run_all( $scanner, true );
+		$this->assertSame( array(), $lines );
+		$this->assertSame( array( 'plugins' => 'unread' ), $state['group_states'] );
+		$this->assertArrayNotHasKey( 'root_entries', $state );
+		$this->assertSame( 1, $state['counts']['unreadable'] );
+		$this->assertSame( array( 'wp-content/plugins' ), $state['lists']['unreadable'] );
+		$this->assertSame( array( 'plugins' ), $state['unread_roots'] );
+	}
+
+	/**
+	 * The group's own directory can be entered but not listed (search, no read): unread as before, and named as a
+	 * root that could not be read. An empty directory that lists is listed (and empty), whether it can be entered
+	 * or not: nothing of it is missing.
+	 */
+	public function test_a_root_that_cannot_be_listed_is_named_and_an_empty_one_that_lists_is_listed(): void {
+		Permissions::require_enforced();
+		$this->put( 'content/plugins/b.php' );
+		mkdir( $this->root . '/content/themes' );
+		chmod( $this->root . '/content/plugins', 0311 );
+		chmod( $this->root . '/content/themes', 0644 );
+		$root                  = function ( string $group ): array {
+			return array( 'group' => $group, 'path' => $this->root . '/content/' . $group, 'prefix' => 'wp-content/' . $group );
+		};
+		list( $lines, $state ) = $this->run_all( new FileScanner( array( $root( 'plugins' ), $root( 'themes' ) ), new Exclusions( array(), array() ) ), true );
+		$this->assertSame( array(), $lines );
+		$this->assertSame( array( 'plugins' => 'unread', 'themes' => 'listed' ), $state['group_states'] );
+		$this->assertSame( array( 'themes' => 0 ), $state['root_entries'] );
+		$this->assertSame( array( 'plugins' ), $state['unread_roots'] );
+	}
+
+	/**
+	 * The group's own directory cannot be looked at all (the directory it is in lists but cannot be entered): not
+	 * absent, not a file in its place, but a root that could not be read. A file where the directory should be is
+	 * not one (it is read, and it is no directory).
+	 */
+	public function test_a_root_that_cannot_be_looked_at_is_named_and_a_file_in_its_place_is_not(): void {
+		Permissions::require_enforced();
+		$this->put( 'shut/content/uploads/a.jpg' );
+		$this->put( 'open/content/languages', 'a file where a directory was expected' );
+		chmod( $this->root . '/shut/content', 0644 );
+		$roots                 = array(
+			array( 'group' => 'uploads', 'path' => $this->root . '/shut/content/uploads', 'prefix' => 'wp-content/uploads' ),
+			array( 'group' => 'other-content', 'path' => $this->root . '/open/content/languages', 'prefix' => 'wp-content' ),
+		);
+		list( $lines, $state ) = $this->run_all( new FileScanner( $roots, new Exclusions( array(), array() ) ), true );
+		$this->assertSame( array(), $lines );
+		$this->assertSame( array( 'uploads' => 'unread', 'other-content' => 'unread' ), $state['group_states'] );
+		$this->assertSame( array( 'uploads' ), $state['unread_roots'] );
+	}
+
+	/**
+	 * A name an archive cannot hold is left out and listed as it can be shown: valid UTF-8, a control character as
+	 * "?" (written as itself, JSON gives it six bytes, past what the list's byte cap counts: a review finding).
+	 */
+	public function test_a_name_an_archive_cannot_hold_is_listed_as_left_out_as_it_can_be_shown(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			// Seen on the Windows runner: creating "bell\x07.txt" fails ("No such file or directory").
+			$this->markTestSkipped( 'Windows allows neither a control character in a file name nor a name that is not valid UTF-8.' );
+		}
+		$this->put( "c/bell\x07.txt" );
+		$this->put( "c/bad\xff.txt" );
+		$this->put( 'c/fine.txt' );
+		$handed  = array();
+		$scanner = new FileScanner(
+			array( array( 'group' => 'other-content', 'path' => $this->root . '/c', 'prefix' => 'wp-content' ) ),
+			new Exclusions( array(), array() ),
+			PHP_INT_SIZE,
+			Manifest::DEFAULT_CHUNK,
+			array(
+				'lists' => static function ( string $which, string $p ) use ( &$handed ): void {
+					$handed[ $which ][] = $p;
+				},
+			)
+		);
+		list( $lines, $state ) = $this->run_all( $scanner );
+		$this->assertSame( array( 'wp-content/fine.txt' ), $this->paths( $lines ), 'the control: a name it can hold is listed' );
+		$this->assertSame( array( 'left_out' => array( "wp-content/bad\u{FFFD}.txt", 'wp-content/bell?.txt' ) ), $handed );
+		$this->assertSame( 2, $state['left_out_paths'] );
+	}
+
+	/**
+	 * Every path recorded as unreadable goes to the sink the scan step writes its list with, in order and past the
+	 * MAX_LISTED the state keeps, and is counted: the count is what the manifest says, the sink what it names.
+	 */
+	public function test_every_unreadable_path_is_counted_and_handed_on_past_the_ones_the_state_keeps(): void {
+		Permissions::require_enforced();
+		$expected = array();
+		for ( $i = 0; $i < FileScanner::MAX_LISTED + 10; $i++ ) {
+			$this->put( sprintf( 'c/f%03d.txt', $i ) );
+			chmod( sprintf( '%s/c/f%03d.txt', $this->root, $i ), 0000 );
+			$expected[] = sprintf( 'wp-content/f%03d.txt', $i );
+		}
+		$this->put( 'c/zz.txt' );
+		$handed  = array();
+		$scanner = new FileScanner(
+			array( array( 'group' => 'other-content', 'path' => $this->root . '/c', 'prefix' => 'wp-content' ) ),
+			new Exclusions( array(), array() ),
+			PHP_INT_SIZE,
+			Manifest::DEFAULT_CHUNK,
+			array(
+				'lists' => static function ( string $list, string $p ) use ( &$handed ): void {
+					$handed[ $list ][] = $p;
+				},
+			)
+		);
+		list( $lines, $state ) = $this->run_all( $scanner, true );
+		$this->assertSame( array( 'wp-content/zz.txt' ), $this->paths( $lines ) );
+		$this->assertSame( array( 'unread' => $expected ), $handed );
+		$this->assertSame( count( $expected ), $state['unread_paths'] );
+		$this->assertCount( FileScanner::MAX_LISTED, $state['lists']['unreadable'], 'the state keeps the first of them' );
+	}
+
 	public function test_sibling_names_that_collide_by_case_or_unicode_form_are_reported_once(): void {
 		$this->put( 'c/Readme.md' );
 		$this->put( 'c/readme.md' );

@@ -150,8 +150,204 @@ final class FileScanStepTest extends JobTestCase {
 	}
 
 	/**
+	 * Every path the scan records as unreadable goes to its list in the work directory once, whatever the ticks: the
+	 * list is cut back to the checkpoint's length on resume as the index is, and the summary says how many and how
+	 * long, which is what the manifest takes them by.
+	 */
+	public function test_the_unreadable_paths_are_listed_once_across_ticks_and_a_crash_after_the_last_checkpoint(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		$closed   = array();
+		$expected = array();
+		for ( $i = 0; $i < 60; $i++ ) {
+			$closed[]   = sprintf( '%s/wp-content/uploads/2024/f%04d.txt', $this->site, $i * 20 );
+			$expected[] = sprintf( 'wp-content/uploads/2024/f%04d.txt', $i * 20 );
+		}
+		try {
+			foreach ( $closed as $file ) {
+				chmod( $file, 0000 );
+			}
+			$this->types->add( new FixtureJobType( 'scan-only', array( $this->step() ) ) );
+			$job    = $this->repo->create( 'scan-only' );
+			$result = $this->runner( 1 )->tick( $job->id, $this->now );
+			$this->assertSame( TickResult::MORE, $result->status );
+			$stored = $this->repo->find( $job->id );
+			$list   = Residue::work_dir( $stored->storage_path, $stored->id ) . '/' . FileScanStep::UNREAD;
+			$this->assertGreaterThan( 0, (int) ( $stored->cursor['unread'] ?? 0 ), 'the control: the first tick recorded some' );
+			$this->assertLessThanOrEqual( filesize( $list ), (int) $stored->cursor['unread'], 'recorded no further than written' );
+
+			// A unit that ran after the last checkpoint and died: a line beyond the recorded length.
+			file_put_contents( $list, "\"wp-content/uploads/ghost.txt\"\n", FILE_APPEND );
+
+			$ticks = 1;
+			while ( TickResult::MORE === $result->status && $ticks < 200 ) {
+				$result = $this->runner( 3 )->tick( $job->id, $this->now );
+				++$ticks;
+			}
+			$this->assertSame( TickResult::COMPLETED, $result->status );
+			$this->assertGreaterThanOrEqual( 2, $ticks );
+			$stored = $this->repo->find( $job->id );
+			$lines  = array_map(
+				static function ( string $line ) {
+					return json_decode( $line, true );
+				},
+				array_values( array_filter( explode( "\n", (string) file_get_contents( $list ) ) ) )
+			);
+			$this->assertSame( $expected, $lines, 'each once, in the order recorded; the ghost line was cut off on resume' );
+			$summary = $this->summary_of( $stored );
+			$this->assertSame(
+				array(
+					'count' => 60,
+					'bytes' => filesize( $list ),
+				),
+				$summary['unread']
+			);
+			$this->assertSame( array(), $summary['unread_roots'], 'its group\'s own directory was read' );
+			$this->assertSame( 1441, $summary['counts']['files'], 'the control: the others are listed' );
+		} finally {
+			foreach ( $closed as $file ) {
+				@chmod( $file, 0600 );
+			}
+		}
+	}
+
+	/**
+	 * Each list of entries not in the backup (FileScanStep::LISTS) is a file with a committed length in the cursor:
+	 * cut shorter than that, the next tick fails (the work directory was changed) and the file is not made longer.
+	 */
+	public function test_a_list_shorter_than_the_checkpoint_recorded_fails_the_scan_and_is_not_lengthened(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		$dir    = $this->site . '/wp-content/uploads/2024';
+		$closed = $dir . '/a-closed.txt';
+		file_put_contents( $closed, 'x' );
+		chmod( $closed, 0000 );
+		symlink( $dir . '/f0001.txt', $dir . '/a-link' );
+		file_put_contents( $dir . "/a-bad\xff.txt", 'x' );
+		try {
+			foreach ( array_keys( FileScanStep::LISTS ) as $list ) {
+				$this->types->add( new FixtureJobType( 'scan-' . $list, array( $this->step() ) ) );
+				$job    = $this->repo->create( 'scan-' . $list );
+				$result = $this->runner( 1 )->tick( $job->id, $this->now );
+				$this->assertSame( TickResult::MORE, $result->status );
+				$stored = $this->repo->find( $job->id );
+				$file   = Residue::work_dir( $stored->storage_path, $stored->id ) . '/' . FileScanStep::LISTS[ $list ];
+				$length = (int) ( $stored->cursor[ $list ] ?? 0 );
+				$this->assertGreaterThan( 0, $length, 'the control: the first tick recorded an entry of ' . $list );
+				$handle = fopen( $file, 'r+b' );
+				ftruncate( $handle, $length - 1 );
+				fclose( $handle );
+				clearstatcache();
+
+				$result = $this->runner( 1 )->tick( $job->id, $this->now );
+				$failed = $this->repo->find( $job->id );
+				$this->assertSame( TickResult::FAILED, $result->status, $list );
+				$this->assertStringContainsString( 'shorter than the last checkpoint recorded', (string) $failed->last_error, $list );
+				clearstatcache();
+				$this->assertSame( $length - 1, filesize( $file ), $list . ': not lengthened' );
+			}
+		} finally {
+			chmod( $closed, 0600 );
+		}
+	}
+
+	/**
+	 * A scan an earlier version began (its checkpoint without the list of unreadable paths) and this one finishes: what
+	 * it read before the update is not in the list, so the summary says nothing of the list and the manifest does not
+	 * call the backup complete. The control: the same scan begun here says it.
+	 */
+	public function test_a_scan_an_earlier_version_began_does_not_say_how_many_entries_it_could_not_read(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		global $wpdb;
+		$closed = sprintf( '%s/wp-content/uploads/2024/f%04d.txt', $this->site, 0 );
+		chmod( $closed, 0000 );
+		// Enough files for the scan to go on for more than two ticks after the update (FileScanner::UNIT_ENTRIES a tick).
+		mkdir( $this->site . '/wp-content/uploads/2025' );
+		for ( $i = 0; $i < 2600; $i++ ) {
+			file_put_contents( sprintf( '%s/wp-content/uploads/2025/g%04d.txt', $this->site, $i ), (string) $i );
+		}
+		try {
+			$this->types->add( new FixtureJobType( 'scan-only', array( $this->step() ) ) );
+			$run = function ( bool $as_before ): Job {
+				global $wpdb;
+				$job    = $this->repo->create( 'scan-only' );
+				$result = $this->runner( 1 )->tick( $job->id, $this->now );
+				$this->assertSame( TickResult::MORE, $result->status, 'the scan spans ticks' );
+				if ( $as_before ) {
+					$table  = $wpdb->prefix . 'wpcheckpoint_jobs';
+					$cursor = json_decode( (string) $wpdb->get_var( $wpdb->prepare( "SELECT cursor_json FROM `{$table}` WHERE id = %d", $job->id ) ), true ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+					$this->assertSame( 1, $cursor['scan']['unread_paths'], 'the control: the unreadable file was read before the update' );
+					unset( $cursor['unread'], $cursor['left_out'], $cursor['not_held'], $cursor['scan']['unread_paths'], $cursor['scan']['left_out_paths'], $cursor['scan']['not_held_paths'], $cursor['scan']['unread_roots'] );
+					$this->assertSame( 1, $wpdb->update( $table, array( 'cursor_json' => wp_json_encode( $cursor ) ), array( 'id' => $job->id ) ) );
+				}
+				$nulls = 0;
+				for ( $ticks = 1; TickResult::MORE === $result->status && $ticks < 200; $ticks++ ) {
+					$result = $this->runner( 1 )->tick( $job->id, $this->now );
+					$row    = json_decode( (string) $wpdb->get_var( $wpdb->prepare( "SELECT cursor_json FROM `{$wpdb->prefix}wpcheckpoint_jobs` WHERE id = %d", $job->id ) ), true ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+					if ( is_array( $row ) && array_key_exists( 'unread', $row ) && null === $row['unread'] ) {
+						++$nulls;
+					}
+				}
+				$this->assertSame( TickResult::COMPLETED, $result->status );
+				if ( $as_before ) {
+					// The null the first tick after the update writes is read back by the ticks after it (a review finding:
+					// a test of two ticks never read it back).
+					$this->assertGreaterThanOrEqual( 2, $nulls, 'the control: more than one tick ran on the null it wrote' );
+				} else {
+					$this->assertSame( 0, $nulls );
+				}
+				return $this->repo->find( $job->id );
+			};
+			$now = $run( false );
+			$this->assertSame( 1, $this->summary_of( $now )['unread']['count'] );
+			$this->assertSame( 1, \WPCheckpoint\Jobs\ManifestStep::entry_lists( Residue::work_dir( $now->storage_path, $now->id ) )['unread']['count'] );
+
+			$before  = $run( true );
+			$summary = $this->summary_of( $before );
+			foreach ( array( 'unread', 'left_out', 'not_held' ) as $list ) {
+				$this->assertArrayNotHasKey( $list, $summary, 'not "none": not known' );
+			}
+			$this->assertSame( 1, $summary['counts']['unreadable'], 'the control: it was found' );
+			$this->assertSame( array(), \WPCheckpoint\Jobs\ManifestStep::entry_lists( Residue::work_dir( $before->storage_path, $before->id ) ), 'the manifest says nothing of them' );
+		} finally {
+			chmod( $closed, 0600 );
+		}
+	}
+
+	/**
+	 * The groups of the roots that are scanned (not the mark roots of groups without a directory of their own).
+	 *
+	 * @param array<int, array<string, mixed>> $roots Roots.
+	 * @return string[]
+	 */
+	private static function scanned_groups( array $roots ): array {
+		$out = array();
+		foreach ( $roots as $root ) {
+			if ( ! isset( $root['mark'] ) ) {
+				$out[] = $root['group'];
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The groups the resolution gives a mark root (no directory of their own to scan), with their reasons.
+	 *
+	 * @param array<int, array<string, mixed>> $roots Roots.
+	 * @return array<string, string>
+	 */
+	private static function marked_groups( array $roots ): array {
+		$out = array();
+		foreach ( $roots as $root ) {
+			if ( isset( $root['mark'] ) ) {
+				$out[ $root['group'] ] = $root['mark']['reason'];
+			}
+		}
+		return $out;
+	}
+
+	/**
 	 * The scan's summary of a job.
 	 *
+	 * @param Job $job Job.
 	 * @return array<string, mixed>
 	 */
 	private function summary_of( Job $job ): array {
@@ -384,7 +580,7 @@ final class FileScanStepTest extends JobTestCase {
 				'other-content' => $content,
 			);
 			$resolved = ScanRoots::resolve( $groups, '', $overrides );
-			$this->assertSame( $roots, array_column( $resolved['roots'], 'group' ), $case . ': nothing is merged into the link' );
+			$this->assertSame( $roots, self::scanned_groups( $resolved['roots'] ), $case . ': nothing is merged into the link' );
 			list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 			if ( '' !== $kept ) {
 				$this->assertContains( $kept, $lines, $case . ': the control, the file is backed up under its own path' );
@@ -435,7 +631,8 @@ final class FileScanStepTest extends JobTestCase {
 			'other-content' => $content,
 		);
 		$resolved = ScanRoots::resolve( array( 'plugins', 'uploads', 'mu-plugins', 'other-content' ), '', $overrides );
-		$this->assertSame( array( 'plugins', 'other-content' ), array_column( $resolved['roots'], 'group' ), 'uploads is the content directory, mu-plugins the plugins directory: each is backed up once' );
+		$this->assertSame( array( 'plugins', 'other-content' ), self::scanned_groups( $resolved['roots'] ), 'uploads is the content directory, mu-plugins the plugins directory: each is backed up once' );
+		$this->assertSame( array( 'uploads' => 'merged', 'mu-plugins' => 'merged' ), self::marked_groups( $resolved['roots'] ), 'and each has a mark root saying so' );
 		$this->assertContains( 'The "uploads" directory is the same directory as the "other-content" directory and is backed up as part of it.', $resolved['warnings'] );
 		$this->assertContains( 'The "mu-plugins" directory is the same directory as the "plugins" directory and is backed up as part of it.', $resolved['warnings'] );
 		list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
@@ -463,7 +660,8 @@ final class FileScanStepTest extends JobTestCase {
 		) as $case => list( $groups_dirs, $groups, $roots, $warning ) ) {
 			$overrides = array_merge( array( 'abspath' => $this->site, 'content' => $content ), $groups_dirs );
 			$resolved  = ScanRoots::resolve( $groups, '', $overrides );
-			$this->assertSame( $roots, array_column( $resolved['roots'], 'group' ), $case );
+			$this->assertSame( $roots, self::scanned_groups( $resolved['roots'] ), $case );
+			$this->assertSame( array_fill_keys( array_diff( $groups, $roots ), 'merged' ), self::marked_groups( $resolved['roots'] ), $case . ': marked as merged' );
 			$this->assertContains( $warning, $resolved['warnings'], $case );
 			list( $lines, $state ) = $this->scan_roots( $resolved['roots'] );
 			$this->assertSame( array( 'wp-content/plugins/p/p.php' ), $lines, $case . ': once' );
@@ -579,7 +777,8 @@ final class FileScanStepTest extends JobTestCase {
 		$content = $this->site . '/wp-content';
 		$this->assertTrue( symlink( $content . '/uploads', $this->root . '/plugins-link' ) );
 		$resolved = ScanRoots::resolve( array( 'plugins', 'uploads' ), '', array( 'abspath' => $this->site, 'content' => $content, 'plugins' => $this->root . '/plugins-link', 'uploads' => $content . '/uploads' ) );
-		$this->assertSame( array( 'uploads' ), array_column( $resolved['roots'], 'group' ) );
+		$this->assertSame( array( 'uploads' ), self::scanned_groups( $resolved['roots'] ) );
+		$this->assertSame( array( 'plugins' => 'merged' ), self::marked_groups( $resolved['roots'] ) );
 		$this->assertContains( 'The "plugins" directory is the same directory as the "uploads" directory and is backed up as part of it.', $resolved['warnings'] );
 		list( $lines ) = $this->scan_roots( $resolved['roots'] );
 		$this->assertContains( 'wp-content/uploads/top.txt', $lines, 'the media keep their own path' );

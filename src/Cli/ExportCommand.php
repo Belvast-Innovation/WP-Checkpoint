@@ -8,6 +8,7 @@
 namespace WPCheckpoint\Cli;
 
 use WP_CLI;
+use WPCheckpoint\Files\ScanRoots;
 use WPCheckpoint\Jobs\ExportJob;
 use WPCheckpoint\Jobs\ExportOptions;
 use WPCheckpoint\Jobs\JobActions;
@@ -63,7 +64,10 @@ final class ExportCommand {
 	 * ## OPTIONS
 	 *
 	 * [--yes]
-	 * : Do not ask: keep going without unreadable files, include large directories, stop on rows larger than the single-row limit, and stop when the content directory has an entry at a content group's path (see --skip-at-group-paths).
+	 * : Do not ask: keep going without unreadable files and directories (the backup is marked incomplete and names them), include large directories, stop on rows larger than the single-row limit, stop when the directory of a whole content group cannot be read (see --exclude-group), and stop when the content directory has an entry at a content group's path (see --skip-at-group-paths).
+	 *
+	 * [--exclude-group=<groups>]
+	 * : Comma-separated content groups to leave out of the backup: plugins, themes, uploads, mu-plugins, other-content. A group left out is not in the backup at all, and a restore of it keeps that group of the site as it is.
 	 *
 	 * [--skip-at-group-paths]
 	 * : Leave out, without asking, an entry of the content directory that has a content group's name (plugins, themes, uploads, mu-plugins) while that group's directory is in another place: a backup keeps that path for the group's files. The backup's warnings name each entry left out.
@@ -116,7 +120,8 @@ final class ExportCommand {
 	 *
 	 * @param array<string, mixed> $assoc_args Flags.
 	 * @return array<string, mixed>
-	 * @throws \InvalidArgumentException When both --database-only and --files-only are given.
+	 * @throws \InvalidArgumentException When both --database-only and --files-only are given, or --exclude-group with
+	 *                                   --database-only, or --exclude-group names a group that is not one.
 	 */
 	public static function options( array $assoc_args ): array {
 		$options = array();
@@ -128,6 +133,25 @@ final class ExportCommand {
 		}
 		if ( ! empty( $assoc_args['files-only'] ) ) {
 			$options['contents'] = array( 'database' => false );
+		}
+		if ( isset( $assoc_args['exclude-group'] ) ) {
+			if ( ! empty( $assoc_args['database-only'] ) ) {
+				throw new \InvalidArgumentException( '--exclude-group leaves out content groups of a backup of the files; --database-only has none.' );
+			}
+			$left_out = array_values(
+				array_filter(
+					array_map( 'trim', explode( ',', (string) $assoc_args['exclude-group'] ) ),
+					static function ( string $group ): bool {
+						return '' !== $group;
+					}
+				)
+			);
+			$unknown  = array_values( array_diff( $left_out, ScanRoots::GROUPS ) );
+			if ( array() === $left_out || array() !== $unknown ) {
+				throw new \InvalidArgumentException( sprintf( '--exclude-group takes content groups: %s.', implode( ', ', ScanRoots::GROUPS ) ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the fixed group names.
+			}
+			$options['contents']          = isset( $options['contents'] ) ? $options['contents'] : array();
+			$options['contents']['files'] = array_values( array_diff( ScanRoots::GROUPS, $left_out ) );
 		}
 		foreach ( array(
 			'exclude'       => 'exclusions',

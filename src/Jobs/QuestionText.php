@@ -435,7 +435,7 @@ final class QuestionText {
 		$count = (int) ( $question['count'] ?? 0 );
 		if ( 'unreadable' === $id ) {
 			$listed = isset( $findings['unreadable']['listed'] ) ? array_slice( array_filter( (array) $findings['unreadable']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();
-			return sprintf( '%d files cannot be read and would not be in the backup%s. Continue without them, or stop?', $count, array() === $listed ? '' : ' (for example ' . implode( ', ', $listed ) . ')' );
+			return sprintf( '%d files or directories cannot be read and would not be in the backup (a directory with all it holds)%s. Continue without them (the backup is then marked incomplete and names them), or stop?', $count, array() === $listed ? '' : ': for example ' . implode( ', ', $listed ) );
 		}
 		if ( ReviewStep::GROUP_PATHS === $id ) {
 			$listed = isset( $findings['group_paths']['listed'] ) ? array_slice( array_filter( (array) $findings['group_paths']['listed'], 'is_string' ), 0, self::MAX_LISTED ) : array();

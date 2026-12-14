@@ -18,6 +18,7 @@ return array(
 	'valid/group_counts_with_an_unknown_key_in_a_group' => array( 'valid' => true ),
 	'valid/group_counts_of_no_group' => array( 'valid' => true ),
 	'valid/group_states_of_each_kind' => array( 'valid' => true ),
+	'valid/group_reasons_and_entry_lists' => array( 'valid' => true ),
 	'valid/group_counts_without_states' => array( 'valid' => true ),
 	'invalid/group_state_missing_in_one_group' => array( 'valid' => false, 'field' => 'files.groups.themes.state', 'runtime_only' => true ),
 	'valid/group_state_of_a_later_version' => array( 'valid' => true ),

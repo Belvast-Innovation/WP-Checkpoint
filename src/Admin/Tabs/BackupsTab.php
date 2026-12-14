@@ -13,6 +13,7 @@ use WPCheckpoint\Admin\JobProgress;
 use WPCheckpoint\Admin\Tab;
 use WPCheckpoint\Archive\VerificationResult;
 use WPCheckpoint\Backups\BackupStore;
+use WPCheckpoint\Backups\CompletenessText;
 use WPCheckpoint\Backups\EstimateStatus;
 use WPCheckpoint\Backups\ExportResults;
 use WPCheckpoint\Jobs\ExportJob;
@@ -437,6 +438,10 @@ final class BackupsTab implements Tab {
 		} elseif ( ! $item['valid'] ) {
 			echo '<br><span class="wpcheckpoint-badge wpcheckpoint-badge-warning">' . esc_html__( 'Its manifest cannot be read.', 'wp-checkpoint' ) . '</span>';
 		}
+		if ( $item['valid'] && is_array( $item['completeness'] ?? null ) && empty( $item['completeness']['complete'] ) ) {
+			/* translators: %s: what is not in the backup, e.g. "3 files or directories could not be read; the plugins group was refused: …" */
+			echo '<br><span class="wpcheckpoint-badge wpcheckpoint-badge-warning">' . esc_html( sprintf( __( 'Incomplete: %s.', 'wp-checkpoint' ), implode( '; ', CompletenessText::reasons( $item['completeness'] ) ) ) ) . '</span>';
+		}
 	}
 
 	/**
@@ -512,6 +517,20 @@ final class BackupsTab implements Tab {
 			</ul>
 		<?php endif; ?>
 
+		<?php if ( is_array( $details['completeness'] ?? null ) && array() !== $details['completeness']['groups'] ) : ?>
+			<h3><?php esc_html_e( 'Not in this backup: content groups', 'wp-checkpoint' ); ?></h3>
+			<ul class="wpcheckpoint-warnings">
+				<?php foreach ( $details['completeness']['groups'] as $group_name => $group_reason ) : ?>
+					<li><?php echo esc_html( CompletenessText::group( (string) $group_name, (string) $group_reason ) ); ?></li>
+				<?php endforeach; ?>
+			</ul>
+		<?php endif; ?>
+		<?php
+		self::paths_section( __( 'Not in this backup: could not be read', 'wp-checkpoint' ), $details, 'unread', $presenter );
+		self::paths_section( __( 'Not in this backup: left out', 'wp-checkpoint' ), $details, 'left_out', $presenter );
+		self::paths_section( __( 'Not in this backup, by the backup format (links, special files); the backup is complete without them', 'wp-checkpoint' ), $details, 'not_held', $presenter );
+		?>
+
 		<?php if ( ! empty( $details['warnings'] ) && is_array( $details['warnings'] ) ) : ?>
 			<h3><?php esc_html_e( 'Warnings', 'wp-checkpoint' ); ?></h3>
 			<ul class="wpcheckpoint-warnings">
@@ -567,6 +586,33 @@ final class BackupsTab implements Tab {
 			</tbody>
 		</table>
 		<?php
+	}
+
+	/**
+	 * One list of entries not in the backup (details "<list>_paths" and "<list>_more"): its paths, masked, and how many
+	 * more; only the count when none is listed; nothing when it is empty.
+	 *
+	 * @param string               $title     Heading.
+	 * @param array<string, mixed> $details   Details.
+	 * @param string               $which     'unread', 'left_out' or 'not_held'.
+	 * @param JobPresenter         $presenter Presenter (masks the paths).
+	 * @return void
+	 */
+	private static function paths_section( string $title, array $details, string $which, JobPresenter $presenter ): void {
+		$paths = isset( $details[ $which . '_paths' ] ) && is_array( $details[ $which . '_paths' ] ) ? $details[ $which . '_paths' ] : array();
+		$more  = (int) ( $details[ $which . '_more' ] ?? 0 );
+		if ( array() === $paths && $more <= 0 ) {
+			return;
+		}
+		echo '<h3>' . esc_html( $title ) . '</h3><ul class="wpcheckpoint-warnings">';
+		foreach ( $paths as $path ) {
+			echo '<li>' . esc_html( $presenter->clean( (string) $path ) ) . '</li>';
+		}
+		if ( $more > 0 ) {
+			/* translators: %d: number of files or directories */
+			echo '<li>' . esc_html( sprintf( array() === $paths ? _n( '%d file or directory', '%d files or directories', $more, 'wp-checkpoint' ) : _n( 'and %d more', 'and %d more', $more, 'wp-checkpoint' ), $more ) ) . '</li>';
+		}
+		echo '</ul>';
 	}
 
 	/**

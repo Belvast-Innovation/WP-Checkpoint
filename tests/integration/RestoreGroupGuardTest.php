@@ -503,6 +503,108 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		Plugin::instance()->job_actions()->cancel( $job->id );
 	}
 
+	/**
+	 * A group's directory that lists but cannot be entered (read, no search), from the export to the restore: the
+	 * export records the group as not read (not "listed" with no file, which says the group was empty) and names the
+	 * directory as not in the backup; a run nobody attends stops and says the two ways on. The restore of that backup
+	 * asks whether to keep or replace the group's directory, fails when nobody attends, and never empties it unasked.
+	 */
+	public function test_a_group_whose_directory_cannot_be_entered_is_unread_and_its_restore_asks_and_never_empties_it(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		$uploads = $this->dirs['uploads'];
+		chmod( $uploads, 0644 );
+		try {
+			$nobody = $this->export_started( true, null, ExportOptions::UNATTENDED );
+			$base   = $this->real_export();
+		} finally {
+			chmod( $uploads, 0700 );
+		}
+		$this->assertSame( Job::FAILED, $nobody->status, 'a run nobody attends does not leave out a whole group' );
+		$this->assertStringContainsString( 'The directory of the uploads content group cannot be read (it cannot be listed, or what it holds cannot be looked at)', (string) $nobody->last_error );
+		$this->assertStringContainsString( 'Let the user the site runs as read that directory and back up again, or leave the group out on purpose: wp wpcheckpoint export --exclude-group=uploads.', (string) $nobody->last_error );
+
+		$manifest = Manifest::from_json( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $base . '.manifest.json' ) );
+		$this->assertSame( Manifest::GROUP_UNREAD, $manifest->group_states_declared()['uploads'], 'not "listed" with no file' );
+		$this->assertSame( array( 'uploads' => \WPCheckpoint\Archive\Completeness::REASON_CANNOT_BE_READ ), $manifest->group_reasons_declared() );
+		$this->assertSame( 0, $manifest->group_counts_declared()['uploads'] );
+		$this->assertSame( Manifest::GROUP_LISTED, $manifest->group_states_declared()['plugins'], 'the control: a group that was read' );
+		$this->assertSame(
+			array(
+				'count' => 1,
+				'paths' => array( 'wp-content/uploads' ),
+				'more'  => 0,
+			),
+			$manifest->unread(),
+			'the backup says it is incomplete and what is not in it'
+		);
+
+		$this->after_export();
+		$before = self::tree( $uploads );
+		$this->assertArrayHasKey( 'live.txt', $before, 'the control: the site has files there' );
+
+		$refused = $this->restore(
+			$base,
+			array(
+				'unattended' => true,
+				'policy'     => array(
+					'uncertain_tables'        => 'exclude',
+					'shared_tables'           => 'exclude',
+					LinkedTargets::POLICY_KEY => 'swap',
+					'unverified'              => 'keep',
+				),
+			)
+		);
+		$this->assertSame( Job::FAILED, $refused->status, 'nobody answers: ' . $refused->last_error );
+		$this->assertStringContainsString( 'whether to keep or replace the content directories the backup lists no file for', (string) $refused->last_error );
+		$this->assertSame( $before, self::tree( $uploads ), 'nothing was changed' );
+
+		$job = $this->restore( $base );
+		$this->assertSame( Job::PAUSED, $job->status, 'it asks: ' . $job->last_error );
+		$this->assertSame( array( RestoreFilesPreflightStep::EMPTY_KIND ), self::asked( $job ) );
+		$this->assertSame( array( 'uploads' ), $this->words( $job, RestoreFilesPreflightStep::EMPTY_KIND )['listed'] );
+		$job  = $this->answered( $job, array( RestoreFilesPreflightStep::EMPTY_KIND => 'keep' ) );
+		$done = $this->swapped( $job );
+		$this->assertSame( Job::COMPLETED, $done->status );
+		$this->assertSame( $before, self::tree( $uploads ), 'kept as it was: not replaced by an empty directory' );
+		$this->assertFileDoesNotExist( $this->dirs['plugins'] . '/after-export-plugins.txt', 'the control: the other groups were restored' );
+	}
+
+	/**
+	 * A group's directory that cannot be looked at at all (the directory it is in lists but cannot be entered), through
+	 * the export's own resolution of its roots: a run nobody attends stops; an attended one names it as not in the
+	 * backup, which is then incomplete (never complete without having read it).
+	 */
+	public function test_a_group_whose_directory_cannot_be_looked_at_stops_a_run_nobody_attends_and_makes_the_backup_incomplete(): void {
+		\WPCheckpoint\Tests\Fixtures\Permissions::require_enforced();
+		$hidden = dirname( $this->dirs['other-content'] ) . '/hidden';
+		mkdir( $hidden );
+		rename( $this->dirs['uploads'], $hidden . '/uploads' );
+		$this->dirs['uploads'] = $hidden . '/uploads';
+		chmod( $hidden, 0644 );
+		try {
+			$this->assertFalse( is_dir( $this->dirs['uploads'] ), 'the control: it cannot be looked at' );
+			$nobody = $this->export_started( true, null, ExportOptions::UNATTENDED );
+			$base   = $this->real_export();
+		} finally {
+			chmod( $hidden, 0700 );
+		}
+		$this->assertSame( Job::FAILED, $nobody->status, 'a run nobody attends does not leave out a whole group' );
+		$this->assertStringContainsString( 'The directory of the uploads content group cannot be read', (string) $nobody->last_error );
+		$this->assertStringContainsString( '--exclude-group=uploads.', (string) $nobody->last_error );
+
+		$manifest = Manifest::from_json( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $base . '.manifest.json' ) );
+		$this->assertSame( Manifest::GROUP_UNREAD, $manifest->group_states_declared()['uploads'] );
+		$this->assertSame(
+			array(
+				'count' => 1,
+				'paths' => array( 'wp-content/uploads' ),
+				'more'  => 0,
+			),
+			$manifest->unread(),
+			'incomplete, and what is not in it'
+		);
+	}
+
 	public function test_must_use_plugins_under_a_name_of_their_own_are_asked_about_and_kept(): void {
 		$content = $this->dirs['other-content'];
 		rename( $content . '/mu-plugins', $content . '/my-mu' );
@@ -1384,22 +1486,22 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	 * and it must not say the group was empty. Each is restored onto the site in its default layout, where the
 	 * group's directory holds files: the restore asks, and does not put an empty directory there on its own.
 	 *
-	 * @return array<string, array{0: string, 1: string}>
+	 * @return array<string, array{0: string, 1: string, 2: string|null}>
 	 */
 	public function data_exports_that_did_not_read_a_group(): array {
 		return array(
-			'its directory is a link the scan refuses'      => array( 'refused', 'unread' ),
-			'a file is where its directory should be'       => array( 'file', 'unread' ),
-			'its directory is another group\'s directory'   => array( 'merged', 'unread' ),
-			'its directory holds a directory and no file'   => array( 'dirs-only', 'not-archived' ),
-			'its directory is not there'                    => array( 'gone', 'absent' ),
+			'its directory is a link the scan refuses'      => array( 'refused', 'unread', 'refused-root' ),
+			'a file is where its directory should be'       => array( 'file', 'unread', 'not-a-directory' ),
+			'its directory is another group\'s directory'   => array( 'merged', 'unread', 'merged' ),
+			'its directory holds a directory and no file'   => array( 'dirs-only', 'not-archived', null ),
+			'its directory is not there'                    => array( 'gone', 'absent', null ),
 		);
 	}
 
 	/**
 	 * @dataProvider data_exports_that_did_not_read_a_group
 	 */
-	public function test_an_export_that_did_not_read_a_group_does_not_let_the_restore_empty_it_unasked( string $how, string $state ): void {
+	public function test_an_export_that_did_not_read_a_group_does_not_let_the_restore_empty_it_unasked( string $how, string $state, $reason ): void {
 		$content = $this->dirs['other-content'];
 		$mu      = $content . '/mu-plugins';
 		rename( $mu, $this->sandbox . '/mu-as-it-is' );
@@ -1416,6 +1518,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$manifest = Manifest::from_json( (string) file_get_contents( Plugin::instance()->directories()->backups() . '/' . $base . '.manifest.json' ) );
 		$this->assertSame( 0, $manifest->group_counts_declared()['mu-plugins'] ?? null, 'the backup has no file of the group' );
 		$this->assertSame( $state, $manifest->group_states_declared()['mu-plugins'] ?? null, 'and says what it knows of it' );
+		$this->assertSame( $reason, $manifest->group_reasons_declared()['mu-plugins'] ?? null, 'and why it was not read' );
 		$this->assertSame( 'listed', $manifest->group_states_declared()['uploads'] ?? null, 'the control: a group it read' );
 		// The site the backup is restored onto: the default layout, the group's directory with its files.
 		clearstatcache( true );

@@ -7,6 +7,9 @@
 
 namespace WPCheckpoint\Files;
 
+use WPCheckpoint\Archive\Completeness;
+use WPCheckpoint\Support\HostFunctions;
+use WPCheckpoint\Support\Listing;
 use WPCheckpoint\Support\Paths;
 
 defined( 'ABSPATH' ) || exit;
@@ -30,7 +33,7 @@ final class ScanRoots {
 	 * @param string[]              $groups      Content groups (subset of GROUPS).
 	 * @param string                $storage_dir The plugin's storage directory, never scanned.
 	 * @param array<string, string> $overrides   Group => absolute directory (tests); defaults come from WordPress.
-	 * @return array{roots: array<int, array{group: string, path: string, prefix: string, skip: string[], also_skip: string[], collide: string[], hold: string[], refuse: string}>, warnings: string[], states: array<string, string>, sources: array<string, string>}
+	 * @return array{roots: array<int, array{group: string, path: string, prefix: string, skip: string[], also_skip: string[], collide: string[], hold: string[], refuse: string, own?: string[], mark?: array{state: string, reason: string, record: bool}}>, warnings: string[], states: array<string, string>, sources: array<string, string>}
 	 */
 	public static function resolve( array $groups, string $storage_dir = '', array $overrides = array() ): array {
 		return self::resolve_dirs( array_merge( self::wordpress_directories(), $overrides ), $groups, $storage_dir );
@@ -43,7 +46,7 @@ final class ScanRoots {
 	 * @param array<string, string> $dirs        Directories.
 	 * @param string[]              $groups      Content groups (subset of GROUPS).
 	 * @param string                $storage_dir The plugin's storage directory, never scanned.
-	 * @return array{roots: array<int, array{group: string, path: string, prefix: string, skip: string[], also_skip: string[], collide: string[], hold: string[], refuse: string}>, warnings: string[], states: array<string, string>, sources: array<string, string>}
+	 * @return array{roots: array<int, array{group: string, path: string, prefix: string, skip: string[], also_skip: string[], collide: string[], hold: string[], refuse: string, own?: string[], mark?: array{state: string, reason: string, record: bool}}>, warnings: string[], states: array<string, string>, sources: array<string, string>}
 	 */
 	public static function resolve_dirs( array $dirs, array $groups, string $storage_dir = '' ): array {
 		$warnings = array();
@@ -51,6 +54,7 @@ final class ScanRoots {
 		$others   = array();
 		$states   = array();
 		$sources  = array();
+		$marks    = array();
 		foreach ( self::GROUPS as $group ) {
 			$path = rtrim( Paths::normalize( (string) $dirs[ $group ] ), '/' );
 			if ( ! in_array( $group, $groups, true ) ) {
@@ -63,9 +67,11 @@ final class ScanRoots {
 				$sources[ $group ] = $path; // Where this site has the group, whether or not it is there now.
 			}
 			if ( '' === $path || ! is_dir( $path ) ) {
-				$warnings[] = 'The directory of the "' . $group . '" group does not exist and was not backed up.';
-				// Not there by positive evidence, or not read: which of the two the backup's manifest says of the group.
-				$states[ $group ] = Paths::positively_gone( $path ) ? self::ABSENT : self::UNREAD;
+				// Not a directory to scan: what is at its path, judged once (judge_path()), goes with a mark root.
+				$judged           = '' === $path ? self::judged( self::UNREAD, Completeness::REASON_NOT_A_DIRECTORY ) : self::judge_path( $path );
+				$states[ $group ] = $judged['state'];
+				$marks[ $group ]  = $judged;
+				$warnings[]       = self::judged_text( $group, $judged );
 				continue;
 			}
 			$chosen[ $group ] = $path;
@@ -116,6 +122,7 @@ final class ScanRoots {
 					$warnings[] = 'The "' . $group . '" directory is the same directory as the "' . $other . '" directory and is backed up as part of it.';
 					// Its files are in the backup as the other group's: nothing was read as this group's.
 					$states[ $group ] = self::UNREAD;
+					$marks[ $group ]  = self::judged( self::UNREAD, Completeness::REASON_MERGED );
 					continue 2;
 				}
 			}
@@ -154,6 +161,16 @@ final class ScanRoots {
 				}
 			}
 			if ( 'other-content' === $group ) {
+				// Each named group's own path, whatever is there and whatever became of the group (scanned, a mark,
+				// refused, not chosen): what was done with it is that group's to say, never the content directory's
+				// (a link there is not a link of the content directory, a file there not one of its files).
+				$root['own'] = array();
+				foreach ( self::GROUPS as $named ) {
+					$own = 'other-content' === $named ? '' : rtrim( Paths::normalize( (string) $dirs[ $named ] ), '/' );
+					if ( '' !== $own ) {
+						$root['own'][] = $own;
+					}
+				}
 				$apart = array_map( array( Links::class, 'key' ), array_merge( $root['skip'], $root['also_skip'] ) );
 				foreach ( self::GROUPS as $named ) {
 					if ( 'other-content' === $named ) {
@@ -172,12 +189,127 @@ final class ScanRoots {
 			}
 			$roots[] = $root;
 		}
+		// 4. Every chosen group without a root to scan gets a mark root, after all the others (so the roots that are
+		// scanned keep their places in a scan begun before the marks were): the scan comes to it, enters nothing, and
+		// records what the mark says (FileScanner::root_usable()), whoever builds the scanner from these roots.
+		foreach ( self::GROUPS as $group ) {
+			if ( ! isset( $marks[ $group ] ) ) {
+				continue;
+			}
+			$roots[] = array(
+				'group'     => $group,
+				'path'      => rtrim( Paths::normalize( (string) $dirs[ $group ] ), '/' ),
+				'prefix'    => self::prefix( $group ),
+				'skip'      => array(),
+				'also_skip' => array(),
+				'collide'   => array(),
+				'hold'      => array(),
+				'refuse'    => '',
+				'mark'      => $marks[ $group ],
+			);
+		}
 		return array(
 			'roots'    => $roots,
 			'states'   => $states,
 			'sources'  => $sources,
 			'warnings' => $warnings,
 		);
+	}
+
+	/**
+	 * A group's conclusion when its directory is not scanned: its state, why (a Completeness reason code; '' for a
+	 * group positively not there), and whether its path goes into the list of entries that could not be read.
+	 *
+	 * @param string $state  ABSENT or UNREAD.
+	 * @param string $reason Completeness::REASON_* ('' with ABSENT).
+	 * @return array{state: string, reason: string, record: bool}
+	 */
+	public static function judged( string $state, string $reason = '' ): array {
+		return array(
+			'state'  => $state,
+			'reason' => $reason,
+			'record' => Completeness::REASON_CANNOT_BE_READ === $reason,
+		);
+	}
+
+	/**
+	 * The one judgement of what is at a group's path when it is not a directory the scan can enter, at the
+	 * resolution and again at the scan (the path may change in between): positively not there (also a link whose
+	 * last target is positively not there): ABSENT; something else than a directory (a file, a special file, a link
+	 * to one): NOT_A_DIRECTORY; anything that cannot be looked at (also a link that leads there, a loop of links, or
+	 * readlink() not available to follow one): CANNOT_BE_READ. By positive evidence only (Listing::kind()).
+	 *
+	 * @param string $path The group's path as given.
+	 * @return array{state: string, reason: string, record: bool}
+	 */
+	public static function judge_path( string $path ): array {
+		$listings = array();
+		for ( $hops = 0; $hops <= self::MAX_LINK_HOPS; $hops++ ) {
+			$kind = Listing::kind( $path, $listings );
+			if ( Listing::GONE === $kind ) {
+				return self::judged( self::ABSENT );
+			}
+			if ( Listing::REGULAR === $kind || Listing::OTHER === $kind ) {
+				return self::judged( self::UNREAD, Completeness::REASON_NOT_A_DIRECTORY );
+			}
+			if ( Listing::LINK !== $kind ) {
+				// UNKNOWN; or a directory by its own entry that stat() through the path does not reach.
+				break;
+			}
+			clearstatcache( true, $path );
+			$through = @stat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
+			if ( false !== $through ) {
+				// It leads somewhere that can be looked at (readlink() not needed): no directory, or one that was not
+				// reached when the caller looked (changed since: not read).
+				if ( 0040000 === ( (int) $through['mode'] & 0170000 ) ) {
+					break;
+				}
+				return self::judged( self::UNREAD, Completeness::REASON_NOT_A_DIRECTORY );
+			}
+			$target = HostFunctions::readlink( $path );
+			if ( false === $target || '' === $target ) {
+				break;
+			}
+			$target   = Paths::normalize( $target );
+			$absolute = 0 === strpos( $target, '/' ) || 1 === preg_match( '#\A[A-Za-z]:/#', $target );
+			$path     = $absolute ? $target : rtrim( Paths::normalize( dirname( $path ) ), '/' ) . '/' . $target;
+		}
+		return self::judged( self::UNREAD, Completeness::REASON_CANNOT_BE_READ );
+	}
+
+	/**
+	 * The most links judge_path() follows (Linux's own limit is 40).
+	 */
+	const MAX_LINK_HOPS = 40;
+
+	/**
+	 * The reason code of a refusal of Links::root_verdict(), one for each: NOT_A_DIRECTORY is not one (where the root
+	 * leads is judged by judge_path()).
+	 */
+	const REFUSALS = array(
+		Links::FILESYSTEM_ROOT => Completeness::REASON_REFUSED_ROOT,
+		Links::HOLDS_SITE      => Completeness::REASON_REFUSED_SITE,
+		Links::SITE_UNKNOWN    => Completeness::REASON_REFUSED_SITE_UNKNOWN,
+		Links::INTO_SKIPPED    => Completeness::REASON_REFUSED_STORAGE,
+		Links::HOLDS_GROUP     => Completeness::REASON_REFUSED_CONTENT,
+	);
+
+	/**
+	 * What the resolution says of a group it gives a mark root.
+	 *
+	 * @param string                                             $group  Group.
+	 * @param array{state: string, reason: string, record: bool} $judged Its conclusion.
+	 * @return string
+	 */
+	private static function judged_text( string $group, array $judged ): string {
+		switch ( $judged['reason'] ) {
+			case Completeness::REASON_CANNOT_BE_READ:
+				return 'The directory of the "' . $group . '" group (or where it leads) cannot be looked at and was not backed up.';
+			case Completeness::REASON_NOT_A_DIRECTORY:
+				return 'The path of the "' . $group . '" group is not a directory (a file, or a link to something that is not a directory) and was not backed up.';
+			default:
+				return 'The directory of the "' . $group . '" group does not exist and was not backed up.';
+		}
 	}
 
 	/**

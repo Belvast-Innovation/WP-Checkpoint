@@ -25,6 +25,7 @@ use WPCheckpoint\Restore\StagingLayout;
 use WPCheckpoint\Support\AtomicFile;
 use WPCheckpoint\Support\AtomicWriteFailed;
 use WPCheckpoint\Support\HostFunctions;
+use WPCheckpoint\Support\Listing;
 use WPCheckpoint\Support\Protection;
 
 defined( 'ABSPATH' ) || exit;
@@ -643,7 +644,9 @@ final class FileStagingStep implements Step {
 	 * @param JobContext           $context Context.
 	 * @param array<string, mixed> $cursor  Cursor.
 	 * @return array<string, mixed>
-	 * @throws CannotStage When the plugin directory holds more than RestoreFilesPreflightStep::MAX_PLUGIN_ENTRIES entries.
+	 * @throws CannotStage When the plugin directory holds more than RestoreFilesPreflightStep::MAX_PLUGIN_ENTRIES entries,
+	 *                     or a directory of it cannot be read (it cannot be listed, what it holds cannot be looked at, or
+	 *                     an entry of it cannot be: Listing::kind()): the copy would miss what it holds.
 	 * @throws TransientFailure When the list cannot be written.
 	 */
 	private function plugin_list( JobContext $context, array $cursor ): array {
@@ -653,24 +656,26 @@ final class FileStagingStep implements Step {
 		$dirs  = array( '' );
 		while ( array() !== $dirs ) {
 			$dir     = (string) array_shift( $dirs );
-			$entries = @scandir( '' === $dir ? $root : $root . '/' . $dir );
-			$entries = is_array( $entries ) ? $entries : array();
+			$abs     = '' === $dir ? $root : $root . '/' . $dir;
+			$listing = Listing::of( $abs );
+			$entries = $listing->listable() ? $listing->names() : null;
+			if ( null === $entries || ( array() !== $entries && ! Listing::enterable( $abs ) ) ) {
+				throw self::plugin_unread( $root, $dir );
+			}
 			sort( $entries, SORT_STRING );
 			foreach ( $entries as $entry ) {
-				if ( '.' === $entry || '..' === $entry ) {
-					continue;
-				}
 				if ( ++$seen > RestoreFilesPreflightStep::MAX_PLUGIN_ENTRIES ) {
 					throw new CannotStage( sprintf( 'The directory of WP Checkpoint holds more than %d entries; it is not this plugin as released. Reinstall the plugin, then try again.', RestoreFilesPreflightStep::MAX_PLUGIN_ENTRIES ) );
 				}
 				$relative = '' === $dir ? $entry : $dir . '/' . $entry;
 				$path     = $root . '/' . $relative;
-				if ( is_link( $path ) ) {
-					continue;
+				$kind     = Listing::kind( $path );
+				if ( Listing::UNKNOWN === $kind ) {
+					throw self::plugin_unread( $root, $dir );
 				}
-				if ( is_dir( $path ) ) {
+				if ( Listing::DIR === $kind ) {
 					$dirs[] = $relative;
-				} elseif ( is_file( $path ) ) {
+				} elseif ( Listing::REGULAR === $kind ) {
 					$lines .= self::json(
 						array(
 							'r' => $relative,
@@ -1063,6 +1068,17 @@ final class FileStagingStep implements Step {
 			return call_user_func( $this->parts['write'], $handle, $bytes );
 		}
 		return @fwrite( $handle, $bytes );
+	}
+
+	/**
+	 * The refusal of a directory of the running plugin that cannot be read.
+	 *
+	 * @param string $root The plugin's directory.
+	 * @param string $dir  The directory, relative to it ('' for itself).
+	 * @return CannotStage
+	 */
+	private static function plugin_unread( string $root, string $dir ): CannotStage {
+		return new CannotStage( sprintf( 'The directory %s of WP Checkpoint cannot be read (it cannot be listed, or what it holds cannot be looked at), so the restore cannot carry this plugin\'s files into the restored site. Let the user the site runs as read that directory, then try again.', basename( $root ) . ( '' === $dir ? '' : '/' . $dir ) ) );
 	}
 
 	/**

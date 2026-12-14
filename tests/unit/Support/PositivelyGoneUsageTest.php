@@ -28,10 +28,11 @@ final class PositivelyGoneUsageTest extends TestCase {
 
 	/** File => array( calls, callables ). */
 	const CALLERS = array(
-		'src/Files/FileScanner.php'       => array( 1, 0 ), // A root that is no directory: absent only when positively gone, else "not read", which the restore asks about.
-		'src/Files/ScanRoots.php'         => array( 1, 0 ), // The same, for a group that gets no root.
 		'src/Jobs/HeldSite.php'           => array( 1, 0 ),
 		'src/Jobs/JobRepository.php'      => array( 1, 0 ),
+		// A file the pack step could not read is in the manifest's list of unread entries unless it is positively
+		// gone (then the site no longer has it): "not told" counts it, the direction that says the backup lacks it.
+		'src/Jobs/PackStep.php'           => array( 1, 0 ),
 		'src/Jobs/PreviousAttempt.php'    => array( 1, 0 ),
 		'src/Jobs/Residue.php'            => array( 1, 0 ),
 		'src/Jobs/RestoreFilesPreflightStep.php' => array( 1, 0 ),
@@ -45,6 +46,11 @@ final class PositivelyGoneUsageTest extends TestCase {
 		'src/Support/CloneClassifier.php' => array( 0, 1 ),
 		'src/Support/Deleter.php'         => array( 2, 0 ),
 		'src/Support/Directories.php'     => array( 4, 0 ),
+		// Listing::kind(): a listed name it cannot look at is GONE only when positively gone, else UNKNOWN, which every
+		// caller takes as unreadable (FileScanner and ScanRoots, whose group directory that is no directory is absent only
+		// when positively gone and else "not read", which the restore asks about; the restore's copy of this plugin, the
+		// swap check of it).
+		'src/Support/Listing.php'         => array( 1, 0 ),
 	);
 
 	/**

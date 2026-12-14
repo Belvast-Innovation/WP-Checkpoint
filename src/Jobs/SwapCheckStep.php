@@ -27,6 +27,7 @@ use WPCheckpoint\Restore\TableMoves;
 use WPCheckpoint\Restore\TablePlan;
 use WPCheckpoint\Standalone\Credentials;
 use WPCheckpoint\Standalone\Failure;
+use WPCheckpoint\Support\Listing;
 use WPCheckpoint\Support\Paths;
 
 defined( 'ABSPATH' ) || exit;
@@ -1159,7 +1160,9 @@ final class SwapCheckStep implements Step {
 	 * @param string $root  Directory.
 	 * @param int    $limit Most entries.
 	 * @return string[]|null
-	 * @throws TransientFailure When a directory cannot be read.
+	 * @throws TransientFailure When a directory cannot be read: it cannot be listed, what it holds cannot be looked at,
+	 *                          or an entry of it cannot be (Listing::kind()). Not a directory without files: the check
+	 *                          cannot be made now, and it says which directory.
 	 */
 	private static function files_under( string $root, int $limit ): ?array {
 		$out  = array();
@@ -1167,31 +1170,41 @@ final class SwapCheckStep implements Step {
 		$dirs = array( '' );
 		while ( array() !== $dirs ) {
 			$dir     = (string) array_shift( $dirs );
-			$entries = @scandir( '' === $dir ? $root : $root . '/' . $dir );
-			if ( ! is_array( $entries ) ) {
-				throw new TransientFailure( 'A directory of WP Checkpoint cannot be listed.' );
+			$abs     = '' === $dir ? $root : $root . '/' . $dir;
+			$listing = Listing::of( $abs );
+			$names   = $listing->listable() ? $listing->names() : null;
+			if ( null === $names || ( array() !== $names && ! Listing::enterable( $abs ) ) ) {
+				throw self::plugin_unread( $root, $dir );
 			}
-			foreach ( $entries as $entry ) {
-				if ( '.' === $entry || '..' === $entry ) {
-					continue;
-				}
+			foreach ( $names as $entry ) {
 				if ( ++$seen > $limit ) {
 					return null;
 				}
 				$relative = '' === $dir ? $entry : $dir . '/' . $entry;
-				$path     = $root . '/' . $relative;
-				if ( is_link( $path ) ) {
-					continue;
-				}
-				if ( is_dir( $path ) ) {
+				$kind     = Listing::kind( $root . '/' . $relative );
+				if ( Listing::DIR === $kind ) {
 					$dirs[] = $relative;
-				} elseif ( is_file( $path ) ) {
+				} elseif ( Listing::REGULAR === $kind ) {
 					$out[] = $relative;
+				} elseif ( Listing::UNKNOWN === $kind ) {
+					throw self::plugin_unread( $root, $dir );
 				}
+				// A link (never followed), a special file, or one gone since the listing: not a file of the plugin.
 			}
 		}
 		sort( $out, SORT_STRING );
 		return $out;
+	}
+
+	/**
+	 * The failure of a directory of the running plugin that cannot be read now.
+	 *
+	 * @param string $root The plugin's directory.
+	 * @param string $dir  The directory, relative to it ('' for itself).
+	 * @return TransientFailure
+	 */
+	private static function plugin_unread( string $root, string $dir ): TransientFailure {
+		return new TransientFailure( sprintf( 'The directory %s of WP Checkpoint cannot be read now (it cannot be listed, or what it holds cannot be looked at), so whether its files are the ones staged cannot be checked.', basename( $root ) . ( '' === $dir ? '' : '/' . $dir ) ) );
 	}
 
 	/**

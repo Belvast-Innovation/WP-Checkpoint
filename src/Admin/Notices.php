@@ -7,6 +7,8 @@
 
 namespace WPCheckpoint\Admin;
 
+use WPCheckpoint\Backups\BackupStore;
+use WPCheckpoint\Backups\CompletenessText;
 use WPCheckpoint\Jobs\JobRepository;
 use WPCheckpoint\Restore\HeldCron;
 use WPCheckpoint\Support\AutoUpdateHold;
@@ -194,6 +196,35 @@ final class Notices {
 				'message'     => __( 'WP Checkpoint could not confirm that the storage directory is protected from direct download. If your server is not Apache or LiteSpeed, add the rule below.', 'wp-checkpoint' ),
 				'extra'       => $this->server_hint( (string) $state['path'] ),
 				'dismissible' => true,
+			);
+		}
+
+		// The newest backup is incomplete (something it should hold is not in it): an event, closed for that backup.
+		$backups    = $this->directories->backups();
+		$incomplete = '' === $backups ? null : ( new BackupStore( $backups ) )->newest_incomplete();
+		if ( null !== $incomplete ) {
+			$notices['incomplete_backup'] = array(
+				'type'        => 'warning',
+				'message'     => sprintf(
+					/* translators: 1: backup name, 2: what is not in it, e.g. "3 files or directories could not be read; the plugins group was refused: …" */
+					__( 'The newest backup, %1$s, is incomplete: %2$s.', 'wp-checkpoint' ),
+					$incomplete['base'],
+					implode( '; ', CompletenessText::reasons( $incomplete['of'] ) )
+				),
+				'extra'       => '',
+				'dismissible' => true,
+				'seen'        => $incomplete['base'],
+				'link'        => array(
+					add_query_arg(
+						array(
+							'page'   => Page::SLUG,
+							'tab'    => 'backups',
+							'backup' => $incomplete['base'],
+						),
+						Page::base_url()
+					),
+					__( 'See what is not in it', 'wp-checkpoint' ),
+				),
 			);
 		}
 

@@ -397,7 +397,7 @@ final class JobsControllerTest extends JobTestCase {
 		$questions = $response->get_data()['questions'];
 		$this->assertCount( 1, $questions );
 		$this->assertSame( array( 'skip', 'stop' ), $questions[0]['choices'] );
-		$this->assertStringStartsWith( '2 files cannot be read', $questions[0]['text'] );
+		$this->assertStringStartsWith( '2 files or directories cannot be read', $questions[0]['text'] );
 		$this->assertCount( 2, $questions[0]['listed'] );
 		$json = (string) wp_json_encode( $response->get_data() );
 		$this->assertStringNotContainsString( rtrim( ABSPATH, '/' ), $json, 'listed paths are masked' );

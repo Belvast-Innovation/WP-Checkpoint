@@ -135,6 +135,91 @@ final class BackupStoreTest extends TestCase {
 		$this->assertNull( $this->store()->details( self::OLDER, array() ) );
 	}
 
+	/**
+	 * The manifest of the fixture with files.unread set (null: without it, as one made before it was recorded).
+	 *
+	 * @param array<string, mixed>|null $unread files.unread.
+	 */
+	private function with_unread( $unread, string $base = self::BASE, array $lists = array() ): void {
+		$manifest = json_decode( (string) file_get_contents( $this->builder->manifest_path ), true );
+		unset( $manifest['files']['unread'], $manifest['files']['left_out'], $manifest['files']['not_held'] );
+		if ( null !== $unread ) {
+			$manifest['files']['unread'] = $unread;
+		}
+		$manifest['files'] = array_merge( $manifest['files'], $lists ); // files.left_out, files.not_held.
+		file_put_contents( $this->dir . '/' . $base . '.manifest.json', json_encode( $manifest, JSON_UNESCAPED_SLASHES ) );
+	}
+
+	public function test_a_backup_says_whether_it_is_incomplete_and_what_is_not_in_it_and_the_newest_is_found(): void {
+		$this->with_unread( null );
+		$this->assertNull( $this->store()->page( 1, 10, array() )['items'][0]['unread'], 'not said: not "complete"' );
+		$this->assertNull( $this->store()->newest_incomplete() );
+		$this->assertSame( array(), $this->store()->details( self::BASE, array() )['unread_paths'] );
+
+		$this->with_unread(
+			array(
+				'count' => 3,
+				'paths' => array( 'wp-content/uploads/locked' ),
+				'more'  => 2,
+			)
+		);
+		$this->assertSame( 3, $this->store()->page( 1, 10, array() )['items'][0]['unread'] );
+		$details = $this->store()->details( self::BASE, array() );
+		$this->assertSame( array( 'wp-content/uploads/locked' ), $details['unread_paths'] );
+		$this->assertSame( 2, $details['unread_more'] );
+		$of = array(
+			'complete' => false,
+			'unread'   => 3,
+			'left_out' => 0,
+			'not_held' => 0,
+			'groups'   => array(),
+		);
+		$this->assertSame(
+			array(
+				'base' => self::BASE,
+				'of'   => $of,
+			),
+			$this->store()->newest_incomplete()
+		);
+		$this->assertSame( $of, $this->store()->page( 1, 10, array() )['items'][0]['completeness'] );
+
+		// Entries left out make it incomplete; entries the format does not hold do not, and are named in the details.
+		$none = array(
+			'count' => 0,
+			'paths' => array(),
+			'more'  => 0,
+		);
+		$this->with_unread(
+			$none,
+			self::BASE,
+			array(
+				'left_out' => array( 'count' => 1, 'paths' => array( 'wp-content/uploads/bad?.txt' ), 'more' => 0 ),
+				'not_held' => array( 'count' => 4, 'paths' => array( 'wp-content/plugins/dev' ), 'more' => 3 ),
+			)
+		);
+		$this->assertSame( 1, $this->store()->newest_incomplete()['of']['left_out'] );
+		$details = $this->store()->details( self::BASE, array() );
+		$this->assertSame( array( 'wp-content/uploads/bad?.txt' ), $details['left_out_paths'] );
+		$this->assertSame( array( 'wp-content/plugins/dev' ), $details['not_held_paths'] );
+		$this->assertSame( 3, $details['not_held_more'] );
+		$this->with_unread( $none, self::BASE, array( 'not_held' => array( 'count' => 4, 'paths' => array(), 'more' => 4 ) ) );
+		$this->assertNull( $this->store()->newest_incomplete(), 'links and special files alone leave it complete' );
+		$this->assertSame( 4, $this->store()->page( 1, 10, array() )['items'][0]['completeness']['not_held'] );
+
+		// Only the newest: an older incomplete one behind a complete one is not news.
+		$this->with_unread( array( 'count' => 3, 'paths' => array( 'wp-content/uploads/locked' ), 'more' => 2 ) );
+		$this->with_unread(
+			array(
+				'count' => 0,
+				'paths' => array(),
+				'more'  => 0,
+			),
+			'example-20991231-235959-ffff'
+		);
+		$this->assertNull( $this->store()->newest_incomplete() );
+		$this->assertSame( 0, $this->store()->page( 1, 10, array() )['items'][0]['unread'], 'the control: the newest is listed first and complete' );
+	}
+
 	public function test_details_say_nothing_that_identifies_the_site_or_the_server(): void {
 		$details = $this->store()->details( self::BASE, array() );
 		$this->assertSame( array( 'charset', 'collate', 'locale', 'multisite', 'php_version', 'table_prefix', 'wp_version' ), self::sorted_keys( $details['site'] ) );

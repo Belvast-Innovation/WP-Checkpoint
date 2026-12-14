@@ -468,6 +468,86 @@ final class ExportPipelineTest extends JobTestCase {
 		$this->assertSame( array(), array_diff( scandir( $this->dirs->backups() ) ?: array(), array( '.', '..', 'index.php', '.htaccess' ) ), 'nothing reached backups/' );
 	}
 
+	/**
+	 * Changes the pack step meets: a file still there that cannot be read is in files.unread, one moved away since the
+	 * scan is in no list (the site no longer has it), and one whose directory was replaced by a link out of the content
+	 * directory is in files.left_out; the backup is incomplete. By positive evidence: "moved away" is its directory
+	 * listed without it.
+	 */
+	public function test_what_the_pack_step_cannot_read_or_finds_elsewhere_is_listed_and_what_is_gone_is_not(): void {
+		$this->register_export( 'export-left' );
+		$job     = $this->repo->create( 'export-left', 0, array(), $this->options() );
+		$closed  = $this->uploads . '/images/img-00.txt';
+		$changed = false;
+		try {
+			$result = $this->drive(
+				$job->id,
+				function ( Job $stored ) use ( &$changed, $closed ): void {
+					if ( $changed || PackStep::ID !== $stored->step ) {
+						return;
+					}
+					chmod( $closed, 0000 );
+					rename( $this->uploads . '/images/img-01.txt', $this->scratch . '/img-01-moved.txt' );
+					rename( $this->uploads . '/docs', $this->scratch . '/docs-moved' );
+					symlink( $this->scratch . '/docs-moved', $this->uploads . '/docs' );
+					$changed = true;
+				}
+			);
+			$stored = $this->repo->find( $job->id );
+			$this->assertTrue( $changed );
+			$this->assertSame( TickResult::COMPLETED, $result->status, (string) $stored->last_error );
+			$base     = ExportPlan::read( $this->work( $stored ), ExportPlan::PLAN )['base'];
+			$manifest = Manifest::from_json( (string) file_get_contents( $this->dirs->backups() . '/' . $base . '.manifest.json' ) );
+			$this->assertSame( array( 'wp-content/uploads/wpcpipe-uploads/images/img-00.txt' ), $manifest->unread()['paths'] );
+			$this->assertSame( array( 'wp-content/uploads/wpcpipe-uploads/docs/big.bin' ), $manifest->left_out()['paths'] );
+			$this->assertSame( 0, $manifest->not_held()['count'] );
+			$this->assertNotContains( 'wp-content/uploads/wpcpipe-uploads/images/img-01.txt', array_merge( $manifest->unread()['paths'], $manifest->left_out()['paths'] ), 'moved away: the site no longer has it' );
+			$this->assertNotSame( array(), preg_grep( '/^2 files listed by the scan were missing or unreadable when they were packed/', $manifest->warnings() ), 'the control: the pack step met both' );
+			$this->assertFalse( \WPCheckpoint\Archive\Completeness::of( $manifest )['complete'] );
+		} finally {
+			@chmod( $closed, 0600 );
+		}
+	}
+
+	public function test_a_list_of_the_pack_step_shorter_than_its_committed_length_fails_and_is_not_lengthened(): void {
+		$this->register_export( 'export-list' );
+		$job    = $this->repo->create( 'export-list', 0, array(), $this->options() );
+		$closed = $this->uploads . '/images/img-00.txt';
+		$list   = '';
+		$length = 0;
+		$shut   = false;
+		try {
+			$result = $this->drive(
+				$job->id,
+				function ( Job $stored ) use ( &$list, &$length, &$shut, $closed ): void {
+					if ( PackStep::ID !== $stored->step ) {
+						return;
+					}
+					if ( ! $shut ) {
+						chmod( $closed, 0000 );
+						$shut = true;
+						return;
+					}
+					if ( '' === $list && (int) ( $stored->cursor['unread_bytes'] ?? 0 ) > 0 ) {
+						$list   = $this->work( $stored ) . '/' . PackStep::LISTS['unread'];
+						$length = (int) $stored->cursor['unread_bytes'];
+						$handle = fopen( $list, 'r+b' );
+						ftruncate( $handle, $length - 1 );
+						fclose( $handle );
+					}
+				}
+			);
+			$this->assertNotSame( '', $list, 'the control: the pack step recorded the file it could not read' );
+			$this->assertSame( TickResult::FAILED, $result->status );
+			$stored = $this->repo->find( $job->id );
+			$this->assertStringContainsString( 'shorter than its recorded committed length', (string) $stored->last_error );
+			clearstatcache();
+			$this->assertSame( $length - 1, filesize( $list ), 'not lengthened' );
+		} finally {
+			@chmod( $closed, 0600 );
+		}
+	}
+
 	public function test_a_name_already_in_backups_fails_the_store_and_overwrites_nothing(): void {
 		$this->register_export( 'export-c' );
 		$job     = $this->repo->create( 'export-c', 0, array(), $this->options() );

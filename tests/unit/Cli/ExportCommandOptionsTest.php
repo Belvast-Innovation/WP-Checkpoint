@@ -45,14 +45,46 @@ final class ExportCommandOptionsTest extends TestCase {
 		);
 		$this->assertSame(
 			array(
-				'unreadable'  => 'ask',
-				'oversize'    => 'ask',
-				'large_dirs'  => 'ask',
-				'group_paths' => 'continue',
+				'unreadable'   => 'ask',
+				'oversize'     => 'ask',
+				'large_dirs'   => 'ask',
+				'group_paths'  => 'continue',
+				'unread_roots' => 'ask',
 			),
 			ExportOptions::normalize( ExportCommand::options( array( 'skip-at-group-paths' => true ) ) )['policy'],
 			'the other questions are still asked'
 		);
+	}
+
+	public function test_a_content_group_is_left_out_by_name_and_a_run_nobody_attends_stops_at_one_it_cannot_read(): void {
+		$this->assertSame( 'fail', ExportOptions::normalize( ExportCommand::options( array( 'yes' => true ) ) )['policy']['unread_roots'] );
+		$this->assertSame( 'ask', ExportOptions::normalize( ExportCommand::options( array() ) )['policy']['unread_roots'], 'the control: asked when attended' );
+
+		$options = ExportOptions::normalize( ExportCommand::options( array( 'exclude-group' => ' plugins, themes ,' ) ) );
+		$this->assertSame( array( 'uploads', 'mu-plugins', 'other-content' ), $options['contents']['files'] );
+		$this->assertTrue( $options['contents']['database'], 'the database is still backed up' );
+		$options = ExportOptions::normalize( ExportCommand::options( array( 'exclude-group' => 'uploads', 'files-only' => true ) ) );
+		$this->assertSame( array( 'plugins', 'themes', 'mu-plugins', 'other-content' ), $options['contents']['files'] );
+		$this->assertFalse( $options['contents']['database'] );
+
+		foreach ( array(
+			'not a group'     => array( array( 'exclude-group' => 'plugins,cache' ), '--exclude-group takes content groups: plugins, themes, uploads, mu-plugins, other-content.' ),
+			'none named'      => array( array( 'exclude-group' => ' , ' ), '--exclude-group takes content groups' ),
+			'no files at all' => array( array( 'exclude-group' => 'plugins', 'database-only' => true ), '--database-only has none' ),
+		) as $label => $case ) {
+			try {
+				ExportCommand::options( $case[0] );
+				$this->fail( $label );
+			} catch ( \InvalidArgumentException $e ) {
+				$this->assertStringContainsString( $case[1], $e->getMessage(), $label );
+			}
+		}
+		try {
+			ExportOptions::normalize( ExportCommand::options( array( 'exclude-group' => implode( ',', \WPCheckpoint\Files\ScanRoots::GROUPS ), 'files-only' => true ) ) );
+			$this->fail( 'every group left out of a backup of the files only' );
+		} catch ( \InvalidArgumentException $e ) {
+			$this->assertStringContainsString( 'Nothing to back up', $e->getMessage() );
+		}
 	}
 
 	public function test_database_only_and_files_only_together_are_refused(): void {
