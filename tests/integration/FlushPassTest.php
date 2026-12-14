@@ -237,9 +237,10 @@ final class FlushPassTest extends TestCase {
 		$this->assertSame( $record, $this->visitor()->flush() );
 		$this->assertSame( 0, $this->included() );
 		// The wait over (the record's time moved back, as five minutes later): let through again, the next wait set.
-		$path = $this->dir . '/' . Maintenance::VISITOR;
-		file_put_contents( $path, str_replace( '"next":' . $record['next'], '"next":' . ( time() - 1 ), (string) file_get_contents( $path ) ) );
-		$this->assertSame( time() - 1, $this->visitor()->flush()['next'], 'the control: the record was moved back' );
+		$path  = $this->dir . '/' . Maintenance::VISITOR;
+		$moved = time() - 1; // One reading: two would differ when a second ends between them.
+		file_put_contents( $path, str_replace( '"next":' . $record['next'], '"next":' . $moved, (string) file_get_contents( $path ) ) );
+		$this->assertSame( $moved, $this->visitor()->flush()['next'], 'the control: the record was moved back' );
 		$this->due();
 		$before = time();
 		$this->assertLet( $this->request() );

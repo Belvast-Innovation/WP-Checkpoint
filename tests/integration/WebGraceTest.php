@@ -62,11 +62,12 @@ final class WebGraceTest extends SwapTestCase {
 		$job               = $this->killed();
 		$this->grace_over = false;
 		$jobs              = Plugin::instance()->jobs();
+		$before            = $jobs->now(); // Read before the writes read their own: a later reading would make the bound wrong by the time between.
 		$held              = $jobs->acquire( $job->id );
 		$this->assertNotNull( $held, 'the control: WP-CLI takes the job once the killed run\'s lease ran out' );
 		$this->assertTrue( $jobs->heartbeat( $held['job'], $held['token'] ) );
 		$this->assertTrue( $jobs->release( $held['job'], $held['token'] ) );
-		$this->assertGreaterThanOrEqual( $jobs->now() - 1, (int) self::row( $job->id )['wp_run_at'], 'the control: WP-CLI\'s writes stamp it' );
+		$this->assertGreaterThanOrEqual( $before, (int) self::row( $job->id )['wp_run_at'], 'the control: WP-CLI\'s writes stamp it' );
 
 		self::ran_ago( $job->id, 540 );
 		$before      = self::row( $job->id );
@@ -139,13 +140,14 @@ final class WebGraceTest extends SwapTestCase {
 		$job = $this->killed(); // Its last run in WordPress more than ten minutes ago (killed_at()).
 		$this->grace_over = false;
 		// The swap failed holding the site (its WP-CLI run gave up), long ago; the administrator retries it now from
-		// WP-CLI, which only queues it.
+		// WP-CLI, which only queues it. One reading of the clock: the stamp's time must be the finishing time.
+		$failed_at = time() - 3600;
 		$wpdb->update(
 			JobRepository::table(),
 			array(
 				'status'       => \WPCheckpoint\Jobs\Job::FAILED,
-				'failure_kind' => \WPCheckpoint\Jobs\Job::stamp_failure( \WPCheckpoint\Jobs\Job::FAILURE_TEMPORARY, time() - 3600 ),
-				'finished_at'  => time() - 3600,
+				'failure_kind' => \WPCheckpoint\Jobs\Job::stamp_failure( \WPCheckpoint\Jobs\Job::FAILURE_TEMPORARY, $failed_at ),
+				'finished_at'  => $failed_at,
 				'lock_token'   => '',
 				'locked_until' => 0,
 			),
@@ -154,10 +156,11 @@ final class WebGraceTest extends SwapTestCase {
 		$wpdb->query( 'COMMIT' );
 		$aged = (int) self::row( $job->id )['wp_run_at'];
 		$this->assertLessThan( Plugin::instance()->jobs()->now() - WebJobs::GRACE_SECONDS, $aged, 'the control: past the grace period before the retry' );
+		$before = Plugin::instance()->jobs()->now(); // Read before the retry reads its own (see above).
 		$queued = Plugin::instance()->job_actions()->retry( $job->id );
 		$this->assertNotNull( $queued );
 		$this->assertSame( Job::QUEUED, self::row( $job->id )['status'] );
-		$this->assertGreaterThanOrEqual( Plugin::instance()->jobs()->now() - 1, (int) self::row( $job->id )['wp_run_at'], 'the retry stamped it' );
+		$this->assertGreaterThanOrEqual( $before, (int) self::row( $job->id )['wp_run_at'], 'the retry stamped it' );
 		$before      = self::row( $job->id );
 		$this->seams = array();
 		$waits       = $this->tick_without_wordpress( Plugin::instance()->jobs()->find( $job->id ) );
