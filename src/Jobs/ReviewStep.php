@@ -7,6 +7,7 @@
 
 namespace WPCheckpoint\Jobs;
 
+use WPCheckpoint\Archive\Completeness;
 use WPCheckpoint\Files\FileScanner;
 
 // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- messages carry table names, paths and numbers; the runner stores them through the redactor and the presenter cleans them before display.
@@ -220,7 +221,7 @@ final class ReviewStep implements Step {
 	 *
 	 * @param array<string, mixed> $preflight preflight.json.
 	 * @param array<string, mixed> $scan      scan.summary.json (empty when no files were scanned).
-	 * @return array{unreadable: array{count: int, listed: string[]}, unread_roots: string[], group_paths: array{count: int, listed: string[]}, too_large: array{count: int, listed: string[]}, over_volume: array{count: int, listed: string[], volume_bytes: int}, heavy: array<int, array{p: string, bytes: int}>, oversize: array<int, array{table: string, exact: bool, count: int|null, limit: int}>, foreign: array<int, array{prefix: string, count: int, listed: string[], kept: int, kept_listed: string[]}>}
+	 * @return array{unreadable: array{count: int, listed: string[]}, unread_roots: string[], changing: string[], group_paths: array{count: int, listed: string[]}, too_large: array{count: int, listed: string[]}, over_volume: array{count: int, listed: string[], volume_bytes: int}, heavy: array<int, array{p: string, bytes: int}>, oversize: array<int, array{table: string, exact: bool, count: int|null, limit: int}>, foreign: array<int, array{prefix: string, count: int, listed: string[], kept: int, kept_listed: string[]}>}
 	 */
 	public static function findings( array $preflight, array $scan ): array {
 		$lists  = isset( $scan['lists'] ) && is_array( $scan['lists'] ) ? $scan['lists'] : array();
@@ -277,6 +278,8 @@ final class ReviewStep implements Step {
 			'unreadable'   => $listed( 'unreadable' ),
 			// The groups whose own directory could not be read (each is one of the unreadable entries too).
 			'unread_roots' => isset( $scan['unread_roots'] ) && is_array( $scan['unread_roots'] ) ? array_values( array_map( 'strval', $scan['unread_roots'] ) ) : array(),
+			// Of those, the ones held out because their directory kept changing while the scan listed it.
+			'changing'     => self::changing( $scan ),
 			'group_paths'  => $listed( FileScanner::GROUP_PATHS ),
 			'too_large'    => $listed( 'too_large' ),
 			// The size the scanner judged with, from its summary: the note never uses a threshold of its own.
@@ -288,12 +291,60 @@ final class ReviewStep implements Step {
 	}
 
 	/**
+	 * Why a run nobody attends stops at a group whose own directory could not be read: for a group held out because
+	 * its directory kept changing, that and to try again later; for any other, the two ways on.
+	 *
+	 * @param string[] $groups   Groups.
+	 * @param string[] $changing The groups among them held out because their directory kept changing.
+	 * @return string
+	 */
+	public static function unread_roots_text( array $groups, array $changing = array() ): string {
+		$changing = array_values( array_intersect( $groups, $changing ) );
+		$groups   = array_values( array_diff( $groups, $changing ) );
+		$texts    = array();
+		if ( array() !== $changing ) {
+			$texts[] = self::changing_text( $changing ) . ' A backup made with --yes does not leave out a whole group unasked: try again later, when nothing is moving or replacing ' . ( 1 === count( $changing ) ? 'that directory' : 'those directories' ) . '.';
+		}
+		if ( array() !== $groups ) {
+			$texts[] = self::unreadable_roots_text( $groups );
+		}
+		return implode( ' ', $texts );
+	}
+
+	/**
+	 * What a group held out of the scan because its directory kept changing is (the scan started over
+	 * FileScanStep::MAX_RESCANS times).
+	 *
+	 * @param string[] $groups Groups.
+	 * @return string
+	 */
+	public static function changing_text( array $groups ): string {
+		return sprintf(
+			1 === count( $groups )
+				? 'The directory of the %s content group kept changing while the backup listed the files (it was moved, replaced or pointed elsewhere again and again), so the backup would hold none of its files.'
+				: 'The directories of the content groups %s kept changing while the backup listed the files (they were moved, replaced or pointed elsewhere again and again), so the backup would hold none of their files.',
+			implode( ', ', $groups )
+		);
+	}
+
+	/**
+	 * The groups of a scan summary held out because their directory kept changing.
+	 *
+	 * @param array<string, mixed> $scan scan.summary.json.
+	 * @return string[]
+	 */
+	private static function changing( array $scan ): array {
+		$reasons = isset( $scan['group_reasons'] ) && is_array( $scan['group_reasons'] ) ? $scan['group_reasons'] : array();
+		return array_values( array_map( 'strval', array_keys( array_intersect( $reasons, array( Completeness::REASON_KEPT_CHANGING ) ) ) ) );
+	}
+
+	/**
 	 * Why a run nobody attends stops at a group whose own directory could not be read, and the two ways on.
 	 *
 	 * @param string[] $groups Groups.
 	 * @return string
 	 */
-	public static function unread_roots_text( array $groups ): string {
+	private static function unreadable_roots_text( array $groups ): string {
 		$names = implode( ', ', $groups );
 		return sprintf(
 			1 === count( $groups )
@@ -371,7 +422,7 @@ final class ReviewStep implements Step {
 		// policy is to fail (a run nobody attends): a backup without a whole group is made only when asked for by name.
 		$roots = isset( $findings['unread_roots'] ) && is_array( $findings['unread_roots'] ) ? $findings['unread_roots'] : array();
 		if ( array() !== $roots && 'fail' === ( $policy['unread_roots'] ?? 'ask' ) ) {
-			$stops['unread_roots'] = self::unread_roots_text( $roots );
+			$stops['unread_roots'] = self::unread_roots_text( $roots, isset( $findings['changing'] ) && is_array( $findings['changing'] ) ? $findings['changing'] : array() );
 		}
 
 		if ( isset( $findings['group_paths'] ) && $findings['group_paths']['count'] > 0 ) {

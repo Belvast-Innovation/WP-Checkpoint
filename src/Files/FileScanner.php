@@ -713,11 +713,12 @@ final class FileScanner {
 	/**
 	 * Name a group whose own directory could not be read (once).
 	 *
-	 * @param array<string, mixed> $state State (updated).
-	 * @param string               $group Group.
+	 * @param array<string, mixed> $state  State (updated).
+	 * @param string               $group  Group.
+	 * @param string               $reason Why (REASON_CANNOT_BE_READ, or REASON_KEPT_CHANGING for a group held out).
 	 * @return void
 	 */
-	private function unread_root( array &$state, string $group ): void {
+	private function unread_root( array &$state, string $group, string $reason = Completeness::REASON_CANNOT_BE_READ ): void {
 		// A scan a version before this began has no place for it in its state yet.
 		$roots = isset( $state['unread_roots'] ) && is_array( $state['unread_roots'] ) ? $state['unread_roots'] : array();
 		if ( ! in_array( $group, $roots, true ) ) {
@@ -725,7 +726,7 @@ final class FileScanner {
 		}
 		$state['unread_roots']            = $roots;
 		$state['group_states'][ $group ]  = ScanRoots::UNREAD;
-		$state['group_reasons'][ $group ] = Completeness::REASON_CANNOT_BE_READ;
+		$state['group_reasons'][ $group ] = $reason;
 	}
 
 	/**
@@ -759,7 +760,7 @@ final class FileScanner {
 		$group = (string) $root['group'];
 		if ( $judged['record'] ) {
 			$this->record( $state, 'unreadable', (string) $root['prefix'] );
-			$this->unread_root( $state, $group );
+			$this->unread_root( $state, $group, $judged['reason'] );
 			return;
 		}
 		$state['group_states'][ $group ] = $judged['state'];

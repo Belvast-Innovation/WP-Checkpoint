@@ -31,14 +31,14 @@ final class CompletenessTest extends TestCase {
 
 	public function test_every_reason_code_is_placed_and_every_placed_code_is_one(): void {
 		$codes = self::codes();
-		$this->assertCount( 8, $codes, 'the control: the codes are found (a new one changes this number, and is placed below)' );
+		$this->assertCount( 9, $codes, 'the control: the codes are found (a new one changes this number, and is placed below)' );
 		foreach ( $codes as $name => $code ) {
 			$this->assertArrayHasKey( $code, Completeness::INCOMPLETE, $name . ' is not placed: whether a group not read for it makes a backup incomplete is not said' );
 			$this->assertMatchesRegularExpression( '/\A[a-z][a-z0-9-]{0,31}\z/', $code, $name . ' has the shape the manifest reads' );
 		}
 		$this->assertSame( array(), array_diff( array_keys( Completeness::INCOMPLETE ), array_values( $codes ) ), 'nothing placed that is not a code' );
 		$this->assertSame(
-			array( 'cannot-be-read', 'not-a-directory', 'refused-site', 'refused-root', 'refused-storage', 'refused-content', 'refused-site-unknown' ),
+			array( 'cannot-be-read', 'not-a-directory', 'refused-site', 'refused-root', 'refused-storage', 'refused-content', 'refused-site-unknown', 'kept-changing' ),
 			array_keys( array_filter( Completeness::INCOMPLETE ) ),
 			'the codes that make a backup incomplete, as decided: all but a group backed up as part of another'
 		);
