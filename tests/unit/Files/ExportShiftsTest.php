@@ -589,6 +589,33 @@ final class ExportShiftsTest extends TestCase {
 	}
 
 	/**
+	 * Once every chosen group is held out, a change (here the content directory again) does not start the scan over:
+	 * that pass lists nothing, and starting over would hold no further group. Each change is made after a pass listed
+	 * all it had to (the comparison before "done" sees it); the last one while the pass with every group held runs.
+	 */
+	public function test_once_every_group_is_held_a_change_does_not_start_the_scan_over(): void {
+		$case   = $this->changing( 8, 'whole', 0, 'ask' );
+		$whole  = static function ( string $root, int $i ): array {
+			return array( array( 'link', $root . '/site/wp-content-g' . $i, $root . '/site/wp-content' ), array( 'set', 'content', $root . '/site/wp-content-g' . $i ) );
+		};
+		$events = array();
+		for ( $i = 0; $i <= FileScanStep::MAX_RESCANS; $i++ ) {
+			$events[] = array( 'step' => 'scan', 'lines' => 3 * count( self::FILES ), 'kind' => 'whole', 'ops' => $whole( $case['root'], $i ) );
+		}
+		// The pass with every group held: fired when the directories are asked for after its index was cut back.
+		$events[]       = array( 'step' => 'scan', 'lines' => 0, 'kind' => 'whole', 'ops' => $whole( $case['root'], 9 ) );
+		$case['events'] = $events;
+		$result         = $this->run_child( array( $case ) )[0];
+		$this->assertSame( 'done', $result['result'], $result['message'] );
+		$this->assertCount( count( $events ), $result['fired'], 'every change was made, the last while every group was held' );
+		$record = (array) $result['record'];
+		$this->assertTrue( $record['held_whole'] );
+		$this->assertSame( array( 'plugins', 'themes', 'uploads' ), array_keys( (array) $record['held'] ) );
+		$this->assertSame( FileScanStep::MAX_RESCANS + 1, (int) $record['rescans'], 'the last change did not start it over' );
+		$this->assertSame( array(), $result['lines'] );
+	}
+
+	/**
 	 * A scan begun by an earlier version (its cursor has no record of the roots) starts over once, not counted as one of
 	 * the MAX_RESCANS, and lists every file once.
 	 */
