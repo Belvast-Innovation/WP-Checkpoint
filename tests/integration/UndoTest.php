@@ -1162,13 +1162,14 @@ final class UndoTest extends SwapTestCase {
 
 	public function test_an_undo_that_failed_before_it_changed_the_site_is_given_up_by_a_cancel(): void {
 		list( $job, $after ) = $this->claimed();
+		$failed_at           = time(); // One reading: the stamp's time must be the finishing time.
 		$this->set(
 			$job->id,
 			array(
 				'status'       => Job::FAILED,
-				'failure_kind' => Job::stamp_failure( Job::FAILURE_TEMPORARY, time() ),
+				'failure_kind' => Job::stamp_failure( Job::FAILURE_TEMPORARY, $failed_at ),
 				'last_error'   => 'The database server went away.',
-				'finished_at'  => time(),
+				'finished_at'  => $failed_at,
 			)
 		);
 		$out = $this->cancel_with( $job->id );
@@ -1453,13 +1454,14 @@ final class UndoTest extends SwapTestCase {
 		$before      = $this->site();
 		list( $job ) = $this->claimed();
 		$this->killed_at( $job, 'table_back', 1 );
+		$failed_at = time(); // One reading: the stamp's time must be the finishing time.
 		$this->set(
 			$job->id,
 			array(
 				'status'       => Job::FAILED,
-				'failure_kind' => Job::stamp_failure( Job::FAILURE_TEMPORARY, time() ),
+				'failure_kind' => Job::stamp_failure( Job::FAILURE_TEMPORARY, $failed_at ),
 				'last_error'   => 'The database server went away.',
-				'finished_at'  => time(),
+				'finished_at'  => $failed_at,
 				'lock_token'   => '',
 				'locked_until' => 0,
 			)
