@@ -4,6 +4,7 @@ namespace WPCheckpoint\Tests\Unit\Files;
 
 use WPCheckpoint\Archive\Completeness;
 use WPCheckpoint\Jobs\FileScanStep;
+use WPCheckpoint\Tests\Fixtures\ExpectedPath;
 use WPCheckpoint\Tests\Fixtures\Sandbox;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase;
 
@@ -524,7 +525,7 @@ final class ExportShiftsTest extends TestCase {
 		$record = (array) $attended['record'];
 		$this->assertSame( FileScanStep::MAX_RESCANS + 1, $record['rescans'] );
 		$this->assertSame( array( 'uploads' ), array_keys( (array) $record['held'] ), 'only the group that changed' );
-		$this->assertSame( $cases[0]['root'] . '/site/wp-content/uploads', $record['held']['uploads'], 'at the path it had' );
+		$this->assertSame( ExpectedPath::slashed( $cases[0]['root'], 'site/wp-content/uploads' ), $record['held']['uploads'], 'at the path it had' );
 		$this->assertFalse( $record['held_whole'] );
 		$this->assertSame( 'unread', $attended['scan']['group_states']['uploads'] );
 		$this->assertSame( 'kept-changing', $attended['scan']['group_reasons']['uploads'] );
