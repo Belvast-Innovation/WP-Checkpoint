@@ -357,7 +357,10 @@ final class FileScanStep implements Step {
 	 * not counted): nothing says which directories its lines came from.
 	 *
 	 * After MAX_RESCANS passes, a change does not start a plain pass. Where nobody answers (the policy for unread_roots
-	 * is "fail", UNATTENDED) the job stops then (Stopped), with no further pass. Otherwise the groups whose own
+	 * is "fail", UNATTENDED) the job stops then (Stopped), with no further pass; first it checkpoints a record begun
+	 * afresh (no pass counted) on the directories as they are, the cursor a Retry goes on from. A tick that dies
+	 * between that checkpoint and the stop goes on from it as such a retry would: up to MAX_RESCANS + 1 passes more,
+	 * once for each tick that dies exactly there. Otherwise the groups whose own
 	 * signature changed (all the chosen ones not held yet, when the change is not in any group's own) are held out at
 	 * the path recorded for them, and the scan starts over without them, so that what the review asks is about one
 	 * listing made from one resolution. A held group is in the signature by its recorded path alone (it is not listed:

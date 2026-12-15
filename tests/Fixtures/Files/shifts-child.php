@@ -17,7 +17,8 @@
  * the scan instead of the pack, with a preflight that finds nothing); legacy: n, the scan's n-th tick (from 1) begins
  * from its cursor without the record of the roots (as a cursor an earlier version wrote); retry: a step that stops
  * (Stopped) is run again once from the cursor last written, as the job's Retry does (results: stopped, the first
- * stop's message, null when none). most: the most starts over any save of the scan recorded.
+ * stop's message, null when none). most: the most starts over any save of the scan recorded. die_after_stop: the tick
+ * dies right after the checkpoint an unattended stop makes (written), and the scan goes on from it.
  *
  * Writes, per case: {result, message, lines, count, packed, scan, pack, review, truth, record, fired, saves, ticks,
  * seconds, killed}; review: {kind, questions: [{id, text}]} (text: QuestionText::describe()) when the review ran to an
@@ -271,9 +272,15 @@ foreach ( $cases as $case ) {
 						throw new ShiftsKill( 'killed' );
 					}
 					$last = $saved;
+					$was  = $most;
 					if ( 'scan' === $name && isset( $saved['roots'] ) ) {
 						$record = $saved['roots']; // What the scan last wrote of its roots.
 						$most   = max( $most, (int) ( $saved['roots']['rescans'] ?? 0 ) );
+					}
+					if ( ! $killed && ! empty( $case['die_after_stop'] ) && 'scan' === $name && ! isset( $saved['scan'] ) && 0 === (int) ( $saved['roots']['rescans'] ?? -1 ) && $was >= FileScanStep::MAX_RESCANS ) {
+						// The checkpoint an unattended stop makes before it throws: written, and the tick dies right after.
+						$killed = true;
+						throw new ShiftsKill( 'killed' );
 					}
 				};
 				$context = new JobContext(

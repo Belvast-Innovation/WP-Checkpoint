@@ -620,7 +620,9 @@ final class PackStep implements Step {
 	 * now, and a root changed since leaves the file out with it ('moved'), a file that now resolves outside its root
 	 * leaves it out ('outside'). Then the file is checked against the stat its entry began with; a change starts the
 	 * entry over from its index line (restart(), bounded), a short read reported by the packer does the same, and a
-	 * file the packer finds not to be the one the entry began with (SourceMoved) is a change of the root.
+	 * file the packer finds not to be the one the entry began with (SourceMoved) is judged again (vet()): under an
+	 * unchanged root it is the file that was replaced, and it starts over the same way; else it is left out with its
+	 * changed root ('moved') or as outside it.
 	 *
 	 * @param JobContext                       $context Context.
 	 * @param string                           $work    Work directory.
@@ -830,8 +832,9 @@ final class PackStep implements Step {
 	}
 
 	/**
-	 * The packer found a file under a root that is not the one judged (SourceMoved): the root counts as changed after
-	 * the scan for the rest of the pack (cursor 'moved_roots', judged()), and the file is left out with it.
+	 * A root found changed after the scan by judging it again when the packer found another file than the one judged
+	 * (SourceMoved, then vet() said 'moved'): it counts as changed for the rest of the pack (cursor 'moved_roots',
+	 * judged()), and the file is left out with it.
 	 *
 	 * @param JobContext           $context Context.
 	 * @param array<string, mixed> $cursor  Cursor (updated).
@@ -1157,8 +1160,9 @@ final class PackStep implements Step {
 	 * (Files\Links::root_verdict()) no longer lets it be scanned; it no longer leads where it led at the scan (a link
 	 * pointed elsewhere since, or a directory replaced by a link); its group is given another path than at the scan
 	 * (WordPress reports another directory for it); or the packer found a file under it that was not the one checked
-	 * (cursor 'moved_roots'). Judged once per tick, where the scan judged once per root; every line of such a root left
-	 * is left out as 'moved'.
+	 * and the root, judged again then (vet()), had changed (cursor 'moved_roots'). Judged once per tick, where the scan
+	 * judged once per root; every line of such a root left is left out as 'moved'. Paths are compared by place
+	 * (ScanRoots::place()), after the realpath cache is cleared.
 	 *
 	 * @param array<int, array<string, mixed>> $roots   Roots.
 	 * @param array<string, string>|null       $ids     Prefix => Links::fingerprint() at the scan; null when the scan
@@ -1173,6 +1177,7 @@ final class PackStep implements Step {
 	 * @return array<int, array<string, mixed>>
 	 */
 	private static function judged( array $roots, $ids, string $abspath, $then = null, $now = null, array $moved = array(), array $nodes = array() ): array {
+		clearstatcache( true ); // Where links lead now, not where the realpath cache of a long-lived process last saw.
 		foreach ( $roots as $i => $root ) {
 			$path    = rtrim( (string) $root['path'], '/\\' );
 			$prefix  = (string) $root['prefix'];

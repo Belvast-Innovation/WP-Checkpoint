@@ -482,7 +482,7 @@ final class ExportShiftsTest extends TestCase {
 			)
 		);
 		// The fields site() does not take.
-		foreach ( array( 'steps', 'legacy', 'retry' ) as $key ) {
+		foreach ( array( 'steps', 'legacy', 'retry', 'die_after_stop' ) as $key ) {
 			if ( isset( $with[ $key ] ) ) {
 				$case[ $key ] = $with[ $key ];
 			}
@@ -532,8 +532,18 @@ final class ExportShiftsTest extends TestCase {
 			$this->changing( 2, 'repoint', FileScanStep::MAX_RESCANS + 2, 'fail' ),
 			$this->changing( 3, 'repoint', FileScanStep::MAX_RESCANS, 'fail' ),
 			$this->changing( 10, 'repoint', FileScanStep::MAX_RESCANS + 1, 'fail', array( 'retry' => true ) ),
+			$this->changing( 13, 'repoint', FileScanStep::MAX_RESCANS + 1, 'fail', array( 'die_after_stop' => true ) ),
 		);
 		$results = $this->run_child( $cases );
+
+		// The tick dies between the stop's checkpoint and the stop: the next tick goes on from that record, as a retry
+		// would, and with nothing changing any more the scan finishes (the replay rule of that intermediate state).
+		$died = $results[4];
+		$this->assertTrue( $died['killed'], 'the control: it died right after that checkpoint' );
+		$this->assertSame( 'done', $died['result'], $died['message'] );
+		$this->assertSame( FileScanStep::MAX_RESCANS, $died['most'] );
+		$this->assertSame( 0, (int) $died['record']['rescans'] );
+		$this->assertSame( self::FILES, self::lines_of( $died, 'uploads' ) );
 
 		// Unattended, retried once nothing changes any more (the last change was the one it stopped at): the retry is
 		// a scan of its own, from the directories as they are, and finishes. (A review finding: the cursor kept the
@@ -654,9 +664,9 @@ final class ExportShiftsTest extends TestCase {
 	 */
 	public function test_one_directory_given_in_two_spellings_by_turns_is_not_a_change(): void {
 		$cases = array();
-		foreach ( array( 'spellings', 'another release' ) as $how ) {
+		foreach ( array( 'spellings', 'another release', 'missing group' ) as $n => $how ) {
 			$case = $this->site(
-				'spellings' === $how ? 11 : 12,
+				11 + $n,
 				array(
 					'layout' => array(
 						'plugins' => 'own',
@@ -667,6 +677,17 @@ final class ExportShiftsTest extends TestCase {
 				)
 			);
 			$root = $case['root'];
+			$fix  = array();
+			if ( 'missing group' === $how ) {
+				// The uploads directory not there, and given through the link however WordPress is given (an absolute
+				// upload_path): only the WordPress and content directories switch spelling. With other-content chosen,
+				// what is at uploads' archive path is judged (collide). (Second review: compared as written there.)
+				rename( $root . '/site/wp-content/uploads', $root . '/uploads-away' );
+				$case['groups'] = array( 'plugins', 'themes', 'uploads', 'other-content' );
+				$fix            = array( 'uploads' => $root . '/current/wp-content/uploads' );
+				$dirs           = (array) json_decode( (string) file_get_contents( $case['dirs_file'] ), true );
+				file_put_contents( $case['dirs_file'], (string) json_encode( array_merge( $dirs, $fix ), JSON_UNESCAPED_SLASHES ) );
+			}
 			if ( 'another release' === $how ) {
 				foreach ( self::GROUPS as $group ) {
 					$this->files( $root . '/site2/wp-content/' . $group, $group );
@@ -674,10 +695,12 @@ final class ExportShiftsTest extends TestCase {
 			}
 			symlink( $root . '/site', $root . '/current' );
 			$dirs  = (array) json_decode( (string) file_get_contents( $case['dirs_file'] ), true );
-			$spell = static function ( string $as ) use ( $dirs, $root ): array {
+			$spell = static function ( string $as ) use ( $dirs, $root, $fix ): array {
 				$ops = array();
 				foreach ( $dirs as $key => $path ) {
-					$ops[] = array( 'set', $key, str_replace( $root . '/site', $root . '/' . $as, (string) $path ) );
+					if ( ! isset( $fix[ $key ] ) ) {
+						$ops[] = array( 'set', $key, str_replace( $root . '/site', $root . '/' . $as, (string) $path ) );
+					}
 				}
 				return $ops;
 			};
@@ -700,7 +723,12 @@ final class ExportShiftsTest extends TestCase {
 			$case['events'] = $events;
 			$cases[]        = $case;
 		}
-		list( $spellings, $release ) = $this->run_child( $cases );
+		list( $spellings, $release, $missing ) = $this->run_child( $cases );
+		$this->assertSame( 'done', $missing['result'], $missing['message'] );
+		$this->assertGreaterThanOrEqual( 6, count( $missing['fired'] ) );
+		$this->assertSame( 0, $missing['most'], 'a group not there, given in one spelling: never started over' );
+		$this->assertNotSame( 'listed', $missing['scan']['group_states']['uploads'] );
+		$this->assertSame( self::FILES, self::lines_of( $missing, 'plugins' ) );
 		$this->assertSame( 'done', $spellings['result'], $spellings['message'] );
 		$this->assertGreaterThanOrEqual( 6, count( $spellings['fired'] ), 'the control: the spelling changed while the steps ran' );
 		$this->assertSame( 0, $spellings['most'], 'never started over' );

@@ -89,7 +89,7 @@ final class ScanRoots {
 		$refused = array();
 		$links   = array();
 		foreach ( $chosen as $group => $path ) {
-			$real[ $group ] = Links::key( $path );
+			$real[ $group ] = self::place( $path ); // As Links::key(); a path not there by its nearest ancestor that is.
 			$verdict        = Links::root_verdict( $path, $abspath, $storage, null, 'other-content' === $group ? array() : array( $content ) );
 			if ( '' !== $verdict['refusal'] ) {
 				$refused[ $group ] = true;
@@ -171,17 +171,19 @@ final class ScanRoots {
 						$root['own'][] = $own;
 					}
 				}
-				$apart = array_map( array( Links::class, 'key' ), array_merge( $root['skip'], $root['also_skip'] ) );
+				// By place(), not by Links::key(): a path that is not there would be compared as written, and one site
+				// given in two spellings (a web request, WP-CLI) would have this entry in one resolution and not the other.
+				$apart = array_map( array( self::class, 'place' ), array_map( 'strval', array_merge( $root['skip'], $root['also_skip'] ) ) );
 				foreach ( self::GROUPS as $named ) {
 					if ( 'other-content' === $named ) {
 						continue;
 					}
 					$there = $path . '/' . $named;
 					$own   = rtrim( Paths::normalize( (string) $dirs[ $named ] ), '/' );
-					if ( '' !== $own && Links::key( $there ) === Links::key( $own ) ) {
+					if ( '' !== $own && self::place( $there ) === self::place( $own ) ) {
 						continue; // The group's own directory.
 					}
-					if ( in_array( Links::key( $there ), $apart, true ) ) {
+					if ( in_array( self::place( $there ), $apart, true ) ) {
 						continue; // Another group's directory under this name: skipped as that, and nothing of it is at this path.
 					}
 					$root['collide'][] = $there;
@@ -264,13 +266,15 @@ final class ScanRoots {
 
 	/**
 	 * What a resolution is made of, to tell whether the next one is the same (Jobs\FileScanStep compares them on every
-	 * tick of a scan). 'groups': each chosen group's own, from its path as given, where that path finally leads
-	 * (Links::fingerprint()), whether it is a link, its directory's identity (node()), and the conclusion of its mark
-	 * root if it has one; a group held out (resolve_held()) by its recorded path alone: it is not listed, so where that
-	 * path leads now changes nothing of the scan (what it changes of the other roots is in their own resolution, below).
-	 * 'context': the content and WordPress directories (as given and where they lead), the storage, the groups chosen
-	 * and the paths of the ones not. 'whole': all of it with every root as resolved: two resolutions with one 'whole'
-	 * give the same roots.
+	 * tick of a scan). Every path is compared by where it is (place()), not by how it is spelled. 'groups': each chosen
+	 * group's own: the place of its path, where that path finally leads (Links::fingerprint()), whether the path given
+	 * is a link, its directory's identity (node()), and the conclusion of its mark root if it has one; a group held out
+	 * (resolve_held()) by its recorded path alone, as written: it is not listed, so where that path leads now changes
+	 * nothing of the scan (what it changes of the other roots is in their own resolution, below). 'context': the
+	 * content, WordPress and storage directories by place and identity (not whether the path given is a link: the
+	 * WordPress directory is a "current" link in one spelling only), the groups chosen and the paths of the ones not.
+	 * 'whole': all of it with every root as resolved, its paths by place: two resolutions with one 'whole' give the
+	 * same roots.
 	 *
 	 * @param array{roots: array<int, array<string, mixed>>} $resolved    A resolution.
 	 * @param array<string, string>                          $dirs        The directories it was made from.
