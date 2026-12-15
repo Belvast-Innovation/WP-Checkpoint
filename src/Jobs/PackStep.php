@@ -1174,7 +1174,8 @@ final class PackStep implements Step {
 	 * @param array<string, string>|null       $now     Group => the path given now; null: not compared (roots given).
 	 * @param string[]                         $moved   Prefixes of roots found changed by the packer this pack.
 	 * @param array<string, string>            $nodes   Prefix => ScanRoots::node() at the scan ('' or none: not
-	 *                                                  compared): a directory replaced by another at the same path.
+	 *                                                  compared), given to each root for vet(): a directory
+	 *                                                  replaced by another at the same path.
 	 * @return array<int, array<string, mixed>>
 	 */
 	private static function judged( array $roots, $ids, string $abspath, $then = null, $now = null, array $moved = array(), array $nodes = array() ): array {
@@ -1190,14 +1191,11 @@ final class PackStep implements Step {
 				$changed = true;
 			}
 			$roots[ $i ]['refused'] = '' !== $verdict['refusal'] || $changed || in_array( $prefix, $moved, true ) || ( isset( $root['refuse'] ) && '' !== (string) $root['refuse'] );
-			$node                   = (string) ( $nodes[ $prefix ] ?? '' );
-			if ( '' !== $node && ScanRoots::node( $path ) !== $node ) {
-				$roots[ $i ]['refused'] = true;
-			}
 			// Where it led at the scan, and which directory that was, for every file judged under it (vet()): the root
-			// can change within a tick.
+			// can change within a tick. The directory's identity is compared there only: vet() compares it before
+			// every file and every chunk, and leaves the file out as 'moved' with the rest of the root.
 			$roots[ $i ]['id']   = null !== $ids && isset( $ids[ $prefix ] ) ? (string) $ids[ $prefix ] : null;
-			$roots[ $i ]['node'] = $node;
+			$roots[ $i ]['node'] = (string) ( $nodes[ $prefix ] ?? '' );
 		}
 		return $roots;
 	}
