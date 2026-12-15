@@ -705,8 +705,18 @@ final class ExportShiftsTest extends TestCase {
 				return $ops;
 			};
 			$events = array();
+			if ( 'missing group' === $how ) {
+				// A small site, listed in a tick or two: switched once while the scan runs, and not back before it is
+				// compared (a switch there and back within a tick would not be seen either way).
+				$events[] = array(
+					'step'  => 'scan',
+					'clock' => 3,
+					'kind'  => 'spelling',
+					'ops'   => $spell( 'current' ),
+				);
+			}
 			for ( $i = 1; $i <= 12; $i++ ) {
-				foreach ( array( 'scan', 'pack' ) as $step ) {
+				foreach ( 'missing group' === $how ? array( 'pack' ) : array( 'scan', 'pack' ) as $step ) {
 					$ops = $spell( 1 === $i % 2 ? 'current' : 'site' );
 					if ( 'another release' === $how && 'scan' === $step && $i <= 3 ) {
 						// The link pointed at another release, and given through it: the place differs.
