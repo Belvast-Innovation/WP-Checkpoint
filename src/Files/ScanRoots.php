@@ -282,12 +282,12 @@ final class ScanRoots {
 	public static function signature( array $resolved, array $dirs, array $groups, string $storage_dir, array $held = array() ): array {
 		clearstatcache( true ); // A link pointed elsewhere in this process is seen (the realpath cache would not).
 		// Every path by its place(): one directory spelled two ways (a web request and WP-CLI) is not a change.
-		$at    = static function ( string $path ): array {
+		$at       = static function ( string $path ): array {
 			$path = rtrim( Paths::normalize( $path ), '/' );
 			return array( self::place( $path ), '' === $path ? '' : Links::fingerprint( $path ), '' !== $path && is_link( $path ), self::node( $path ) );
 		};
-		$own   = array();
-		$roots = array();
+		$own      = array();
+		$roots    = array();
 		$recorded = array();
 		foreach ( $held as $path ) {
 			$recorded[] = rtrim( Paths::normalize( (string) $path ), '/' );
