@@ -87,6 +87,8 @@ final class ReviewStep implements Step {
 		$preflight = ExportPlan::read( $work, ExportPlan::PREFLIGHT );
 		$scan      = ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : array();
 		$findings  = self::findings( $preflight, $scan );
+		// Whether the backup holds the database: what a backup with every file group held out would be (QuestionText).
+		$findings['with_database'] = (bool) $options['contents']['database'];
 
 		if ( $findings['too_large']['count'] > 0 ) {
 			// The threshold the scanner judged with, recorded by it: the message never computes its own.
@@ -333,14 +335,16 @@ final class ReviewStep implements Step {
 	 * started over FileScanStep::MAX_RESCANS times), where someone is asked: when no group is left, that the backup
 	 * would hold the database alone, first.
 	 *
-	 * @param string[] $groups The groups held out.
-	 * @param bool     $whole  Whether they were held for a change in none of their own directories.
-	 * @param bool     $all    Whether every group chosen was held out.
+	 * @param string[] $groups   The groups held out.
+	 * @param bool     $whole    Whether they were held for a change in none of their own directories.
+	 * @param bool     $all      Whether every group chosen was held out.
+	 * @param bool     $database Whether the backup holds the database (without it, one with every group held out
+	 *                           holds nothing).
 	 * @return string
 	 */
-	public static function changing_text( array $groups, bool $whole = false, bool $all = false ): string {
+	public static function changing_text( array $groups, bool $whole = false, bool $all = false, bool $database = true ): string {
 		if ( $all ) {
-			return 'None of the file groups would be in this backup, only the database: ' . lcfirst( self::kept_changing_cause( $groups, $whole ) );
+			return ( $database ? 'None of the file groups would be in this backup, only the database: ' : 'None of the file groups would be in this backup, and it holds no database: it would hold nothing. ' ) . ( $database ? lcfirst( self::kept_changing_cause( $groups, $whole ) ) : self::kept_changing_cause( $groups, $whole ) );
 		}
 		return self::kept_changing_cause( $groups, $whole );
 	}

@@ -515,8 +515,28 @@ final class PackStep implements Step {
 			// Gone between the stat above and the packer's own look: the same outcome as gone before it.
 			$this->left( $cursor, 'skipped', $p, $source );
 		} catch ( SourceMoved $e ) {
-			// Another file than the one judged: a directory on the way was replaced since. The root changed (B).
-			$this->root_moved( $context, $cursor, (string) $root['prefix'], $p );
+			// Another file than the one judged. Judged again: the file itself replaced under an unchanged root (a copy
+			// renamed over it, as editors and deployments save) is judged again from its line, as a restart of it; a
+			// root that changed leaves it out with the rest of the root ('moved'); a directory on the way replaced by a
+			// link outside leaves it out ('outside').
+			$again = self::vet( $root, (string) $source );
+			if ( 'ok' === $again['kind'] ) {
+				$restarts = ( null === $pending ? 0 : (int) $pending['restarts'] ) + 1;
+				if ( $restarts <= self::MAX_RESTARTS ) {
+					$context->logger()->info(
+						'File replaced while it was being packed; starting it over',
+						array(
+							'p'       => $p,
+							'restart' => $restarts,
+						)
+					);
+					return self::back_to_line( $cursor, (int) $cursor['offset'], $restarts, null !== $pending && ! empty( $pending['final'] ) );
+				}
+				$context->logger()->warning( 'File replaced again and again while it was being packed; left out', array( 'p' => $p ) );
+				$this->left( $cursor, 'unstable', $p );
+			} else {
+				$this->left_as( $context, $cursor, $again['kind'], (string) $root['prefix'], $p, $source );
+			}
 		} catch ( SealRequired $e ) {
 			// Grown between the stat above and the packer's own (the platform bound): nothing was written and
 			// the line is read again; make_room() seals first then. The counts carried so far stay.
@@ -665,10 +685,18 @@ final class PackStep implements Step {
 		} catch ( SourceGone $e ) {
 			return $this->restart( $context, $packer, $source, false, $cursor, 'vanished during chunk ' . ( (int) $file['chunk'] + 1 ) );
 		} catch ( SourceMoved $e ) {
-			// The packer opened another file than the entry began with, after the file was judged here: a directory on
-			// the way was replaced in between. Nothing of it was read; the root changed (B).
+			// The packer opened another file than the entry began with, after the file was judged here; nothing of it
+			// was read. Judged again, as at the start of a file: the file itself replaced under an unchanged root starts
+			// over from its line (a restart, bounded); a root that changed, or a path now outside it, leaves it out.
+			$again = null === $root ? array( 'kind' => 'moved' ) : self::vet( $root, (string) $source );
+			if ( 'ok' === $again['kind'] ) {
+				return $this->restart( $context, $packer, $source, $again['stat'], $cursor, 'replaced before chunk ' . ( (int) $file['chunk'] + 1 ) );
+			}
+			if ( 'skipped' === $again['kind'] ) {
+				return $this->restart( $context, $packer, $source, false, $cursor, 'vanished before chunk ' . ( (int) $file['chunk'] + 1 ) );
+			}
 			$this->drop_entry( $packer, $cursor );
-			$this->root_moved( $context, $cursor, null === $root ? '' : (string) $root['prefix'], $p );
+			$this->left_as( $context, $cursor, $again['kind'], null === $root ? '' : (string) $root['prefix'], $p, $source );
 			return 0;
 		}
 		if ( null !== $this->after_chunk ) {
@@ -812,6 +840,29 @@ final class PackStep implements Step {
 			$cursor['moved_roots'][] = $prefix;
 		}
 		$this->left_moved( $context, $cursor, $p );
+	}
+
+	/**
+	 * A file left out by what vet() said of it after the packer found another file than the one judged: 'moved' (its
+	 * root changed: the rest of the root with it), 'outside' or 'skipped'.
+	 *
+	 * @param JobContext           $context Context.
+	 * @param array<string, mixed> $cursor  Cursor (updated).
+	 * @param string               $kind    What vet() said.
+	 * @param string               $prefix  The root's prefix.
+	 * @param string               $p       Archive path.
+	 * @param string|null          $source  Absolute path.
+	 * @return void
+	 */
+	private function left_as( JobContext $context, array &$cursor, string $kind, string $prefix, string $p, $source ): void {
+		if ( 'moved' === $kind ) {
+			$this->root_moved( $context, $cursor, $prefix, $p );
+			return;
+		}
+		if ( 'outside' === $kind ) {
+			$context->logger()->warning( 'File left out: it resolves outside its content directory', array( 'p' => $p ) );
+		}
+		$this->left( $cursor, $kind, $p, $source );
 	}
 
 	/**
@@ -1124,7 +1175,8 @@ final class PackStep implements Step {
 			$group   = (string) ( $root['group'] ?? '' );
 			$verdict = Links::root_verdict( $path, $abspath, isset( $root['skip'] ) ? (array) $root['skip'] : array(), null, isset( $root['hold'] ) ? (array) $root['hold'] : array() );
 			$changed = null !== $ids && isset( $ids[ $prefix ] ) && Links::fingerprint( $path ) !== (string) $ids[ $prefix ];
-			if ( null !== $then && null !== $now && isset( $then[ $group ] ) && (string) ( $now[ $group ] ?? '' ) !== $then[ $group ] ) {
+			// By place (ScanRoots::place()), not spelling: a pack run from WP-CLI after a scan in a web request.
+			if ( null !== $then && null !== $now && isset( $then[ $group ] ) && ScanRoots::place( (string) ( $now[ $group ] ?? '' ) ) !== ScanRoots::place( $then[ $group ] ) ) {
 				$changed = true;
 			}
 			$roots[ $i ]['refused'] = '' !== $verdict['refusal'] || $changed || in_array( $prefix, $moved, true ) || ( isset( $root['refuse'] ) && '' !== (string) $root['refuse'] );

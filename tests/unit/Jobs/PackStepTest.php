@@ -974,8 +974,71 @@ final class PackStepTest extends TestCase {
 	}
 
 	/**
-	 * A group WordPress gives another path at pack time than at the scan (here a link to the very same directory) is a
-	 * root changed after the scan: its lines are left out ('moved'). The control: the path as at the scan packs them.
+	 * A file replaced the usual safe way (a copy renamed over it) after the step judged it and before the packer began
+	 * its entry: the packer finds another file (SourceMoved), and the root, judged again, has not changed, so it is the
+	 * file that changed: it is judged again from its line and packed as it is now, and the other files of its directory
+	 * are packed. A file replaced every time is left out after MAX_RESTARTS ('unstable'), still alone. (A review
+	 * finding: SourceMoved was taken for its root changing, and the rest of the group was left out as 'moved'.)
+	 */
+	public function test_a_file_renamed_over_between_its_judgement_and_its_entry_is_packed_again_and_not_its_root_left_out(): void {
+		foreach ( array( 'once', 'every time' ) as $how ) {
+			$this->ctx->remove();
+			$this->set_up();
+			$names = array( 'a.txt', 'b.txt', 'c.txt', 'd.txt' );
+			$paths = array();
+			foreach ( $names as $i => $name ) {
+				$paths[] = $this->file( $name, 300, 40 + $i );
+			}
+			$this->index( $paths );
+			ExportPlan::write(
+				$this->ctx->work(),
+				FileScanStep::SUMMARY,
+				array(
+					'root_ids'   => array( 'wp-content/uploads' => Links::fingerprint( $this->site ) ),
+					'root_nodes' => array( 'wp-content/uploads' => \WPCheckpoint\Files\ScanRoots::node( $this->site ) ),
+				)
+			);
+			$step     = $this->step();
+			$replaced = 0;
+			$seam     = new \ReflectionProperty( PackStep::class, 'after_judge' );
+			$seam->setAccessible( true );
+			$seam->setValue(
+				$step,
+				function ( string $p ) use ( $how, &$replaced ): void {
+					if ( 'wp-content/uploads/a.txt' !== $p || ( 'once' === $how && $replaced > 0 ) ) {
+						return;
+					}
+					$copy = $this->site . '/a.txt.new';
+					file_put_contents( $copy, str_repeat( 'N', 300 + ( ++$replaced ) ) );
+					rename( $copy, $this->site . '/a.txt' );
+				}
+			);
+			list( $result ) = $this->drive( $step );
+			$this->assertSame( StepResult::DONE, $result->kind, $how );
+			$summary = $this->summary();
+			$this->assertSame( 0, $summary['moved']['count'], $how . ': its root did not change' );
+			if ( 'once' === $how ) {
+				$this->assertSame( $paths, array_column( $this->packed(), 'p' ), 'every file, the replaced one as it is now' );
+				$this->assertSame( hash( 'sha256', str_repeat( 'N', 301 ) ), $this->packed()[0]['h'] );
+				$this->assertStringContainsString( 'File replaced while it was being packed; starting it over', $this->ctx->log() );
+			} else {
+				$this->assertSame( array_slice( $paths, 1 ), array_column( $this->packed(), 'p' ), 'the others are packed' );
+				$this->assertSame(
+					array(
+						'count'  => 1,
+						'listed' => array( $paths[0] ),
+					),
+					$summary['unstable']
+				);
+				$this->assertSame( PackStep::MAX_RESTARTS + 1, $replaced, 'judged again up to MAX_RESTARTS times' );
+			}
+		}
+	}
+
+	/**
+	 * A group WordPress gives another directory at pack time than at the scan is a root changed after the scan: its lines
+	 * are left out ('moved'). The same directory spelled another way (through a link of a parent) is not: compared by
+	 * real path. The control: the path as at the scan packs them.
 	 */
 	public function test_a_group_given_another_path_at_pack_time_than_at_the_scan_leaves_its_files_out(): void {
 		if ( 'Windows' === PHP_OS_FAMILY ) {
@@ -988,8 +1051,13 @@ final class PackStepTest extends TestCase {
 			mkdir( $uploads, 0700, true );
 			file_put_contents( $uploads . '/a.txt', 'a' );
 			file_put_contents( $uploads . '/b.txt', 'b' );
-			symlink( $uploads, $sandbox . '/also-uploads' );
-			foreach ( array( 'as at the scan' => $uploads, 'another path' => $sandbox . '/also-uploads' ) as $how => $given ) {
+			// The same directory spelled through a link of a parent (WP-CLI's --path through "current"), and another
+			// directory holding files of the same names.
+			symlink( $sandbox . '/site', $sandbox . '/current' );
+			mkdir( $sandbox . '/elsewhere/uploads', 0700, true );
+			file_put_contents( $sandbox . '/elsewhere/uploads/a.txt', 'A' );
+			file_put_contents( $sandbox . '/elsewhere/uploads/b.txt', 'B' );
+			foreach ( array( 'as at the scan' => $uploads, 'spelled another way' => $sandbox . '/current/wp-content/uploads', 'another path' => $sandbox . '/elsewhere/uploads' ) as $how => $given ) {
 				$this->ctx->remove();
 				$this->set_up();
 				$lines = array();
@@ -1031,9 +1099,10 @@ final class PackStepTest extends TestCase {
 				);
 				list( $result ) = $this->drive( $step );
 				$this->assertSame( StepResult::DONE, $result->kind, $how );
-				if ( 'as at the scan' === $how ) {
-					$this->assertSame( array( 'wp-content/uploads/a.txt', 'wp-content/uploads/b.txt' ), array_column( $this->packed(), 'p' ), 'the control: packed' );
-					$this->assertSame( 0, $this->summary()['moved']['count'] );
+				if ( 'another path' !== $how ) {
+					// The control, and one directory given in two spellings (a review finding: compared as written).
+					$this->assertSame( array( 'wp-content/uploads/a.txt', 'wp-content/uploads/b.txt' ), array_column( $this->packed(), 'p' ), $how . ': packed' );
+					$this->assertSame( 0, $this->summary()['moved']['count'], $how );
 				} else {
 					$this->assertSame( array(), $this->packed(), $how );
 					$this->assertSame(

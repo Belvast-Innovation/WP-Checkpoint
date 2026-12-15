@@ -14,7 +14,9 @@
  * checkpoint, or the cursor a tick ends with) is not written and the step is run again from the save before it, the
  * disk as the killed run left it. Optional: steps (default [scan, pack]; [scan, review] runs the export's review on
  * the scan instead of the pack, with a preflight that finds nothing); legacy: n, the scan's n-th tick (from 1) begins
- * from its cursor without the record of the roots (as a cursor an earlier version wrote).
+ * from its cursor without the record of the roots (as a cursor an earlier version wrote); retry: a step that stops
+ * (Stopped) is run again once from the cursor last written, as the job's Retry does (results: stopped, the first
+ * stop's message, null when none). most: the most starts over any save of the scan recorded.
  *
  * Writes, per case: {result, message, lines, count, packed, scan, pack, review, truth, record, fired, saves, ticks,
  * seconds, killed}; review: {kind, questions: [{id, text}]} (text: QuestionText::describe()) when the review ran to an
@@ -236,8 +238,10 @@ foreach ( $cases as $case ) {
 	$result  = 'done';
 	$message = '';
 	$truth   = array();
-	$record  = null;
-	$review  = null;
+	$record     = null;
+	$review     = null;
+	$first_stop = null;
+	$most       = 0;
 	try {
 		foreach ( $wanted as $name ) {
 			$step             = $steps[ $name ];
@@ -259,7 +263,7 @@ foreach ( $cases as $case ) {
 				if ( 'scan' === $name && isset( $case['legacy'] ) && $tick + 1 === (int) $case['legacy'] ) {
 					unset( $cursor['roots'] ); // As an earlier version left its cursor.
 				}
-				$save    = static function ( array $saved ) use ( $name, $case, &$saves, &$killed, &$last, &$record ): void {
+				$save    = static function ( array $saved ) use ( $name, $case, &$saves, &$killed, &$last, &$record, &$most ): void {
 					++$saves[ $name ];
 					if ( ! $killed && isset( $case['kill'] ) && is_array( $case['kill'] ) && $name === $case['kill']['step'] && $saves[ $name ] === (int) $case['kill']['save'] ) {
 						$killed = true;
@@ -268,6 +272,7 @@ foreach ( $cases as $case ) {
 					$last = $saved;
 					if ( 'scan' === $name && isset( $saved['roots'] ) ) {
 						$record = $saved['roots']; // What the scan last wrote of its roots.
+						$most   = max( $most, (int) ( $saved['roots']['rescans'] ?? 0 ) );
 					}
 				};
 				$context = new JobContext(
@@ -296,6 +301,14 @@ foreach ( $cases as $case ) {
 					$step_result = $step->run( $context );
 				} catch ( ShiftsKill $e ) {
 					$cursor = $last; // The disk as the killed run left it; the cursor as last written.
+					continue;
+				} catch ( Stopped $e ) {
+					if ( empty( $case['retry'] ) || null !== $first_stop ) {
+						throw $e;
+					}
+					// Retried, as the job's Retry does: from the cursor last written.
+					$first_stop = $e->getMessage();
+					$cursor     = $last;
 					continue;
 				} finally {
 					$seconds[ $name ] = microtime( true ) - $began;
@@ -369,6 +382,8 @@ foreach ( $cases as $case ) {
 		'scan'    => ExportPlan::exists( $work, FileScanStep::SUMMARY ) ? ExportPlan::read( $work, FileScanStep::SUMMARY ) : null,
 		'pack'    => ExportPlan::exists( $work, PackStep::SUMMARY ) ? ExportPlan::read( $work, PackStep::SUMMARY ) : null,
 		'review'  => $review,
+		'stopped' => $first_stop,
+		'most'    => $most,
 		'truth'   => $truth,
 		'record'  => $record,
 		'fired'   => array_keys( $fired ),

@@ -708,4 +708,16 @@ final class ReviewStepTest extends TestCase {
 			$this->assertStringStartsWith( 'The backup was stopped as chosen: 2 entries of the content directory have the names of content groups whose directories are in another place on this site (wp-content/uploads, wp-content/plugins).', $e->getMessage() );
 		}
 	}
+
+	/**
+	 * The review records whether the backup holds the database, for the question about a backup with every file group
+	 * held out (QuestionText): with it by default, without it when the export leaves the database out.
+	 */
+	public function test_the_findings_say_whether_the_backup_holds_the_database(): void {
+		$this->inputs( array(), array( 'unreadable' => array( 'wp-content/x' ) ) );
+		( new ReviewStep() )->run( $this->context( array() ) );
+		$this->assertTrue( json_decode( $this->review(), true )['findings']['with_database'] );
+		( new ReviewStep() )->run( $this->context( array( 'contents' => array( 'database' => false ) ) ) );
+		$this->assertFalse( json_decode( $this->review(), true )['findings']['with_database'] );
+	}
 }

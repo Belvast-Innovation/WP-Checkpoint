@@ -281,18 +281,23 @@ final class ScanRoots {
 	 */
 	public static function signature( array $resolved, array $dirs, array $groups, string $storage_dir, array $held = array() ): array {
 		clearstatcache( true ); // A link pointed elsewhere in this process is seen (the realpath cache would not).
+		// Every path by its place(): one directory spelled two ways (a web request and WP-CLI) is not a change.
 		$at    = static function ( string $path ): array {
 			$path = rtrim( Paths::normalize( $path ), '/' );
-			return array( $path, '' === $path ? '' : Links::fingerprint( $path ), '' !== $path && is_link( $path ), self::node( $path ) );
+			return array( self::place( $path ), '' === $path ? '' : Links::fingerprint( $path ), '' !== $path && is_link( $path ), self::node( $path ) );
 		};
 		$own   = array();
 		$roots = array();
+		$recorded = array();
+		foreach ( $held as $path ) {
+			$recorded[] = rtrim( Paths::normalize( (string) $path ), '/' );
+		}
 		foreach ( $resolved['roots'] as $root ) {
 			$group = (string) $root['group'];
 			$kept  = isset( $held[ $group ] ) && isset( $root['mark'] );
 			// A held group's mark root: by its path, not by what is there now.
-			$here    = $kept ? array( (string) $root['path'] ) : $at( (string) $root['path'] );
-			$roots[] = array( $root, $here );
+			$here    = $kept ? array( rtrim( Paths::normalize( (string) $root['path'] ), '/' ) ) : $at( (string) $root['path'] );
+			$roots[] = array( self::placed( $root, $recorded ), $here );
 			if ( in_array( $group, $groups, true ) ) {
 				$own[ $group ] = self::digest( array( $kept ? array( rtrim( Paths::normalize( (string) $held[ $group ] ), '/' ) ) : $at( (string) ( $dirs[ $group ] ?? '' ) ), $root['mark'] ?? null ) );
 			}
@@ -304,12 +309,70 @@ final class ScanRoots {
 				$others[ $group ] = $at( (string) ( $dirs[ $group ] ?? '' ) );
 			}
 		}
-		$context = self::digest( array( $at( (string) ( $dirs['content'] ?? '' ) ), $at( (string) ( $dirs['abspath'] ?? '' ) ), $at( $storage_dir ), array_values( $groups ), $others ) );
+		// The content, WordPress and storage directories by where they are and which directory is there; whether the
+		// path given is a link is not compared (the WordPress directory is a "current" link in one spelling only).
+		$where   = static function ( string $path ): array {
+			return array( self::place( $path ), self::node( rtrim( Paths::normalize( $path ), '/' ) ) );
+		};
+		$context = self::digest( array( $where( (string) ( $dirs['content'] ?? '' ) ), $where( (string) ( $dirs['abspath'] ?? '' ) ), $where( $storage_dir ), array_values( $groups ), $others ) );
 		return array(
 			'groups'  => $own,
 			'context' => $context,
 			'whole'   => self::digest( array( $roots, $context ) ),
 		);
+	}
+
+	/**
+	 * Where a path is, whatever way it is spelled: its real path (Links::key()); for a path that does not resolve (a
+	 * group directory that is not there), the real path of its nearest ancestor that does, with the rest as written;
+	 * as written when none does (then two spellings differ: the direction of "changed"); '' stays ''. The WordPress
+	 * directory is given resolved in a web request (__DIR__) and as written in WP-CLI (--path, through a "current"
+	 * link), so one site gives one directory two spellings; compared as written, a scan would start over at every
+	 * switch between the two.
+	 *
+	 * @param string $path Path.
+	 * @return string
+	 */
+	public static function place( string $path ): string {
+		$path = rtrim( Paths::normalize( $path ), '/' );
+		if ( '' === $path ) {
+			return '';
+		}
+		$rest = '';
+		$at   = $path;
+		while ( false === Paths::real( '' === $at ? '/' : $at ) ) {
+			$cut = strrpos( $at, '/' );
+			if ( false === $cut || 0 === $cut || ':' === substr( $at, $cut - 1, 1 ) ) {
+				return Links::key( $path, false ); // No ancestor resolves (the root itself, or a drive's): as written.
+			}
+			$rest = substr( $at, $cut ) . $rest;
+			$at   = substr( $at, 0, $cut );
+		}
+		$key = Links::key( '' === $at ? '/' : $at ) . $rest;
+		return Paths::is_windows() ? strtolower( $key ) : $key;
+	}
+
+	/**
+	 * A resolved root with every path in it given as its place(), for the signature; the recorded path of a group held
+	 * out (in another root's paths to skip) as it is written: what is there now is not listed, so where it leads does
+	 * not start the scan over.
+	 *
+	 * @param array<string, mixed> $root Root.
+	 * @param string[]             $held The recorded paths of the groups held out, normalized.
+	 * @return array<string, mixed>
+	 */
+	private static function placed( array $root, array $held ): array {
+		$place = static function ( string $path ) use ( $held ): string {
+			$written = rtrim( Paths::normalize( $path ), '/' );
+			return in_array( $written, $held, true ) ? $written : self::place( $path );
+		};
+		foreach ( array( 'path', 'skip', 'also_skip', 'collide', 'hold', 'own' ) as $key ) {
+			if ( ! isset( $root[ $key ] ) ) {
+				continue;
+			}
+			$root[ $key ] = is_array( $root[ $key ] ) ? array_map( $place, array_map( 'strval', $root[ $key ] ) ) : $place( (string) $root[ $key ] );
+		}
+		return $root;
 	}
 
 	/**

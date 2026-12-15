@@ -135,8 +135,21 @@ final class ExportShiftsTest extends TestCase {
 				// A directory on the way to files replaced by a link outside the group.
 				return array( 'sublink', array( array( 'link', $path . '/sub', $root . '/outside/sub' ) ) );
 			default:
-				return array( 'whole', array( array( 'link', $root . '/site/wp-content-' . $n, $root . '/site/wp-content' ), array( 'set', 'content', $root . '/site/wp-content-' . $n ) ) );
+				return array( 'whole', self::whole( $root, (string) $n, $root . '/outside' ) );
 		}
+	}
+
+	/**
+	 * A change of the whole, in none of the groups' own directories: WordPress given in another directory (a new
+	 * release, a copy of $from). Another spelling of the same directory would not be a change (ScanRoots::place()).
+	 *
+	 * @param string $root Case root.
+	 * @param string $tag  A name, unique in the case.
+	 * @param string $from A directory to copy.
+	 * @return array<int, array<int, string>>
+	 */
+	private static function whole( string $root, string $tag, string $from ): array {
+		return array( array( 'clone', $root . '/release-' . $tag, $from ), array( 'set', 'abspath', $root . '/release-' . $tag . '/' ) );
 	}
 
 	/**
@@ -242,8 +255,11 @@ final class ExportShiftsTest extends TestCase {
 		if ( 'fail' === $case['policy'] && array() !== $held ) {
 			$bad[] = 'passes: a run nobody attends held a group';
 		}
-		if ( 'stopped' === $result['result'] && FileScanStep::MAX_RESCANS !== (int) ( $record['rescans'] ?? -1 ) ) {
-			$bad[] = 'passes: stopped after ' . (int) ( $record['rescans'] ?? -1 ) . ' starts over';
+		if ( 'stopped' === $result['result'] && FileScanStep::MAX_RESCANS !== (int) $result['most'] ) {
+			$bad[] = 'passes: stopped after ' . (int) $result['most'] . ' starts over';
+		}
+		if ( 'stopped' === $result['result'] && 0 !== (int) ( $record['rescans'] ?? -1 ) ) {
+			$bad[] = 'passes: stopped without a fresh record for a retry';
 		}
 		if ( 'ask' === $case['policy'] && 'stopped' === $result['result'] ) {
 			$bad[] = 'passes: a run someone attends stopped';
@@ -466,7 +482,7 @@ final class ExportShiftsTest extends TestCase {
 			)
 		);
 		// The fields site() does not take.
-		foreach ( array( 'steps', 'legacy' ) as $key ) {
+		foreach ( array( 'steps', 'legacy', 'retry' ) as $key ) {
 			if ( isset( $with[ $key ] ) ) {
 				$case[ $key ] = $with[ $key ];
 			}
@@ -478,7 +494,7 @@ final class ExportShiftsTest extends TestCase {
 				'clock' => 3 + $i * 24,
 				'kind'  => $kind,
 				'ops'   => 'whole' === $kind
-					? array( array( 'link', $case['root'] . '/site/wp-content-f' . $i, $case['root'] . '/site/wp-content' ), array( 'set', 'content', $case['root'] . '/site/wp-content-f' . $i ) )
+					? self::whole( $case['root'], 'f' . $i, $case['root'] . '/outside' )
 					: array( array( 'link', $case['root'] . '/site/wp-content/uploads', $case['root'] . '/phys/D' . ( $i % 2 ) ) ),
 			);
 		}
@@ -515,8 +531,20 @@ final class ExportShiftsTest extends TestCase {
 			$this->changing( 1, 'repoint', FileScanStep::MAX_RESCANS + 2, 'ask', array( 'steps' => array( 'scan', 'review' ) ) ),
 			$this->changing( 2, 'repoint', FileScanStep::MAX_RESCANS + 2, 'fail' ),
 			$this->changing( 3, 'repoint', FileScanStep::MAX_RESCANS, 'fail' ),
+			$this->changing( 10, 'repoint', FileScanStep::MAX_RESCANS + 1, 'fail', array( 'retry' => true ) ),
 		);
 		$results = $this->run_child( $cases );
+
+		// Unattended, retried once nothing changes any more (the last change was the one it stopped at): the retry is
+		// a scan of its own, from the directories as they are, and finishes. (A review finding: the cursor kept the
+		// record of before the last change, and the retry counted that change again and stopped at once.)
+		$retried = $results[3];
+		$this->assertSame( \WPCheckpoint\Jobs\ReviewStep::kept_changing_stop( array( 'uploads' ), false ), $retried['stopped'], 'it stopped first' );
+		$this->assertSame( 'done', $retried['result'], $retried['message'] );
+		$this->assertCount( FileScanStep::MAX_RESCANS + 1, $retried['fired'] );
+		$this->assertSame( 0, (int) $retried['record']['rescans'] );
+		$this->assertSame( 'listed', $retried['scan']['group_states']['uploads'] );
+		$this->assertSame( self::FILES, self::lines_of( $retried, 'uploads' ) );
 
 		// Attended.
 		list( $attended, $unattended, $enough ) = $results;
@@ -541,13 +569,15 @@ final class ExportShiftsTest extends TestCase {
 		$this->assertSame( 'ask', $attended['review']['kind'] );
 		$this->assertSame( array( 'unreadable' ), array_column( $attended['review']['questions'], 'id' ), 'asked with the entries that cannot be read' );
 		$this->assertStringStartsWith( 'The directory of the uploads content group kept changing while the backup listed the files (it was moved, replaced or pointed elsewhere again and again), so the backup would hold none of its files. ', $attended['review']['questions'][0]['text'] );
-		$this->assertStringContainsString( 'Continue without them', $attended['review']['questions'][0]['text'] );
+		$this->assertSame( 'The directory of the uploads content group kept changing while the backup listed the files (it was moved, replaced or pointed elsewhere again and again), so the backup would hold none of its files. Continue without it (the backup is then marked incomplete and says why), or stop?', $attended['review']['questions'][0]['text'], 'not counted among the entries that cannot be read' );
+		$this->assertStringContainsString( '"listing":2,"of":4', $attended['log'], 'the pass in the log, not hidden as a password' );
 
 		// Unattended: stopped at the change after MAX_RESCANS starts over, with nothing held.
 		$this->assertSame( 'stopped', $unattended['result'] );
 		$this->assertSame( \WPCheckpoint\Jobs\ReviewStep::kept_changing_stop( array( 'uploads' ), false ), $unattended['message'] );
 		$this->assertStringContainsString( 'Try again later', $unattended['message'] );
-		$this->assertSame( FileScanStep::MAX_RESCANS, (int) $unattended['record']['rescans'], 'the last pass saved was the fourth' );
+		$this->assertSame( FileScanStep::MAX_RESCANS, $unattended['most'], 'the last pass begun was the fourth' );
+		$this->assertSame( 0, (int) $unattended['record']['rescans'], 'the cursor left for a retry is a scan begun afresh' );
 		$this->assertSame( array(), (array) $unattended['record']['held'] );
 		$this->assertSame( 0, substr_count( $unattended['log'], 'left out' ), 'no pass with the group held' );
 		$this->assertNull( $unattended['scan'], 'the scan did not finish' );
@@ -596,7 +626,7 @@ final class ExportShiftsTest extends TestCase {
 	public function test_once_every_group_is_held_a_change_does_not_start_the_scan_over(): void {
 		$case   = $this->changing( 8, 'whole', 0, 'ask' );
 		$whole  = static function ( string $root, int $i ): array {
-			return array( array( 'link', $root . '/site/wp-content-g' . $i, $root . '/site/wp-content' ), array( 'set', 'content', $root . '/site/wp-content-g' . $i ) );
+			return self::whole( $root, 'g' . $i, $root . '/outside' );
 		};
 		$events = array();
 		for ( $i = 0; $i <= FileScanStep::MAX_RESCANS; $i++ ) {
@@ -613,6 +643,72 @@ final class ExportShiftsTest extends TestCase {
 		$this->assertSame( array( 'plugins', 'themes', 'uploads' ), array_keys( (array) $record['held'] ) );
 		$this->assertSame( FileScanStep::MAX_RESCANS + 1, (int) $record['rescans'], 'the last change did not start it over' );
 		$this->assertSame( array(), $result['lines'] );
+	}
+
+	/**
+	 * One site, its directories given in two spellings by turns (resolved in a web request, through the "current" link
+	 * as WP-CLI is given it), nothing on disk changing: the scan does not start over and the pack leaves nothing out,
+	 * whichever spelling each tick has. (A review finding: the paths were compared as written; three switches held
+	 * every group out as kept changing.) The control: the same turns where the link is pointed at another release do
+	 * start the scan over.
+	 */
+	public function test_one_directory_given_in_two_spellings_by_turns_is_not_a_change(): void {
+		$cases = array();
+		foreach ( array( 'spellings', 'another release' ) as $how ) {
+			$case = $this->site(
+				'spellings' === $how ? 11 : 12,
+				array(
+					'layout' => array(
+						'plugins' => 'own',
+						'themes'  => 'own',
+						'uploads' => 'own',
+					),
+					'policy' => 'ask',
+				)
+			);
+			$root = $case['root'];
+			if ( 'another release' === $how ) {
+				foreach ( self::GROUPS as $group ) {
+					$this->files( $root . '/site2/wp-content/' . $group, $group );
+				}
+			}
+			symlink( $root . '/site', $root . '/current' );
+			$dirs  = (array) json_decode( (string) file_get_contents( $case['dirs_file'] ), true );
+			$spell = static function ( string $as ) use ( $dirs, $root ): array {
+				$ops = array();
+				foreach ( $dirs as $key => $path ) {
+					$ops[] = array( 'set', $key, str_replace( $root . '/site', $root . '/' . $as, (string) $path ) );
+				}
+				return $ops;
+			};
+			$events = array();
+			for ( $i = 1; $i <= 12; $i++ ) {
+				foreach ( array( 'scan', 'pack' ) as $step ) {
+					$ops = $spell( 1 === $i % 2 ? 'current' : 'site' );
+					if ( 'another release' === $how && 'scan' === $step && $i <= 3 ) {
+						// The link pointed at another release, and given through it: the place differs.
+						$ops = array_merge( array( array( 'link', $root . '/current', $root . '/site' . ( 1 === $i % 2 ? '2' : '' ) ) ), $spell( 'current' ) );
+					}
+					$events[] = array(
+						'step'  => $step,
+						'clock' => $i * 6,
+						'kind'  => 'spelling',
+						'ops'   => $ops,
+					);
+				}
+			}
+			$case['events'] = $events;
+			$cases[]        = $case;
+		}
+		list( $spellings, $release ) = $this->run_child( $cases );
+		$this->assertSame( 'done', $spellings['result'], $spellings['message'] );
+		$this->assertGreaterThanOrEqual( 6, count( $spellings['fired'] ), 'the control: the spelling changed while the steps ran' );
+		$this->assertSame( 0, $spellings['most'], 'never started over' );
+		$this->assertSame( '', self::violations( $cases[0], $spellings ) );
+		$this->assertSame( 15, count( $spellings['packed'] ), 'every file packed' );
+		$this->assertSame( 0, (int) $spellings['pack']['moved']['count'] );
+		// The control: where the link leads changed, and the scan started over.
+		$this->assertGreaterThan( 0, $release['most'] );
 	}
 
 	/**
@@ -663,7 +759,6 @@ final class ExportShiftsTest extends TestCase {
 				file_put_contents( $dir . '/d' . intdiv( $i, 100 ) . '/f' . $i . '.txt', 'x' );
 			}
 		}
-		mkdir( $base . '/alt', 0700 );
 		$cases = array();
 		foreach ( array( 'ask', 'fail' ) as $policy ) {
 			$root = $base . '/' . $policy;
@@ -674,15 +769,15 @@ final class ExportShiftsTest extends TestCase {
 				'other-content' => $base . '/site/wp-content',
 			);
 			foreach ( array( 'plugins', 'themes', 'uploads', 'mu-plugins' ) as $group ) {
-				for ( $k = 0; $k < 6; $k++ ) {
-					symlink( $base . '/phys/' . $group, $root . '/' . $group . '-' . $k );
-				}
+				symlink( $base . '/phys/' . $group, $root . '/' . $group . '-0' );
 				$dirs[ $group ] = $root . '/' . $group . '-0';
 			}
 			file_put_contents( $root . '/dirs.json', json_encode( $dirs, JSON_UNESCAPED_SLASHES ) );
-			// WordPress gives a group another path (another link to the same directory) after each pass listed all.
-			$set    = static function ( string $group, int $k ) use ( $root ): array {
-				return array( array( 'set', $group, $root . '/' . $group . '-' . $k ) );
+			// After each pass listed all, WordPress gives a group as the directory itself where it gave a link to it, or
+			// the other way round (odd k: the directory): its signature changes (whether its path is a link), its files
+			// do not. Another link to the same directory would be the same place (ScanRoots::place()), not a change.
+			$set    = static function ( string $group, int $k ) use ( $root, $base ): array {
+				return array( array( 'set', $group, 1 === $k % 2 ? $base . '/phys/' . $group : $root . '/' . $group . '-0' ) );
 			};
 			$events = array();
 			for ( $pass = 0; $pass <= FileScanStep::MAX_RESCANS; $pass++ ) {
@@ -696,7 +791,7 @@ final class ExportShiftsTest extends TestCase {
 				'step'  => 'scan',
 				'lines' => 1000,
 				'kind'  => 'whole',
-				'ops'   => array( array( 'link', $root . '/wp-content-moved', $base . '/site/wp-content' ), array( 'set', 'content', $root . '/wp-content-moved' ) ),
+				'ops'   => self::whole( $root, 'moved', $base . '/phys/mu-plugins/d0' ),
 			);
 			$cases[] = array(
 				'work'       => $root . '/store/tmp/job-1',
@@ -723,7 +818,7 @@ final class ExportShiftsTest extends TestCase {
 
 		$this->assertSame( 'stopped', $unattended['result'] );
 		$this->assertCount( FileScanStep::MAX_RESCANS + 1, $unattended['fired'], 'stopped at the change after the fourth pass' );
-		$this->assertSame( FileScanStep::MAX_RESCANS, (int) $unattended['record']['rescans'] );
+		$this->assertSame( FileScanStep::MAX_RESCANS, $unattended['most'] );
 
 		// Listed in all: four whole passes, then the site less each group held.
 		$listed = ( FileScanStep::MAX_RESCANS + 1 ) * $all + ( $all - 1000 ) + ( $all - 3000 ) + ( $all - 7000 ) + 1000;
@@ -768,7 +863,7 @@ final class ExportShiftsTest extends TestCase {
 						'clock' => 3 + $i * 24 + mt_rand( 0, 4 ),
 						'kind'  => $whole ? 'whole' : 'repoint',
 						'ops'   => $whole
-							? array( array( 'link', $case['root'] . '/site/wp-content-f' . $i, $case['root'] . '/site/wp-content' ), array( 'set', 'content', $case['root'] . '/site/wp-content-f' . $i ) )
+							? self::whole( $case['root'], 'f' . $i, $case['root'] . '/outside' )
 							: array( array( 'link', $path, $case['root'] . '/phys/D' . ( $i % 2 ) ) ),
 					);
 				}

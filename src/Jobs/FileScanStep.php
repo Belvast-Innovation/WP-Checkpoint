@@ -412,6 +412,12 @@ final class FileScanStep implements Step {
 				$policy = isset( $context->options()['policy'] ) && is_array( $context->options()['policy'] ) ? $context->options()['policy'] : array();
 				if ( 'fail' === ( $policy['unread_roots'] ?? 'ask' ) ) {
 					// Nobody answers (UNATTENDED): no backup leaves out a whole group unasked, so no further pass either.
+					// The cursor a retry goes on from is a scan begun afresh on the directories as they are now, with
+					// passes of its own ("try again later"): the record of before the last change would count that
+					// change once more and stop the retry at once, whatever the site is like by then. A tick that dies
+					// between this checkpoint and the stop leaves that same cursor: the next tick is such a retry.
+					$this->adopt( $now, $held, 0 );
+					$context->checkpoint( array( 'roots' => $this->record ), 0, $this->message( FileScanner::initial_state() ) );
 					throw new Stopped( ReviewStep::kept_changing_stop( $changed, $whole ), array( 'unread_roots' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- names content groups only; the runner stores it through the redactor and the presenter cleans it before display.
 				}
 				$paths = (array) ( $record['paths'] ?? array() );
@@ -425,8 +431,9 @@ final class FileScanStep implements Step {
 				$context->logger()->warning(
 					null === $record ? 'The listing of the files was begun by an earlier version; it starts over' : 'The content directories changed while the files were listed; the listing starts over',
 					array(
-						'pass' => $rescans + 1,
-						'of'   => self::MAX_RESCANS + 1,
+						// Not "pass": the redactor takes a key like that for a password and hides its value.
+						'listing' => $rescans + 1,
+						'of'      => self::MAX_RESCANS + 1,
 					)
 				);
 			}
