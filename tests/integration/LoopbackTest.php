@@ -281,11 +281,12 @@ final class LoopbackTest extends JobTestCase {
 		$this->assertLessThanOrEqual( time() + Loopback::FALLBACK_SECONDS, $this->events( 901 )[0], 'the earlier time wins' );
 		Loopback::schedule( 901, 300 );
 		$this->assertLessThanOrEqual( time() + Loopback::FALLBACK_SECONDS, $this->events( 901 )[0], 'a later time does not push it back' );
+		$before = time(); // Read before the code reads its own: a later reading would make the bound wrong by the time between.
 		Loopback::schedule( 901, 300, Loopback::REPLACE );
 		$this->assertCount( 1, $this->events( 901 ) );
-		$this->assertGreaterThanOrEqual( time() + 299, $this->events( 901 )[0], 'a tick\'s own time replaces it' );
+		$this->assertGreaterThanOrEqual( $before + 300, $this->events( 901 )[0], 'a tick\'s own time replaces it' );
 		Loopback::schedule( 901, Loopback::FALLBACK_SECONDS, Loopback::KEEP );
-		$this->assertGreaterThanOrEqual( time() + 299, $this->events( 901 )[0], 'keep only makes sure one exists' );
+		$this->assertGreaterThanOrEqual( $before + 300, $this->events( 901 )[0], 'keep only makes sure one exists' );
 		Loopback::unschedule( 901 );
 		Loopback::schedule( 901, Loopback::FALLBACK_SECONDS, Loopback::KEEP );
 		$this->assertCount( 1, $this->events( 901 ), 'and creates one when there is none' );
@@ -295,10 +296,11 @@ final class LoopbackTest extends JobTestCase {
 	public function test_a_busy_tick_does_not_cut_short_a_wait_but_work_to_do_does(): void {
 		$this->register( 'held', array( $this->counting_step( 'h', 50 ) ) );
 		$job = Plugin::instance()->jobs()->create( 'held' );
+		$before = time(); // Read before the code reads its own (see above).
 		Loopback::schedule( $job->id, 300, Loopback::REPLACE ); // The holder has just set a wait.
 		$this->assertNotFalse( Plugin::instance()->jobs()->acquire( $job->id ) );
 		$this->assertSame( 'busy', $this->actions( false )->tick( $job->id, microtime( true ) )->status );
-		$this->assertGreaterThanOrEqual( time() + 299, $this->events( $job->id )[0], 'neither the pre-tick event nor the busy follow-up moved the wait' );
+		$this->assertGreaterThanOrEqual( $before + 300, $this->events( $job->id )[0], 'neither the pre-tick event nor the busy follow-up moved the wait' );
 
 		$other = Plugin::instance()->jobs()->create( 'held' );
 		Loopback::schedule( $other->id, 300, Loopback::REPLACE );
