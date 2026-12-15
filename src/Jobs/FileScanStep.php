@@ -460,6 +460,7 @@ final class FileScanStep implements Step {
 	 * @return array{resolved: array<string, mixed>, signature: array{groups: array<string, string>, context: string, whole: string}, dirs: array<string, string>}
 	 */
 	private static function resolution( array $dirs, array $groups, string $storage, array $held ): array {
+		clearstatcache( true ); // The roots resolved from where links lead now, as the signature then compares them.
 		$resolved = array() === $held ? ScanRoots::resolve_dirs( $dirs, $groups, $storage ) : ScanRoots::resolve_held( $dirs, $groups, $storage, $held );
 		foreach ( $held as $group => $path ) {
 			$dirs[ $group ] = $path;

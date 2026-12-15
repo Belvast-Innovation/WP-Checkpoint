@@ -289,7 +289,8 @@ final class PackStep implements Step {
 		$found    = $this->roots;
 		$now      = null;
 		if ( null === $this->roots ) {
-			$dirs     = null === $this->directories ? ScanRoots::directories() : (array) call_user_func( $this->directories );
+			$dirs = null === $this->directories ? ScanRoots::directories() : (array) call_user_func( $this->directories );
+			clearstatcache( true ); // The roots resolved from where links lead now, as judged() then compares them.
 			$resolved = ScanRoots::resolve_dirs( $dirs, $active['groups'], $context->storage_path() );
 			$found    = self::scanned_roots( $resolved['roots'] );
 			$now      = $resolved['sources'];

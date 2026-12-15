@@ -342,12 +342,16 @@ final class ScanRoots {
 		if ( '' === $path ) {
 			return '';
 		}
+		if ( 1 === preg_match( '/\A[A-Za-z]:\z/', $path ) ) {
+			$path .= '/'; // A drive's root: "C:" alone is the drive's current directory.
+		}
 		$rest = '';
 		$at   = $path;
 		while ( false === Paths::real( '' === $at ? '/' : $at ) ) {
 			$cut = strrpos( $at, '/' );
-			if ( false === $cut || 0 === $cut || ':' === substr( $at, $cut - 1, 1 ) ) {
-				return Links::key( $path, false ); // No ancestor resolves (the root itself, or a drive's): as written.
+			// No ancestor resolves: the root of the file system, of a drive, or of a network share (//host, //host/share).
+			if ( false === $cut || $cut <= 1 || ':' === substr( $at, $cut - 1, 1 ) || 1 === preg_match( '#\A//[^/]+(?:/[^/]+)?\z#', $at ) ) {
+				return Links::key( $path, false );
 			}
 			$rest = substr( $at, $cut ) . $rest;
 			$at   = substr( $at, 0, $cut );
