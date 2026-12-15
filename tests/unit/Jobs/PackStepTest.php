@@ -981,6 +981,9 @@ final class PackStepTest extends TestCase {
 	 * finding: SourceMoved was taken for its root changing, and the rest of the group was left out as 'moved'.)
 	 */
 	public function test_a_file_renamed_over_between_its_judgement_and_its_entry_is_packed_again_and_not_its_root_left_out(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows, and a file open for reading cannot be renamed over there.' );
+		}
 		foreach ( array( 'once', 'every time' ) as $how ) {
 			$this->ctx->remove();
 			$this->set_up();
@@ -1033,6 +1036,51 @@ final class PackStepTest extends TestCase {
 				$this->assertSame( PackStep::MAX_RESTARTS + 1, $replaced, 'judged again up to MAX_RESTARTS times' );
 			}
 		}
+	}
+
+	/**
+	 * The same between the judgement before a chunk and the packer of a new tick opening the file again: the packer
+	 * finds another file (SourceMoved), the root has not changed, and the file starts over from its line and is packed
+	 * as it is now; the next file of the directory is packed.
+	 */
+	public function test_a_file_renamed_over_between_the_judgement_of_a_chunk_and_its_open_starts_over(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows, and a file open for reading cannot be renamed over there.' );
+		}
+		$big   = $this->file( 'big.bin', 3 * self::CHUNK, 45 );
+		$small = $this->file( 'small.txt', 300, 46 );
+		$this->index( array( $big, $small ) );
+		ExportPlan::write(
+			$this->ctx->work(),
+			FileScanStep::SUMMARY,
+			array(
+				'root_ids'   => array( 'wp-content/uploads' => Links::fingerprint( $this->site ) ),
+				'root_nodes' => array( 'wp-content/uploads' => \WPCheckpoint\Files\ScanRoots::node( $this->site ) ),
+			)
+		);
+		$step   = $this->step();
+		$judged = 0;
+		$seam   = new \ReflectionProperty( PackStep::class, 'after_judge' );
+		$seam->setAccessible( true );
+		$seam->setValue(
+			$step,
+			function ( string $p ) use ( $big, &$judged ): void {
+				// The second judgement of big.bin is before its first chunk, read by a packer of its own tick.
+				if ( $big === $p && 2 === ++$judged ) {
+					$copy = $this->site . '/big.bin.new';
+					file_put_contents( $copy, str_repeat( 'N', 3 * self::CHUNK ) );
+					rename( $copy, $this->site . '/big.bin' );
+				}
+			}
+		);
+		$this->ctx->tick = 5.0; // One unit a tick.
+		list( $result )  = $this->drive( $step, array(), 20, 400 );
+		$this->assertSame( StepResult::DONE, $result->kind );
+		$this->assertGreaterThanOrEqual( 2, $judged );
+		$this->assertSame( array( $big, $small ), array_column( $this->packed(), 'p' ) );
+		$this->assertSame( ChunkHasher::hash_chunks( $this->site . '/big.bin', self::CHUNK ), $this->packed()[0]['hc'], 'the file as it is now, whole' );
+		$this->assertSame( 0, $this->summary()['moved']['count'], 'its root did not change' );
+		$this->assertStringContainsString( 'replaced before chunk 1', $this->ctx->log() );
 	}
 
 	/**

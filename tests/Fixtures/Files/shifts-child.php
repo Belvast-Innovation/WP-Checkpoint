@@ -7,7 +7,8 @@
  * Usage: php shifts-child.php <cases.json> <results.json>. A case: {work, storage, dirs_file, groups, policy,
  * unit_entries, events, kill}. The directories are read from dirs_file on every call (an event may rewrite it). An
  * event: {step: scan|pack, clock: n} (fires on the n-th reading of the clock in that step: between two units) or
- * {step: pack, judge: n} (fires after the pack step judged the n-th file and before the packer opens it), with ops:
+ * {step: pack, judge: n} (fires after the pack step's n-th judgement of a file, when it begins its entry or before a
+ * chunk, and before the packer opens it), with ops:
  * [link, path, target] (whatever is at path is moved aside, then path is a link to target), [aside, path]
  * (moved aside), [clone, path, source] (moved aside, then a copy of source made at path), [set, key, value]
  * (dirs_file's key set). kill: {step, save: k}: the k-th save of that step (a

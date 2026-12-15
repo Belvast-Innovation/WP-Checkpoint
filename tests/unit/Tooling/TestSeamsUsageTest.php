@@ -32,7 +32,7 @@ final class TestSeamsUsageTest extends TestCase {
 		'src/Jobs/PackStep.php'     => array(
 			array(
 				'in_directories' => 1,
-				'after_judge'    => 7,
+				'after_judge'    => 9,
 			),
 			'defines in_directories(), keeps the seam it is given and calls it',
 		),

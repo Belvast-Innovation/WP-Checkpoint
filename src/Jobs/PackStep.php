@@ -142,7 +142,8 @@ final class PackStep implements Step {
 
 	/**
 	 * Called with the archive path and source of a file once it has been judged (its root, its place inside the
-	 * root, its identity) and before the packer opens it (tests change the path in between with it).
+	 * root, its identity) and before the packer opens it (tests change the path in between with it): when its entry
+	 * is begun (begin_file()), and before each chunk (chunk(); a packer of a new tick opens the file again there).
 	 *
 	 * @var callable|null
 	 */
@@ -663,6 +664,9 @@ final class PackStep implements Step {
 			if ( ! $same ) {
 				return $this->restart( $context, $packer, $source, $stat, $cursor, 'changed before chunk ' . ( (int) $file['chunk'] + 1 ) );
 			}
+		}
+		if ( null !== $this->after_judge ) {
+			call_user_func( $this->after_judge, $p, (string) $source );
 		}
 		$hash  = hash_init( 'sha256' );
 		$bytes = 0;
