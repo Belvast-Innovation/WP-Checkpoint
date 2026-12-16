@@ -170,7 +170,7 @@ final class Paths {
 	 * @param string                                 $path        Path.
 	 * @param array<string, array<int, string>|null> $listings    Listings by directory (null: not listable), reused across calls.
 	 * @param int                                    $max_entries At most this many entries listed of a directory (0: no limit).
-	 * @param int                                    $read        Entries read of directories (added to).
+	 * @param int                                    $read        What the call cost: looks and entries read (added to).
 	 * @return bool
 	 */
 	public static function positively_gone( string $path, array &$listings = array(), int $max_entries = 0, int &$read = 0 ): bool {

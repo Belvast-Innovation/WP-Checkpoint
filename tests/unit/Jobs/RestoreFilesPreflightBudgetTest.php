@@ -42,6 +42,38 @@ final class RestoreFilesPreflightBudgetTest extends TestCase {
 		return $dir;
 	}
 
+	public function test_a_unit_of_paths_through_thousands_of_directories_that_are_not_there_stays_small_and_ends_at_its_cap(): void {
+		$there = $this->root . '/there';
+		mkdir( $there );
+		$paths  = array();
+		$places = array();
+		for ( $i = 0; $i < RestoreFilesPreflightStep::MISSING_PAGE; $i++ ) {
+			// About 4 KB, the longest string a manifest holds: some 2000 directories that are not there, each a look.
+			$p            = 'p' . $i;
+			$paths[]      = array(
+				'p'    => $p,
+				'from' => 'unread',
+			);
+			$places[ $p ] = array(
+				'group' => 'uploads',
+				'live'  => $there . '/x' . $i . str_repeat( '/a', 2000 ),
+			);
+		}
+		$where = static function ( string $p ) use ( $places ) {
+			return $places[ $p ];
+		};
+		$out   = MemoryBudget::within(
+			2 * 1048576,
+			static function () use ( $paths, $where ): array {
+				return RestoreFilesPreflightStep::judge_page( $paths, 0, RestoreFilesPreflightStep::MISSING_PAGE, RestoreFilesPreflightStep::MISSING_LISTING_ENTRIES, RestoreFilesPreflightStep::MISSING_UNIT_ENTRIES, $where );
+			}
+		);
+		$this->assertGreaterThan( 1, $out['at'], 'the control: more than one path judged' );
+		$this->assertLessThan( RestoreFilesPreflightStep::MISSING_PAGE, $out['at'], 'it ends at its cap, before the page is full' );
+		$this->assertGreaterThanOrEqual( RestoreFilesPreflightStep::MISSING_UNIT_ENTRIES, $out['read'] );
+		$this->assertSame( array(), $out['counted'], 'the directory there lists without them: gone' );
+	}
+
 	public function test_a_unit_at_its_most_keeps_its_listings_within_the_step_budget(): void {
 		$most = RestoreFilesPreflightStep::MISSING_LISTING_ENTRIES;
 		// Listed whole until the unit has read MISSING_UNIT_ENTRIES: as many full directories as that takes, and one more.

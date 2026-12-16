@@ -161,9 +161,9 @@ final class RestoreFilesPreflightStep implements Step {
 	/**
 	 * ... and the unit ends once its listings cost this much, as Paths::positively_gone() reports it: one for each
 	 * directory looked at, plus the entries read of it (a directory given up counts what was read of it). A unit costs
-	 * under this plus one path's: a look for each directory it climbs past and one directory's
-	 * MISSING_LISTING_ENTRIES + 3; and keeps no more names than it read (judge_page(); RestoreFilesPreflightBudgetTest,
-	 * MissingPagesTest).
+	 * under this plus one path's: a look for each directory it climbs past, a look at the one it lists, and that one's
+	 * MISSING_LISTING_ENTRIES + 3 entries; and keeps no more names than it read (judge_page();
+	 * RestoreFilesPreflightBudgetTest, MissingPagesTest).
 	 */
 	const MISSING_UNIT_ENTRIES = 20000;
 
@@ -1000,7 +1000,7 @@ final class RestoreFilesPreflightStep implements Step {
 	 * @param int                                        $at    The first to judge.
 	 * @param int                                        $page  At most this many.
 	 * @param int                                        $most  A directory listed only with at most this many entries.
-	 * @param int                                        $cap   Ends once this many entries of directories were read.
+	 * @param int                                        $cap   Ends once the listings cost this much (Paths::positively_gone()'s $read).
 	 * @param callable                                   $where function( string $p ): array{group: string, live: string}|null (missing_group()).
 	 * @return array{at: int, read: int, unnamed: int, counted: array<int, array{p: string, from: string, group: string}>}
 	 */

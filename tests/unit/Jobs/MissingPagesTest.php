@@ -53,8 +53,10 @@ final class MissingPagesTest extends TestCase {
 			$this->one_case( $seed, $seen );
 		}
 		ksort( $seen );
-		$kinds = array( 'there', 'gone listed', 'gone too large', 'gone deeper', 'gone deeper, a chain shared', 'shown left out', 'shown elsewhere', 'no place', 'unnamed', 'ended by page', 'ended by cap', 'ended at the end' );
-		if ( '\\' !== DIRECTORY_SEPARATOR ) {
+		$kinds = array( 'there', 'gone listed', 'gone too large', 'gone deeper', 'a chain climbed twice in a page', 'shown left out', 'shown elsewhere', 'no place', 'unnamed', 'ended by page', 'ended by cap', 'ended at the end' );
+		// Not on Windows, and not for a user whom permissions do not stop (root opens them all the same: the oracle
+		// knows, but there is no such case to count).
+		if ( '\\' !== DIRECTORY_SEPARATOR && 0 === ( $seen['locked, and opened all the same'] ?? 0 ) ) {
 			$kinds[] = 'under a directory not to be opened';
 		}
 		foreach ( $kinds as $kind ) {
@@ -91,13 +93,15 @@ final class MissingPagesTest extends TestCase {
 			$open[ $dir ] = false !== $handle;
 			if ( false !== $handle ) {
 				closedir( $handle );
+				if ( in_array( $dir, $this->locked, true ) ) {
+					$seen['locked, and opened all the same'] = ( $seen['locked, and opened all the same'] ?? 0 ) + 1;
+				}
 			}
 		}
 		$paths  = array();
 		$places = array(); // p => the place where() gives.
 		$expect = array(); // p => counted, unnamed, or neither ('').
-		$climbs = array(); // p => array( directories not there it climbs past, the directory there it looks at ('' for none) ).
-		$chains = array(); // Chains of directories not there made so far.
+		$climbs = array(); // p => array( directories not there it climbs past, the directory there it looks at ('' for none), the chain ).
 		for ( $i = 0, $count = mt_rand( 1, 25 ); $i < $count; $i++ ) {
 			$dir   = array_rand( $dirs );
 			$kinds = array( 'there', 'gone', 'gone deeper', 'shown left out', 'shown elsewhere', 'no place', 'unnamed' );
@@ -114,14 +118,10 @@ final class MissingPagesTest extends TestCase {
 				$kind  = $dirs[ $dir ] > $most ? 'gone too large' : 'gone listed';
 			} elseif ( 'gone deeper' === $kind ) {
 				// One to six directories that are not there, under a chain another path may have taken already.
-				$chain = $dir . '/m' . mt_rand( 0, 2 );
+				$chain = $dir . '/m' . mt_rand( 0, 1 );
 				$depth = mt_rand( 1, 6 );
 				$live  = $chain . str_repeat( '/l', $depth - 1 ) . '/gone-' . $i;
-				$climb = array( $depth, $dir );
-				if ( isset( $chains[ $chain ] ) ) {
-					$seen['gone deeper, a chain shared'] = ( $seen['gone deeper, a chain shared'] ?? 0 ) + 1;
-				}
-				$chains[ $chain ] = true;
+				$climb = array( $depth, $dir, $chain );
 			} elseif ( 0 === strpos( $kind, 'shown' ) ) {
 				$live  = $dir . '/gone?' . $i;
 				$climb = array( 0, $dir );
@@ -174,11 +174,17 @@ final class MissingPagesTest extends TestCase {
 			$high  = 0;
 			$first = null; // The same, of every path but the last.
 			$done  = array();
+			$taken = array(); // Chains of directories not there climbed in this page: climbed again, they cost again.
 			foreach ( $judged as $n => $entry ) {
 				if ( count( $judged ) - 1 === $n ) {
 					$first = array( $low, $high );
 				}
 				list( $missing, $dir ) = $climbs[ $entry['p'] ];
+				$chain                 = (string) ( $climbs[ $entry['p'] ][2] ?? '' );
+				if ( '' !== $chain && isset( $taken[ $chain ] ) ) {
+					$seen['a chain climbed twice in a page'] = ( $seen['a chain climbed twice in a page'] ?? 0 ) + 1;
+				}
+				$taken[ $chain ] = true;
 				$low                  += $missing;
 				$high                 += $missing;
 				if ( '' !== $dir && ! isset( $done[ $dir ] ) ) {
