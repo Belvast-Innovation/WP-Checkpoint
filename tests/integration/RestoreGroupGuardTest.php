@@ -1866,6 +1866,13 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$tree  = $this->archive_tree();
 		$job   = $this->restore( $base );
 		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), 'it asks: ' . $job->last_error );
+		$this->assertNotSame( array(), $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND )['listed'], 'the control: listed while its work file is there' );
+		// The question's work file no longer readable (another run, another storage directory): no list, and none promised.
+		file_put_contents( RestoreFiles::path( $this->work( $job ), RestoreFiles::MISSING_ASKED ), 'not what was written' );
+		$words = $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND );
+		$this->assertSame( array(), $words['listed'] );
+		$this->assertStringContainsString( '3 files and directories this site has would be missing after the restore', $words['text'] );
+		$this->assertStringNotContainsString( 'listed below', $words['text'] );
 		$stopped = $this->answered( $job, array( RestoreFilesPreflightStep::MISSING_KIND => 'stop' ) );
 		$this->assertSame( Job::FAILED, $stopped->status );
 		$this->assertStringContainsString( 'The restore was stopped because paths this site has would be missing after it: the backup does not hold them, and the restore replaces the directories they are in.', (string) $stopped->last_error );
