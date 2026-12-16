@@ -1619,25 +1619,31 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 
 	/**
 	 * A restore an earlier version left in the files preflight (its cursor without what this version counts) reads
-	 * the index again from its start, and so compares the counts.
+	 * the index again from its start, and so compares the counts, notes the entries of the content directory the
+	 * manifest's lists of paths not held are under, and judges those paths.
 	 *
-	 * @return array<string, array{0: string}>
+	 * @return array<string, array{0: string, 1: bool}>
 	 */
 	public function data_cursors_of_an_earlier_version(): array {
 		return array(
-			'in the index phase, without the counts by spelling' => array( 'spelled' ),
-			'past the index phase, without the comparison'       => array( 'counted' ),
+			'in the index phase, without the counts by spelling' => array( 'spelled', true ),
+			'past the index phase, without the comparison'       => array( 'counted', false ),
+			'in the index phase, without the entries noted'      => array( 'tops', true ),
+			'past the index phase, without the entries noted'    => array( 'tops', false ),
+			'at the questions, without the paths not held judged' => array( 'missing', false ),
 		);
 	}
 
 	/**
 	 * @dataProvider data_cursors_of_an_earlier_version
+	 *
+	 * @param string $key The key the earlier version's cursor does not have.
+	 * @param bool   $die Whether the run is stopped in the index phase (else at the questions of the space phase).
 	 */
-	public function test_a_cursor_an_earlier_version_wrote_reads_the_index_again_and_compares_the_counts( string $key ): void {
+	public function test_a_cursor_an_earlier_version_wrote_reads_the_index_again_and_compares_the_counts( string $key, bool $die ): void {
 		global $wpdb;
 		$files                       = self::backup_files();
 		$ended                       = 0;
-		$die                         = 'spelled' === $key;
 		$this->files_preflight_parts = array(
 			'at' => static function ( string $point ) use ( &$ended, $die ): void {
 				if ( 'entries' === $point && 1 === ++$ended && $die ) {
