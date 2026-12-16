@@ -1916,6 +1916,20 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		Plugin::instance()->job_actions()->cancel( $job->id );
 	}
 
+	public function test_paths_the_manifest_counts_without_naming_them_are_counted_as_missing(): void {
+		$files = self::backup_files();
+		// Past the manifest's limit of named paths: where the two more are cannot be told, so they count.
+		$lists = array( 'unread' => array( array( 'wp-content/uploads/never-there.txt' ), 2 ) );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+		$job   = $this->restore( $base );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
+		$this->assertSame( 2, $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'], 'the two not named; the one named this site does not have' );
+		$words = $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND );
+		$this->assertSame( array(), $words['listed'] );
+		$this->assertStringContainsString( 'The backup counts 2 of them without naming them, so where they are cannot be told: they are counted as missing.', $words['text'] );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
 	public function test_files_in_a_group_kept_as_it_is_are_not_counted_as_missing(): void {
 		$files = self::backup_files();
 		unset( $files['wp-content/mu-plugins/restored-mu.php'] );
