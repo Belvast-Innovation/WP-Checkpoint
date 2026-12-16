@@ -1846,6 +1846,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( self::MISSING, $words['listed'], 'as the terminal and the admin page show it' );
 		$this->assertStringContainsString( '3 files and directories this site has would be missing after the restore', $words['text'] );
 		$this->assertStringNotContainsString( 'without naming', $words['text'], 'the manifest names them all' );
+		$this->assertStringContainsString( 'Of the 3 the backup names, the first are listed below', $words['text'], 'the control: listed, it says so' );
 		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed before the answer' );
 
 		$done  = $this->swapped( $this->answered( $job, array( RestoreFilesPreflightStep::MISSING_KIND => 'continue' ) ) );
@@ -1933,6 +1934,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$words = $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND );
 		$this->assertSame( array(), $words['listed'] );
 		$this->assertStringContainsString( 'The backup counts 2 of them without naming them, so where they are cannot be told: they are counted as missing.', $words['text'] );
+		$this->assertStringNotContainsString( 'listed below', $words['text'], 'nothing is listed: it does not say so' );
 		Plugin::instance()->job_actions()->cancel( $job->id );
 	}
 
