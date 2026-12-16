@@ -544,14 +544,27 @@ final class QuestionText {
 			$text = sprintf(
 				/* translators: %d: number of files and directories */
 				_n(
-					'%d file or directory this site has would be missing after the restore (listed below): the backup does not hold it, and the restore replaces the content directory it is in. When the backup was made it could not be read, it was left out, or it is of a kind a backup does not hold (a link, a FIFO, a socket). Continue: restore the backup; the directory it is in is moved aside with it, and comes back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
-					'%d files and directories this site has would be missing after the restore (the first are listed below, all of them in the job\'s work files): the backup does not hold them, and the restore replaces the content directories they are in. When the backup was made they could not be read, they were left out, or they are of a kind a backup does not hold (links, FIFOs, sockets). Continue: restore the backup; the directories they are in are moved aside with them, and come back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
+					'%d file or directory this site has would be missing after the restore: the backup does not hold it, and the restore replaces the content directory it is in. When the backup was made it could not be read, it was left out, or it is of a kind a backup does not hold (a link, a FIFO, a socket). Continue: restore the backup; the directory it is in is moved aside with it, and comes back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
+					'%d files and directories this site has would be missing after the restore: the backup does not hold them, and the restore replaces the content directories they are in. When the backup was made they could not be read, they were left out, or they are of a kind a backup does not hold (links, FIFOs, sockets). Continue: restore the backup; the directories they are in are moved aside with them, and come back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
 					$count,
 					'wp-checkpoint'
 				),
 				$count
 			);
 			$unnamed = (int) ( $tables['unnamed'] ?? 0 );
+			$named   = $count - $unnamed;
+			if ( $named > 0 ) {
+				$text .= ' ' . sprintf(
+					/* translators: %d: number of files and directories */
+					_n(
+						'The %d the backup names is listed below.',
+						'Of the %d the backup names, the first are listed below; all of them are in the job\'s work files.',
+						$named,
+						'wp-checkpoint'
+					),
+					$named
+				);
+			}
 			if ( $unnamed > 0 ) {
 				$text .= ' ' . sprintf(
 					/* translators: %d: number of files and directories */

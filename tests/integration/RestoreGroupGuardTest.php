@@ -1936,6 +1936,78 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		Plugin::instance()->job_actions()->cancel( $job->id );
 	}
 
+	public function test_a_unit_of_the_missing_phase_that_dies_after_writing_is_replayed_from_the_committed_length(): void {
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, self::lists_with_missing() );
+		$clean = $this->restore( $base );
+		$id    = (string) $this->question( $clean, RestoreFilesPreflightStep::MISSING_KIND )['id'];
+		Plugin::instance()->job_actions()->cancel( $clean->id );
+		$died                        = 0;
+		$this->files_preflight_parts = array(
+			'missing_page' => 1, // A unit for each path: the phase goes on across units.
+			'at'           => static function ( string $point ) use ( &$died ): void {
+				if ( 'missing_appended' === $point && 3 === ++$died ) {
+					throw new \RuntimeException( 'simulated: the run is killed here' );
+				}
+			},
+		);
+		$job = $this->restore( $base );
+		$this->assertSame( Job::FAILED, $job->status );
+		$this->assertStringContainsString( 'simulated', (string) $job->last_error, 'the control: killed after a unit\'s paths were written' );
+		$file = RestoreFiles::path( $this->work( $job ), RestoreFiles::MISSING );
+		$this->assertCount( 2, array_filter( explode( "\n", (string) file_get_contents( $file ) ) ), 'the control: the units that ran wrote their paths' );
+		file_put_contents( $file, '{"p":"torn', FILE_APPEND ); // A write the death tore.
+		Plugin::instance()->job_actions()->retry( $job->id );
+		$job = $this->drive( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
+		$this->assertSame( $id, (string) $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['id'], 'the same question as a run that did not die' );
+		$listed = array();
+		foreach ( array_filter( explode( "\n", (string) file_get_contents( $file ) ) ) as $line ) {
+			$listed[] = (string) json_decode( $line, true )['p'];
+		}
+		$this->assertSame( self::MISSING, $listed, 'each path once: what the dead units wrote was cut back' );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
+	public function test_a_name_the_backup_shows_in_place_of_one_it_cannot_hold_counts_although_that_spelling_is_not_found(): void {
+		$uploads = $this->dirs['uploads'];
+		file_put_contents( $uploads . "/report\n.pdf", 'a control character in its name' );
+		file_put_contents( $uploads . "/caf\xE9.txt", 'a name that is not UTF-8' );
+		$this->assertFileDoesNotExist( $uploads . '/report?.pdf', 'the control: the name as shown is not there' );
+		$files = self::backup_files();
+		// As the export lists them (FileScanner::shown()), and one this site positively does not have.
+		$shown = array( 'wp-content/uploads/report?.pdf', "wp-content/uploads/caf\u{FFFD}.txt" );
+		$lists = array( 'left_out' => array( array_merge( $shown, array( 'wp-content/uploads/never-there.txt' ) ) ) );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+		$job   = $this->restore( $base );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
+		$this->assertSame( 2, $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'], 'the two shown names; not the one this site does not have' );
+		$this->assertSame( $shown, $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND )['listed'] );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
+	public function test_a_path_not_found_in_a_directory_too_large_to_list_counts_as_one_whose_absence_cannot_be_told(): void {
+		$big = $this->dirs['uploads'] . '/big';
+		mkdir( $big );
+		for ( $i = 0; $i < 5; $i++ ) {
+			file_put_contents( $big . '/f' . $i . '.txt', (string) $i );
+		}
+		$files = self::backup_files();
+		$lists = array( 'unread' => array( array( 'wp-content/uploads/big/purged.txt' ) ) );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+
+		$this->files_preflight_parts = array( 'listing_entries' => 4 );
+		$job                         = $this->restore( $base );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), 'more entries than are listed: not told gone, so counted: ' . $job->last_error );
+		$this->assertSame( array( 'wp-content/uploads/big/purged.txt' ), $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND )['listed'] );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+
+		$this->files_preflight_parts = array( 'listing_entries' => 5 );
+		$job                         = $this->restore( $base );
+		$this->assertSame( array(), $job->questions, 'the control: listed whole, it is positively gone: ' . $job->last_error );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
 	public function test_files_in_a_group_kept_as_it_is_are_not_counted_as_missing(): void {
 		$files = self::backup_files();
 		unset( $files['wp-content/mu-plugins/restored-mu.php'] );
