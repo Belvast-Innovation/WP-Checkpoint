@@ -162,9 +162,10 @@ final class Paths {
 	 *
 	 * A caller that must bound what one call costs gives $max_entries: a directory with more entries than that is
 	 * not listed whole (it is read no further) and counts as one that cannot be listed, which says nothing. The two are
-	 * the same in $listings (null): a cache filled with a limit is not to be used for calls without one. $read adds up
-	 * the entries the call read of directories (none for one taken from $listings, or one that could not be opened),
-	 * which is what a caller bounds by.
+	 * the same in $listings (null): a cache filled with a limit is not to be used for calls without one; with a limit a
+	 * directory that is not there is not kept in it. $read adds up what the call cost: one for each directory looked at
+	 * that was not in $listings, and the entries read of it ("." and ".." too); nothing for one taken from $listings.
+	 * That is what a caller bounds by.
 	 *
 	 * @param string                                 $path        Path.
 	 * @param array<string, array<int, string>|null> $listings    Listings by directory (null: not listable), reused across calls.
@@ -189,16 +190,23 @@ final class Paths {
 		$child  = $path;
 		$parent = self::parent_of( $child );
 		while ( null !== $parent ) {
-			if ( ! array_key_exists( $parent, $listings ) ) {
+			if ( array_key_exists( $parent, $listings ) ) {
+				$listed = $listings[ $parent ];
+			} else {
+				++$read; // The look itself, whatever it finds.
 				if ( $max_entries > 0 ) {
 					$entries = self::listing_of_at_most( $parent, $max_entries, $read );
 				} else {
 					$entries = @scandir( $parent ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
 					$read   += is_array( $entries ) ? count( $entries ) : 0;
 				}
-				$listings[ $parent ] = is_array( $entries ) ? array_map( 'strtolower', $entries ) : null;
+				$listed = is_array( $entries ) ? array_map( 'strtolower', $entries ) : null;
+				// With a limit, a directory that is not there is not kept: climbing past it costs its look, counted in
+				// $read, and nothing that stays (a path of many missing levels would keep a key for each).
+				if ( $max_entries <= 0 || null !== $listed || false !== @lstat( $parent ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
+					$listings[ $parent ] = $listed;
+				}
 			}
-			$listed = $listings[ $parent ];
 			if ( null !== $listed ) {
 				return ! in_array( strtolower( basename( $child ) ), $listed, true );
 			}

@@ -8,11 +8,17 @@ use Yoast\PHPUnitPolyfills\TestCases\TestCase;
 
 /**
  * The invariants of RestoreFilesPreflightStep::judge_page() (P1–P4, in its docblock) on generated trees: directories
- * of 0 to 12 entries, and lists of paths of every kind the missing phase meets (there, not there in a directory that
- * can be listed whole, not there in one that cannot, not there under a directory that is not there either, a name as
- * the export shows it in files.left_out and the same spelling in another list, of no place, unnamed). Each case is
- * judged page by page from its first path to its last, with random bounds; what each path should give, and how many
- * entries listing its directory reads, is known from the construction, not from the code under test.
+ * of 0 to 12 entries, some that cannot be opened (not on Windows, where permissions do not do that), and lists of
+ * paths of every kind the missing phase meets: there; not there in a directory that can be listed whole, in one that
+ * cannot (too large, or not to be opened); not there under one to six directories that are not there either, the
+ * chains shared between paths; a name as the export shows it in files.left_out and the same spelling in another
+ * list; of no place; unnamed. Each case is judged page by page from its first path to its last, with random bounds.
+ * What each path should give, and what each look costs, is known from the construction (and, for a directory made
+ * not to be opened, from opening it here, since a privileged user opens it all the same), not from the code under
+ * test.
+ *
+ * The cost of a directory given up is known only within two: when it gives up, it may or may not have read "." and
+ * ".." yet (readdir() returns them in no set order). The checks are one-sided accordingly.
  *
  * Fixed seeds, CASES cases. Each kind, and each way a page ends, is counted as a control.
  */
@@ -23,12 +29,18 @@ final class MissingPagesTest extends TestCase {
 	/** @var string */
 	private $root = '';
 
+	/** @var string[] Directories made not to be opened, given their permissions back before the sandbox is removed. */
+	private $locked = array();
+
 	protected function set_up(): void {
 		parent::set_up();
 		$this->root = Sandbox::make( 'missing-pages' );
 	}
 
 	protected function tear_down(): void {
+		foreach ( $this->locked as $dir ) {
+			chmod( $dir, 0755 );
+		}
 		if ( '' !== $this->root ) {
 			Sandbox::remove( $this->root );
 		}
@@ -41,7 +53,11 @@ final class MissingPagesTest extends TestCase {
 			$this->one_case( $seed, $seen );
 		}
 		ksort( $seen );
-		foreach ( array( 'there', 'gone listed', 'gone too large', 'gone deeper', 'shown left out', 'shown elsewhere', 'no place', 'unnamed', 'ended by page', 'ended by cap', 'ended at the end' ) as $kind ) {
+		$kinds = array( 'there', 'gone listed', 'gone too large', 'gone deeper', 'gone deeper, a chain shared', 'shown left out', 'shown elsewhere', 'no place', 'unnamed', 'ended by page', 'ended by cap', 'ended at the end' );
+		if ( '\\' !== DIRECTORY_SEPARATOR ) {
+			$kinds[] = 'under a directory not to be opened';
+		}
+		foreach ( $kinds as $kind ) {
 			$this->assertGreaterThan( 10, $seen[ $kind ] ?? 0, 'the control: generated often enough: ' . $kind . ' ' . json_encode( $seen ) );
 		}
 	}
@@ -57,8 +73,9 @@ final class MissingPagesTest extends TestCase {
 		$base = $this->root . '/case-' . $seed;
 		mkdir( $base );
 		$most = mt_rand( 1, 12 );
-		// Directories and how many entries each holds.
+		// Directories, how many entries each holds, and whether it can be opened.
 		$dirs = array();
+		$open = array();
 		for ( $d = 0, $count = mt_rand( 1, 5 ); $d < $count; $d++ ) {
 			$dir = $base . '/d' . $d;
 			mkdir( $dir );
@@ -66,11 +83,21 @@ final class MissingPagesTest extends TestCase {
 			for ( $e = 0; $e < $dirs[ $dir ]; $e++ ) {
 				touch( $dir . '/e' . $e );
 			}
+			if ( '\\' !== DIRECTORY_SEPARATOR && 0 === mt_rand( 0, 4 ) ) {
+				chmod( $dir, 0311 ); // Its entries can be looked at by name; it cannot be listed.
+				$this->locked[] = $dir;
+			}
+			$handle       = @opendir( $dir );
+			$open[ $dir ] = false !== $handle;
+			if ( false !== $handle ) {
+				closedir( $handle );
+			}
 		}
 		$paths  = array();
 		$places = array(); // p => the place where() gives.
 		$expect = array(); // p => counted, unnamed, or neither ('').
-		$lists  = array(); // p => the directory listing it reads ('' for none).
+		$climbs = array(); // p => array( directories not there it climbs past, the directory there it looks at ('' for none) ).
+		$chains = array(); // Chains of directories not there made so far.
 		for ( $i = 0, $count = mt_rand( 1, 25 ); $i < $count; $i++ ) {
 			$dir   = array_rand( $dirs );
 			$kinds = array( 'there', 'gone', 'gone deeper', 'shown left out', 'shown elsewhere', 'no place', 'unnamed' );
@@ -78,43 +105,54 @@ final class MissingPagesTest extends TestCase {
 			if ( 'there' === $kind && 0 === $dirs[ $dir ] ) {
 				$kind = 'gone';
 			}
-			$from   = 'shown left out' === $kind ? 'left_out' : ( mt_rand( 0, 1 ) ? 'unread' : 'not_held' );
-			$live   = $dir . '/e' . mt_rand( 0, max( 0, $dirs[ $dir ] - 1 ) );
-			$listed = '';
-			if ( 'gone' === $kind || 'gone deeper' === $kind ) {
-				$live   = 'gone' === $kind ? $dir . '/gone-' . $i : $dir . '/no-such-' . $i . '/gone';
-				$listed = $dir;
-				$kind   = 'gone deeper' === $kind ? $kind : ( $dirs[ $dir ] > $most ? 'gone too large' : 'gone listed' );
+			$from  = 'shown left out' === $kind ? 'left_out' : ( mt_rand( 0, 1 ) ? 'unread' : 'not_held' );
+			$live  = $dir . '/e' . mt_rand( 0, max( 0, $dirs[ $dir ] - 1 ) );
+			$climb = array( 0, '' );
+			if ( 'gone' === $kind ) {
+				$live  = $dir . '/gone-' . $i;
+				$climb = array( 0, $dir );
+				$kind  = $dirs[ $dir ] > $most ? 'gone too large' : 'gone listed';
+			} elseif ( 'gone deeper' === $kind ) {
+				// One to six directories that are not there, under a chain another path may have taken already.
+				$chain = $dir . '/m' . mt_rand( 0, 2 );
+				$depth = mt_rand( 1, 6 );
+				$live  = $chain . str_repeat( '/l', $depth - 1 ) . '/gone-' . $i;
+				$climb = array( $depth, $dir );
+				if ( isset( $chains[ $chain ] ) ) {
+					$seen['gone deeper, a chain shared'] = ( $seen['gone deeper, a chain shared'] ?? 0 ) + 1;
+				}
+				$chains[ $chain ] = true;
+			} elseif ( 0 === strpos( $kind, 'shown' ) ) {
+				$live  = $dir . '/gone?' . $i;
+				$climb = array( 0, $dir );
 			}
-			if ( 'shown left out' === $kind || 'shown elsewhere' === $kind ) {
-				$live   = $dir . '/gone?' . $i;
-				$listed = $dir;
+			if ( ! $open[ $dir ] && '' !== $climb[1] ) {
+				$seen['under a directory not to be opened'] = ( $seen['under a directory not to be opened'] ?? 0 ) + 1;
 			}
 			// The manifest's spelling, which as_shown() reads: the shown kinds with the "?" a shown name has.
 			$p             = 'p' . $i . '-' . $kind . ( 0 === strpos( $kind, 'shown' ) ? '?' : '' );
 			$seen[ $kind ] = ( $seen[ $kind ] ?? 0 ) + 1;
-			$paths[]      = array(
+			$paths[]       = array(
 				'p'    => $p,
 				'from' => $from,
 			);
-			$lists[ $p ]  = $listed;
-			$places[ $p ] = 'no place' === $kind ? null : array(
+			$places[ $p ]  = 'no place' === $kind ? null : array(
 				'group' => 'unnamed' === $kind ? RestoreFilesPreflightStep::UNNAMED : 'uploads',
 				'live'  => 'unnamed' === $kind ? '' : $live,
 			);
+			$climbs[ $p ]  = 'no place' === $kind || 'unnamed' === $kind ? array( 0, '' ) : $climb;
 			if ( 'unnamed' === $kind ) {
-				$lists[ $p ]  = '';
 				$expect[ $p ] = 'unnamed';
 			} elseif ( 'no place' === $kind ) {
-				$lists[ $p ]  = '';
 				$expect[ $p ] = '';
 			} else {
-				// Counted: there; where it would be cannot be listed whole; a name shown in place of another.
-				$too_large    = '' !== $listed && $dirs[ $listed ] > $most;
-				$expect[ $p ] = 'there' === $kind || $too_large || 'shown left out' === $kind ? 'counted' : '';
+				// Counted: there; where it would be cannot be listed whole (too large, or not to be opened); a name shown
+				// in place of another.
+				$untold       = '' !== $climb[1] && ( ! $open[ $climb[1] ] || $dirs[ $climb[1] ] > $most );
+				$expect[ $p ] = 'there' === $kind || $untold || 'shown left out' === $kind ? 'counted' : '';
 			}
 		}
-		$where = static function ( string $p ) use ( $places ) {
+		$where   = static function ( string $p ) use ( $places ) {
 			return $places[ $p ];
 		};
 		$page    = mt_rand( 1, 10 );
@@ -129,34 +167,35 @@ final class MissingPagesTest extends TestCase {
 			// P2 progress.
 			$this->assertGreaterThan( $at, $out['at'], $why . ': a page with a path left judges one' );
 			$this->assertLessThanOrEqual( $page, count( $judged ), $why );
-			// What listing the directories of the judged paths reads: each directory once a page; one of at most $most
-			// entries whole ("." and ".." too); a larger one $most + 1 names and up to both dots, then given up.
+			// What the judged paths' looks cost: a look for each directory not there climbed past (never kept, so again
+			// for every path); the directory there once a page: a look, and its entries read when it opens (all of them
+			// and the two dots when it has at most $most, else $most + 1 names and maybe the dots).
 			$low   = 0;
 			$high  = 0;
-			$first = array(); // The same, of every path but the last.
+			$first = null; // The same, of every path but the last.
 			$done  = array();
 			foreach ( $judged as $n => $entry ) {
-				$dir = $lists[ $entry['p'] ];
+				if ( count( $judged ) - 1 === $n ) {
+					$first = array( $low, $high );
+				}
+				list( $missing, $dir ) = $climbs[ $entry['p'] ];
+				$low                  += $missing;
+				$high                 += $missing;
 				if ( '' !== $dir && ! isset( $done[ $dir ] ) ) {
 					$done[ $dir ] = true;
 					$whole        = $dirs[ $dir ] <= $most;
-					$low         += $whole ? $dirs[ $dir ] + 2 : $most + 1;
-					$high        += $whole ? $dirs[ $dir ] + 2 : $most + 3;
-				}
-				if ( count( $judged ) - 2 === $n ) {
-					$first = array( $low, $high );
+					$low         += 1 + ( ! $open[ $dir ] ? 0 : ( $whole ? $dirs[ $dir ] + 2 : $most + 1 ) );
+					$high        += 1 + ( ! $open[ $dir ] ? 0 : ( $whole ? $dirs[ $dir ] + 2 : $most + 3 ) );
 				}
 			}
-			$this->assertGreaterThanOrEqual( $low, $out['read'], $why . ': reads what the listings read' );
-			$this->assertLessThanOrEqual( $high, $out['read'], $why . ': reads what the listings read' );
-			// P1 bounded: below the cap before the last path.
-			if ( array() !== $first ) {
-				$this->assertLessThan( $cap, $first[0], $why . ': no path judged once the cap was read' );
-			}
-			$this->assertLessThan( $cap + $most + 3, $out['read'], $why );
-			// P3 it ends early only once it read the cap.
+			$this->assertGreaterThanOrEqual( $low, $out['read'], $why . ': costs what the looks cost' );
+			$this->assertLessThanOrEqual( $high, $out['read'], $why . ': costs what the looks cost' );
+			// P1 bounded: below the cap before the last path, which costs at most its climb and one directory.
+			$this->assertLessThan( $cap, $first[0], $why . ': no path judged once the cap was reached' );
+			$this->assertLessThan( $cap + 6 + 1 + $most + 3, $out['read'], $why );
+			// P3 it ends early only once the cap is reached.
 			if ( $out['at'] < count( $paths ) && count( $judged ) < $page ) {
-				$this->assertGreaterThanOrEqual( $cap, $high, $why . ': ended early without reading the cap' );
+				$this->assertGreaterThanOrEqual( $cap, $high, $why . ': ended early before the cap was reached' );
 				$end = 'ended by cap';
 			} elseif ( $out['at'] < count( $paths ) ) {
 				$end = 'ended by page';

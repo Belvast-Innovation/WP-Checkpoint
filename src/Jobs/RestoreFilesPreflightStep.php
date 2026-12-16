@@ -159,10 +159,11 @@ final class RestoreFilesPreflightStep implements Step {
 	const MISSING_LISTING_ENTRIES = 10000;
 
 	/**
-	 * ... and the unit ends once it has read this many entries of directories, as Paths::positively_gone() reports
-	 * what it read (a directory given up counts what was read of it; one not there, or not opened, reads nothing): a
-	 * unit reads under this plus one directory's MISSING_LISTING_ENTRIES + 3, and keeps at most that many names
-	 * (judge_page(); RestoreFilesPreflightBudgetTest, MissingPagesTest).
+	 * ... and the unit ends once its listings cost this much, as Paths::positively_gone() reports it: one for each
+	 * directory looked at, plus the entries read of it (a directory given up counts what was read of it). A unit costs
+	 * under this plus one path's: a look for each directory it climbs past and one directory's
+	 * MISSING_LISTING_ENTRIES + 3; and keeps no more names than it read (judge_page(); RestoreFilesPreflightBudgetTest,
+	 * MissingPagesTest).
 	 */
 	const MISSING_UNIT_ENTRIES = 20000;
 
@@ -983,9 +984,12 @@ final class RestoreFilesPreflightStep implements Step {
 	 * directory the restore replaces. Pure but for looking at the file system (Paths::positively_gone(), its listings
 	 * kept for the unit), so that the invariants are checked on generated trees (MissingPagesTest):
 	 *
-	 * - P1 bounded: at most $page paths; and the entries read of directories, by what Paths::positively_gone() reports
-	 *   it read (not by what is kept), stay below $cap until the last path judged, which reads at most one directory's
-	 *   $most + 3 (its "." and ".." too): a unit reads under $cap + $most + 3.
+	 * - P1 bounded: at most $page paths; and what the listings cost, as Paths::positively_gone() reports it (one for
+	 *   each directory looked at that was not kept from before, plus the entries read of it, "." and ".." too), stays
+	 *   below $cap until the last path judged, which costs at most one look for each directory it climbs past (its
+	 *   segments) and one directory's $most + 3 entries. What stays is bounded by what was read: the names of the
+	 *   directories listed, and a key for each directory that is there (one a path, at most); one that is not there is
+	 *   not kept.
 	 * - P2 progress: a unit with a path left judges at least one.
 	 * - P3 it ends before $page paths and before the end only once it has read $cap.
 	 * - P4 the same answer however the paths are split into units: a path counts when this site has it, when where it
@@ -1001,6 +1005,10 @@ final class RestoreFilesPreflightStep implements Step {
 	 * @return array{at: int, read: int, unnamed: int, counted: array<int, array{p: string, from: string, group: string}>}
 	 */
 	public static function judge_page( array $paths, int $at, int $page, int $most, int $cap, callable $where ): array {
+		// Each bound is at least one: a page always judges a path (P2), and a directory is never listed without a limit (P1).
+		$page     = max( 1, $page );
+		$most     = max( 1, $most );
+		$cap      = max( 1, $cap );
 		$out      = array(
 			'at'      => $at,
 			'read'    => 0,
