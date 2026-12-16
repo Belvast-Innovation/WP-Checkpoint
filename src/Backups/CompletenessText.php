@@ -73,6 +73,9 @@ final class CompletenessText {
 			case Completeness::REASON_MERGED:
 				/* translators: %s: content group */
 				return sprintf( __( 'the %s group is the same directory as another group and is backed up as part of it', 'wp-checkpoint' ), $group );
+			case Completeness::REASON_KEPT_CHANGING:
+				/* translators: %s: content group */
+				return sprintf( __( 'the %s group was not backed up: its directory kept changing while the backup was made', 'wp-checkpoint' ), $group );
 			case '':
 				/* translators: %s: content group */
 				return sprintf( __( 'the backup does not say what became of the %s group', 'wp-checkpoint' ), $group );

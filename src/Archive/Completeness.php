@@ -36,6 +36,8 @@ final class Completeness {
 	const REASON_REFUSED_SITE_UNKNOWN = 'refused-site-unknown';
 	/** It is the same directory as another group's, whose files hold it. */
 	const REASON_MERGED = 'merged';
+	/** Where it is, or where it leads, kept changing while the backup listed the files: none of it was listed. */
+	const REASON_KEPT_CHANGING = 'kept-changing';
 
 	/**
 	 * Each reason code, and whether a group not read for it makes the backup incomplete: something the site has is
@@ -50,6 +52,7 @@ final class Completeness {
 		self::REASON_REFUSED_CONTENT      => true,
 		self::REASON_REFUSED_SITE_UNKNOWN => true,
 		self::REASON_MERGED               => false,
+		self::REASON_KEPT_CHANGING        => true,
 	);
 
 	/**

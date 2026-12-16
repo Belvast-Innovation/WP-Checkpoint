@@ -15,6 +15,7 @@ use WPCheckpoint\Jobs\FileScanStep;
 use WPCheckpoint\Jobs\PackStep;
 use WPCheckpoint\Jobs\StepResult;
 use WPCheckpoint\Tests\Fixtures\Jobs\WorkContext;
+use WPCheckpoint\Tests\Fixtures\Sandbox;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase;
 
 /**
@@ -366,7 +367,8 @@ final class PackStepTest extends TestCase {
 		$restarted = array_filter(
 			$this->ctx->checkpoints,
 			static function ( array $c ): bool {
-				return isset( $c['cursor']['file']['restarts'] ) && $c['cursor']['file']['restarts'] > 0;
+				// Sent back to its index line with its count (begin_file() judges it again from there).
+				return isset( $c['cursor']['pending']['restarts'] ) && $c['cursor']['pending']['restarts'] > 0;
 			}
 		);
 		$this->assertNotEmpty( $restarted, 'the restart count is in the cursor: a restart is progress for the runner' );
@@ -646,7 +648,7 @@ final class PackStepTest extends TestCase {
 			),
 			$summary['outside']
 		);
-		$this->assertContains( '2 files resolve outside their content directory (through a link), or their content directory no longer leads where it did at the scan, and are not in the backup: wp-content/uploads/media/a.txt, wp-content/uploads/media/b.txt', $summary['warnings'] );
+		$this->assertContains( '2 files resolve outside their content directory (through a link) and are not in the backup: wp-content/uploads/media/a.txt, wp-content/uploads/media/b.txt', $summary['warnings'] );
 		$this->assertStringContainsString( 'resolves outside its content directory', $this->ctx->log() );
 		$this->assertStringNotContainsString( 'secret', implode( '', array_map( 'file_get_contents', glob( $this->ctx->work() . '/volumes/*' ) ?: array() ) ) );
 	}
@@ -698,7 +700,7 @@ final class PackStepTest extends TestCase {
 		list( $result ) = $this->drive( $this->step() );
 		$this->assertSame( StepResult::DONE, $result->kind );
 		$this->assertSame( array(), $this->packed() );
-		$this->assertSame( array( 'count' => 1, 'listed' => array( $photo ) ), $this->summary()['outside'] );
+		$this->assertSame( array( 'count' => 1, 'listed' => array( $photo ) ), $this->summary()['moved'] );
 	}
 
 	/**
@@ -727,7 +729,7 @@ final class PackStepTest extends TestCase {
 		list( $result ) = $this->drive( $this->step() );
 		$this->assertSame( StepResult::DONE, $result->kind );
 		$this->assertSame( array(), $this->packed() );
-		$this->assertSame( 1, $this->summary()['outside']['count'], 'left out because its root changed' );
+		$this->assertSame( 1, $this->summary()['moved']['count'], 'left out because its root changed' );
 		$this->assertSame( 0, $this->summary()['skipped']['count'], 'not "missing or unreadable"' );
 		$this->assertSame( array( 'count' => 1, 'bytes' => strlen( json_encode( $photo, JSON_UNESCAPED_SLASHES ) ) + 1 ), $this->summary()['left_out'] );
 		$this->assertSame( '"' . $photo . "\"\n", (string) file_get_contents( $this->ctx->work() . '/' . PackStep::LISTS['left_out'] ) );
@@ -755,10 +757,414 @@ final class PackStepTest extends TestCase {
 					'count'  => 1,
 					'listed' => array( $p ),
 				),
-				$this->summary()['outside']
+				$this->summary()['moved']
 			);
 		} finally {
 			unlink( $this->site ); // The link only, before anything removes the sandbox.
+		}
+	}
+
+	/**
+	 * The root is judged for every file, not once a tick: pointed elsewhere after one file of a tick was packed, the
+	 * next file of the same tick is left out ('moved'), not read through the new target. (Found by ExportShiftsTest,
+	 * seed 1: the judgement was once a tick.)
+	 */
+	public function test_a_root_pointed_elsewhere_between_two_files_of_one_tick_leaves_the_rest_out(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'symlinks need privileges on Windows' );
+		}
+		$shared = $this->ctx->root . '/shared/uploads';
+		mkdir( dirname( $shared ), 0700 );
+		rename( $this->site, $shared );
+		symlink( $shared, $this->site );
+		$a = $this->file( 'a.txt', 500, 31 );
+		$b = $this->file( 'b.txt', 500, 32 );
+		$this->index( array( $a, $b ) );
+		$this->scanned_at( $this->site );
+		$other = $this->ctx->root . '/other/uploads';
+		mkdir( $other, 0700, true );
+		file_put_contents( $other . '/b.txt', 'secret b' );
+		$turned = false;
+		$step   = $this->step(
+			function ( string $p ) use ( $a, $other, &$turned ): void {
+				if ( $a === $p && ! $turned ) {
+					rename( $this->site, $this->ctx->root . '/the-link-as-it-was' );
+					symlink( $other, $this->site );
+					$turned = true;
+				}
+			}
+		);
+		list( $result, $ticks ) = $this->drive( $step );
+		$this->assertTrue( $turned );
+		$this->assertSame( 1, $ticks, 'the control: both files in one tick' );
+		$this->assertSame( array( $a ), array_column( $this->packed(), 'p' ) );
+		$this->assertSame(
+			array(
+				'count'  => 1,
+				'listed' => array( $b ),
+			),
+			$this->summary()['moved']
+		);
+		$this->assertStringNotContainsString( 'secret', implode( '', array_map( 'file_get_contents', glob( $this->ctx->work() . '/volumes/*' ) ?: array() ) ) );
+	}
+
+	/**
+	 * A root directory moved aside and another made at the same path (the same real path, the same fingerprint): told
+	 * apart by its identity (device and inode, the scan's root_nodes), before the pack and between two files of a tick.
+	 * (Found by ExportShiftsTest, seed 277.)
+	 */
+	public function test_a_root_directory_replaced_by_another_at_the_same_path_leaves_its_files_out(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows: a directory replaced at the same path cannot be told apart there (a known limit).' );
+		}
+		foreach ( array( 'before the pack', 'between two files of a tick' ) as $when ) {
+			if ( 'between two files of a tick' === $when ) {
+				$this->ctx->remove();
+				$this->set_up();
+			}
+			$a = $this->file( 'a.txt', 500, 33 );
+			$b = $this->file( 'b.txt', 500, 34 );
+			$this->index( array( $a, $b ) );
+			ExportPlan::write(
+				$this->ctx->work(),
+				FileScanStep::SUMMARY,
+				array(
+					'root_ids'   => array( 'wp-content/uploads' => Links::fingerprint( $this->site ) ),
+					'root_nodes' => array( 'wp-content/uploads' => \WPCheckpoint\Files\ScanRoots::node( $this->site ) ),
+				)
+			);
+			$replace = function (): void {
+				rename( $this->site, $this->site . '.aside' );
+				mkdir( $this->site, 0700 );
+				file_put_contents( $this->site . '/a.txt', 'secret a' );
+				file_put_contents( $this->site . '/b.txt', 'secret b' );
+				clearstatcache( true );
+			};
+			$done = false;
+			if ( 'before the pack' === $when ) {
+				$replace();
+				$step = $this->step();
+			} else {
+				$step = $this->step(
+					function ( string $p ) use ( $a, $replace, &$done ): void {
+						if ( $a === $p && ! $done ) {
+							$replace();
+							$done = true;
+						}
+					}
+				);
+			}
+			list( $result, $ticks ) = $this->drive( $step );
+			// The control: the replaced directory has the fingerprint the scan recorded; only its identity tells.
+			$this->assertSame( Links::fingerprint( $this->site ), ExportPlan::read( $this->ctx->work(), FileScanStep::SUMMARY )['root_ids']['wp-content/uploads'], $when );
+			$this->assertNotSame( \WPCheckpoint\Files\ScanRoots::node( $this->site ), ExportPlan::read( $this->ctx->work(), FileScanStep::SUMMARY )['root_nodes']['wp-content/uploads'], $when );
+			$this->assertSame( StepResult::DONE, $result->kind );
+			$want = 'before the pack' === $when ? array( $a, $b ) : array( $b );
+			$this->assertSame( 'before the pack' === $when ? array() : array( $a ), array_column( $this->packed(), 'p' ), $when );
+			$this->assertSame(
+				array(
+					'count'  => count( $want ),
+					'listed' => $want,
+				),
+				$this->summary()['moved'],
+				$when
+			);
+			if ( 'between two files of a tick' === $when ) {
+				$this->assertSame( 1, $ticks, 'the control: both files in one tick' );
+			}
+			$this->assertStringNotContainsString( 'secret', implode( '', array_map( 'file_get_contents', glob( $this->ctx->work() . '/volumes/*' ) ?: array() ) ), $when );
+		}
+	}
+
+	/**
+	 * A root replaced by an empty directory at the same path between two files of a tick: the next file is not found
+	 * where the root leads now, and it is left out because its root changed ('moved'), not taken for gone from the site.
+	 * The root is judged before the missing file is: the stat is taken first, its result read after.
+	 */
+	public function test_a_root_replaced_by_an_empty_directory_within_a_tick_leaves_the_file_out_as_moved_not_gone(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows: a directory replaced at the same path cannot be told apart there (a known limit).' );
+		}
+		$a = $this->file( 'a.txt', 500, 35 );
+		$b = $this->file( 'b.txt', 500, 36 );
+		$this->index( array( $a, $b ) );
+		ExportPlan::write(
+			$this->ctx->work(),
+			FileScanStep::SUMMARY,
+			array(
+				'root_ids'   => array( 'wp-content/uploads' => Links::fingerprint( $this->site ) ),
+				'root_nodes' => array( 'wp-content/uploads' => \WPCheckpoint\Files\ScanRoots::node( $this->site ) ),
+			)
+		);
+		$done = false;
+		$step = $this->step(
+			function ( string $p ) use ( $a, &$done ): void {
+				if ( $a === $p && ! $done ) {
+					rename( $this->site, $this->site . '.aside' );
+					mkdir( $this->site, 0700 );
+					$done = true;
+				}
+			}
+		);
+		list( $result, $ticks ) = $this->drive( $step );
+		$this->assertTrue( $done );
+		$this->assertSame( 1, $ticks, 'the control: both files in one tick' );
+		$this->assertSame( array( $a ), array_column( $this->packed(), 'p' ) );
+		$this->assertSame(
+			array(
+				'count'  => 1,
+				'listed' => array( $b ),
+			),
+			$this->summary()['moved']
+		);
+		$this->assertSame( 0, $this->summary()['skipped']['count'], 'not "missing or unreadable"' );
+	}
+
+	/**
+	 * Between two chunks of one tick, the root of the file in progress pointed at another directory that holds the
+	 * very same file (a hard link: the same device and inode, so the packer's own check cannot tell), or a directory on
+	 * the way replaced by a link outside the root to it: the chunk's own judgement leaves the file out ('moved',
+	 * 'outside'); the packer would have read it on through the handle it holds.
+	 */
+	public function test_between_two_chunks_a_changed_root_is_seen_even_where_the_packer_holds_the_same_file(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'symlinks need privileges on Windows' );
+		}
+		foreach ( array( 'moved', 'outside' ) as $kind ) {
+			$this->ctx->remove();
+			$this->set_up();
+			$shared = $this->ctx->root . '/shared/uploads';
+			mkdir( dirname( $shared ), 0700 );
+			rename( $this->site, $shared );
+			symlink( $shared, $this->site );
+			$p = $this->file( 'sub/big.bin', 3 * self::CHUNK, 37 );
+			$this->index( array( $p ) );
+			$this->scanned_at( $this->site );
+			$other = $this->ctx->root . '/other';
+			mkdir( $other . '/sub', 0700, true );
+			$this->assertTrue( link( $shared . '/sub/big.bin', $other . '/sub/big.bin' ), 'a hard link' );
+			$done = false;
+			$step = $this->step(
+				function ( string $path, int $chunk ) use ( $kind, $shared, $other, &$done ): void {
+					if ( $done || 0 !== $chunk ) {
+						return;
+					}
+					if ( 'moved' === $kind ) {
+						rename( $this->site, $this->ctx->root . '/the-link-as-it-was' );
+						symlink( $other, $this->site );
+					} else {
+						rename( $shared . '/sub', $shared . '/sub.aside' );
+						symlink( $other . '/sub', $shared . '/sub' );
+					}
+					$done = true;
+				}
+			);
+			list( $result, $ticks ) = $this->drive( $step );
+			$this->assertTrue( $done, $kind );
+			$this->assertSame( array(), $this->packed(), $kind );
+			$this->assertSame(
+				array(
+					'count'  => 1,
+					'listed' => array( $p ),
+				),
+				$this->summary()[ $kind ],
+				$kind
+			);
+		}
+	}
+
+	/**
+	 * A file replaced the usual safe way (a copy renamed over it) after the step judged it and before the packer began
+	 * its entry: the packer finds another file (SourceMoved), and the root, judged again, has not changed, so it is the
+	 * file that changed: it is judged again from its line and packed as it is now, and the other files of its directory
+	 * are packed. A file replaced every time is left out after MAX_RESTARTS ('unstable'), still alone. (A review
+	 * finding: SourceMoved was taken for its root changing, and the rest of the group was left out as 'moved'.)
+	 */
+	public function test_a_file_renamed_over_between_its_judgement_and_its_entry_is_packed_again_and_not_its_root_left_out(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows, and a file open for reading cannot be renamed over there.' );
+		}
+		foreach ( array( 'once', 'every time' ) as $how ) {
+			$this->ctx->remove();
+			$this->set_up();
+			$names = array( 'a.txt', 'b.txt', 'c.txt', 'd.txt' );
+			$paths = array();
+			foreach ( $names as $i => $name ) {
+				$paths[] = $this->file( $name, 300, 40 + $i );
+			}
+			$this->index( $paths );
+			ExportPlan::write(
+				$this->ctx->work(),
+				FileScanStep::SUMMARY,
+				array(
+					'root_ids'   => array( 'wp-content/uploads' => Links::fingerprint( $this->site ) ),
+					'root_nodes' => array( 'wp-content/uploads' => \WPCheckpoint\Files\ScanRoots::node( $this->site ) ),
+				)
+			);
+			$step     = $this->step();
+			$replaced = 0;
+			$seam     = new \ReflectionProperty( PackStep::class, 'after_judge' );
+			$seam->setAccessible( true );
+			$seam->setValue(
+				$step,
+				function ( string $p ) use ( $how, &$replaced ): void {
+					if ( 'wp-content/uploads/a.txt' !== $p || ( 'once' === $how && $replaced > 0 ) ) {
+						return;
+					}
+					$copy = $this->site . '/a.txt.new';
+					file_put_contents( $copy, str_repeat( 'N', 300 + ( ++$replaced ) ) );
+					rename( $copy, $this->site . '/a.txt' );
+				}
+			);
+			list( $result ) = $this->drive( $step );
+			$this->assertSame( StepResult::DONE, $result->kind, $how );
+			$summary = $this->summary();
+			$this->assertSame( 0, $summary['moved']['count'], $how . ': its root did not change' );
+			if ( 'once' === $how ) {
+				$this->assertSame( $paths, array_column( $this->packed(), 'p' ), 'every file, the replaced one as it is now' );
+				$this->assertSame( hash( 'sha256', str_repeat( 'N', 301 ) ), $this->packed()[0]['h'] );
+				$this->assertStringContainsString( 'File replaced while it was being packed; starting it over', $this->ctx->log() );
+			} else {
+				$this->assertSame( array_slice( $paths, 1 ), array_column( $this->packed(), 'p' ), 'the others are packed' );
+				$this->assertSame(
+					array(
+						'count'  => 1,
+						'listed' => array( $paths[0] ),
+					),
+					$summary['unstable']
+				);
+				$this->assertSame( PackStep::MAX_RESTARTS + 1, $replaced, 'judged again up to MAX_RESTARTS times' );
+			}
+		}
+	}
+
+	/**
+	 * The same between the judgement before a chunk and the packer of a new tick opening the file again: the packer
+	 * finds another file (SourceMoved), the root has not changed, and the file starts over from its line and is packed
+	 * as it is now; the next file of the directory is packed.
+	 */
+	public function test_a_file_renamed_over_between_the_judgement_of_a_chunk_and_its_open_starts_over(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'No inode on Windows, and a file open for reading cannot be renamed over there.' );
+		}
+		$big   = $this->file( 'big.bin', 3 * self::CHUNK, 45 );
+		$small = $this->file( 'small.txt', 300, 46 );
+		$this->index( array( $big, $small ) );
+		ExportPlan::write(
+			$this->ctx->work(),
+			FileScanStep::SUMMARY,
+			array(
+				'root_ids'   => array( 'wp-content/uploads' => Links::fingerprint( $this->site ) ),
+				'root_nodes' => array( 'wp-content/uploads' => \WPCheckpoint\Files\ScanRoots::node( $this->site ) ),
+			)
+		);
+		$step   = $this->step();
+		$judged = 0;
+		$seam   = new \ReflectionProperty( PackStep::class, 'after_judge' );
+		$seam->setAccessible( true );
+		$seam->setValue(
+			$step,
+			function ( string $p ) use ( $big, &$judged ): void {
+				// The second judgement of big.bin is before its first chunk, read by a packer of its own tick.
+				if ( $big === $p && 2 === ++$judged ) {
+					$copy = $this->site . '/big.bin.new';
+					file_put_contents( $copy, str_repeat( 'N', 3 * self::CHUNK ) );
+					rename( $copy, $this->site . '/big.bin' );
+				}
+			}
+		);
+		$this->ctx->tick = 5.0; // One unit a tick.
+		list( $result )  = $this->drive( $step, array(), 20, 400 );
+		$this->assertSame( StepResult::DONE, $result->kind );
+		$this->assertGreaterThanOrEqual( 2, $judged );
+		$this->assertSame( array( $big, $small ), array_column( $this->packed(), 'p' ) );
+		$this->assertSame( ChunkHasher::hash_chunks( $this->site . '/big.bin', self::CHUNK ), $this->packed()[0]['hc'], 'the file as it is now, whole' );
+		$this->assertSame( 0, $this->summary()['moved']['count'], 'its root did not change' );
+		$this->assertStringContainsString( 'replaced before chunk 1', $this->ctx->log() );
+	}
+
+	/**
+	 * A group WordPress gives another directory at pack time than at the scan is a root changed after the scan: its lines
+	 * are left out ('moved'). The same directory spelled another way (through a link of a parent) is not: compared by
+	 * real path. The control: the path as at the scan packs them.
+	 */
+	public function test_a_group_given_another_path_at_pack_time_than_at_the_scan_leaves_its_files_out(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'symlinks need privileges on Windows' );
+		}
+		$sandbox = Sandbox::make( 'pack-paths' );
+		try {
+			$content = $sandbox . '/site/wp-content';
+			$uploads = $content . '/uploads';
+			mkdir( $uploads, 0700, true );
+			file_put_contents( $uploads . '/a.txt', 'a' );
+			file_put_contents( $uploads . '/b.txt', 'b' );
+			// The same directory spelled through a link of a parent (WP-CLI's --path through "current"), and another
+			// directory holding files of the same names.
+			symlink( $sandbox . '/site', $sandbox . '/current' );
+			mkdir( $sandbox . '/elsewhere/uploads', 0700, true );
+			file_put_contents( $sandbox . '/elsewhere/uploads/a.txt', 'A' );
+			file_put_contents( $sandbox . '/elsewhere/uploads/b.txt', 'B' );
+			foreach ( array( 'as at the scan' => $uploads, 'spelled another way' => $sandbox . '/current/wp-content/uploads', 'another path' => $sandbox . '/elsewhere/uploads' ) as $how => $given ) {
+				$this->ctx->remove();
+				$this->set_up();
+				$lines = array();
+				foreach ( array( 'a.txt', 'b.txt' ) as $name ) {
+					$lines[] = json_encode(
+						array(
+							'p' => 'wp-content/uploads/' . $name,
+							'b' => 1,
+							'm' => filemtime( $uploads . '/' . $name ),
+						),
+						JSON_UNESCAPED_SLASHES
+					);
+				}
+				file_put_contents( $this->ctx->work() . '/files.index.jsonl', implode( "\n", $lines ) . "\n" );
+				ExportPlan::write(
+					$this->ctx->work(),
+					FileScanStep::SUMMARY,
+					array(
+						'layout'        => 'canonical',
+						'root_ids'      => array( 'wp-content/uploads' => Links::fingerprint( $uploads ) ),
+						'group_sources' => array( 'uploads' => $uploads ),
+					)
+				);
+				$dirs = array(
+					'abspath'       => $sandbox . '/site/',
+					'content'       => $content,
+					'other-content' => $content,
+					'plugins'       => $content . '/plugins',
+					'themes'        => $content . '/themes',
+					'mu-plugins'    => $content . '/mu-plugins',
+					'uploads'       => $given,
+				);
+				$step = PackStep::in_directories(
+					static function () use ( $dirs ): array {
+						return $dirs;
+					},
+					$this->options(),
+					self::CHUNK
+				);
+				list( $result ) = $this->drive( $step );
+				$this->assertSame( StepResult::DONE, $result->kind, $how );
+				if ( 'another path' !== $how ) {
+					// The control, and one directory given in two spellings (a review finding: compared as written).
+					$this->assertSame( array( 'wp-content/uploads/a.txt', 'wp-content/uploads/b.txt' ), array_column( $this->packed(), 'p' ), $how . ': packed' );
+					$this->assertSame( 0, $this->summary()['moved']['count'], $how );
+				} else {
+					$this->assertSame( array(), $this->packed(), $how );
+					$this->assertSame(
+						array(
+							'count'  => 2,
+							'listed' => array( 'wp-content/uploads/a.txt', 'wp-content/uploads/b.txt' ),
+						),
+						$this->summary()['moved'],
+						$how
+					);
+				}
+			}
+		} finally {
+			Sandbox::remove( $sandbox );
 		}
 	}
 
@@ -780,7 +1186,7 @@ final class PackStepTest extends TestCase {
 		list( $result ) = $this->drive( new PackStep( $only_content, $this->options(), self::CHUNK ) );
 		$this->assertSame( StepResult::DONE, $result->kind );
 		$this->assertSame( array(), $this->packed() );
-		$this->assertSame( array( 'count' => 1, 'listed' => array( $photo ) ), $this->summary()['outside'] );
+		$this->assertSame( array( 'count' => 1, 'listed' => array( $photo ) ), $this->summary()['moved'] );
 		$this->assertStringContainsString( 'File left out: its content directory changed after the scan', $this->ctx->log() );
 	}
 
@@ -880,7 +1286,7 @@ final class PackStepTest extends TestCase {
 		list( $result ) = $this->drive( new PackStep( $roots, $this->options(), self::CHUNK ) );
 		$this->assertSame( StepResult::DONE, $result->kind );
 		$this->assertSame( array(), $this->packed() );
-		$this->assertSame( 1, $this->summary()['outside']['count'] );
+		$this->assertSame( 1, $this->summary()['moved']['count'] );
 	}
 
 	public function test_listed_paths_stop_at_the_cap_while_the_count_and_the_warning_go_on(): void {
@@ -1008,6 +1414,72 @@ final class PackStepTest extends TestCase {
 		fclose( $in );
 		fclose( $out );
 		$this->assertSame( ChunkHasher::hash_chunks( $copy, self::CHUNK ), $packed[1]['hc'] );
+	}
+
+	/**
+	 * A file already being finished as it is (past MAX_RESTARTS) and then replaced by writing a copy and renaming it over
+	 * the path, between two chunks: the next tick's packer opens the path again. The rest of the entry must not come
+	 * from the other file: the file is left out ('unstable'), not packed as the first chunks of one file and the last
+	 * of another. Before the stat check and the packer's own (device and inode) covered this phase, it was packed so,
+	 * with only the "may be inconsistent" warning; the failure message says which chunks came from which file.
+	 */
+	public function test_a_file_renamed_over_while_it_is_finished_as_it_is_is_left_out_not_packed_from_two_files(): void {
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			$this->markTestSkipped( 'A file open for reading cannot be renamed over on Windows (access denied), and there is no inode to tell the files apart.' );
+		}
+		$p = $this->file( 'rot.bin', 3 * self::CHUNK, 25 );
+		$this->index( array( $p ) );
+		$abs     = $this->site . '/rot.bin';
+		$zero    = 0;
+		$swapped = false;
+		$old     = array();
+		$new     = array();
+		$step    = $this->step(
+			function ( string $path, int $chunk ) use ( $abs, &$zero, &$swapped, &$old, &$new ): void {
+				if ( 0 === $chunk && ++$zero <= PackStep::MAX_RESTARTS + 1 ) {
+					// Grown before every attempt up to the last restart: the file is then finished as it is.
+					file_put_contents( $abs, str_repeat( 'g', 10 ), FILE_APPEND );
+					touch( $abs, time() + 100 + $zero );
+					clearstatcache( true, $abs );
+					return;
+				}
+				if ( ! $swapped && 1 === $chunk && $zero > PackStep::MAX_RESTARTS + 1 ) {
+					// The attempt that finishes it as it is: after its second chunk, a copy of the same size and second,
+					// other content, renamed over the path (an editor's or a deploy's save).
+					$old  = ChunkHasher::hash_chunks( $abs, self::CHUNK );
+					$copy = $abs . '.new';
+					clearstatcache( true, $abs );
+					file_put_contents( $copy, str_repeat( 'N', (int) filesize( $abs ) ) );
+					touch( $copy, (int) filemtime( $abs ) );
+					rename( $copy, $abs );
+					clearstatcache( true, $abs );
+					$new     = ChunkHasher::hash_chunks( $abs, self::CHUNK );
+					$swapped = true;
+				}
+			}
+		);
+		// One unit a tick: the chunk after the swap is read by another tick's packer, which opens the path again.
+		$this->ctx->tick = 5.0;
+		list( $result )  = $this->drive( $step, array(), 20, 400 );
+		$this->assertSame( StepResult::DONE, $result->kind );
+		$this->assertTrue( $swapped, 'the swap happened while the file was being finished as it is' );
+		$this->assertSame( 1, substr_count( $this->ctx->log(), 'packed as it is now' ), 'it was being finished as it is' );
+		$packed = $this->packed();
+		$from   = array();
+		foreach ( isset( $packed[0]['hc'] ) ? $packed[0]['hc'] : array() as $i => $h ) {
+			$from[] = ( $old[ $i ] ?? null ) === $h ? 'old' : ( ( $new[ $i ] ?? null ) === $h ? 'new' : 'neither' );
+		}
+		$this->assertSame( array(), array_column( $packed, 'p' ), 'not packed; its chunks came from: ' . implode( ', ', $from ) );
+		$summary = $this->summary();
+		$this->assertSame(
+			array(
+				'count'  => 1,
+				'listed' => array( 'wp-content/uploads/rot.bin' ),
+			),
+			$summary['unstable']
+		);
+		$this->assertSame( 0, $summary['changed']['count'], 'not counted as packed with a warning' );
+		$this->assertStringContainsString( 'File changed again while it was being packed as it was; left out', $this->ctx->log() );
 	}
 
 	/**

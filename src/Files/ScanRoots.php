@@ -89,7 +89,7 @@ final class ScanRoots {
 		$refused = array();
 		$links   = array();
 		foreach ( $chosen as $group => $path ) {
-			$real[ $group ] = Links::key( $path );
+			$real[ $group ] = self::place( $path ); // As Links::key(); a path not there by its nearest ancestor that is.
 			$verdict        = Links::root_verdict( $path, $abspath, $storage, null, 'other-content' === $group ? array() : array( $content ) );
 			if ( '' !== $verdict['refusal'] ) {
 				$refused[ $group ] = true;
@@ -171,17 +171,19 @@ final class ScanRoots {
 						$root['own'][] = $own;
 					}
 				}
-				$apart = array_map( array( Links::class, 'key' ), array_merge( $root['skip'], $root['also_skip'] ) );
+				// By place(), not by Links::key(): a path that is not there would be compared as written, and one site
+				// given in two spellings (a web request, WP-CLI) would have this entry in one resolution and not the other.
+				$apart = array_map( array( self::class, 'place' ), array_map( 'strval', array_merge( $root['skip'], $root['also_skip'] ) ) );
 				foreach ( self::GROUPS as $named ) {
 					if ( 'other-content' === $named ) {
 						continue;
 					}
 					$there = $path . '/' . $named;
 					$own   = rtrim( Paths::normalize( (string) $dirs[ $named ] ), '/' );
-					if ( '' !== $own && Links::key( $there ) === Links::key( $own ) ) {
+					if ( '' !== $own && self::place( $there ) === self::place( $own ) ) {
 						continue; // The group's own directory.
 					}
-					if ( in_array( Links::key( $there ), $apart, true ) ) {
+					if ( in_array( self::place( $there ), $apart, true ) ) {
 						continue; // Another group's directory under this name: skipped as that, and nothing of it is at this path.
 					}
 					$root['collide'][] = $there;
@@ -196,17 +198,7 @@ final class ScanRoots {
 			if ( ! isset( $marks[ $group ] ) ) {
 				continue;
 			}
-			$roots[] = array(
-				'group'     => $group,
-				'path'      => rtrim( Paths::normalize( (string) $dirs[ $group ] ), '/' ),
-				'prefix'    => self::prefix( $group ),
-				'skip'      => array(),
-				'also_skip' => array(),
-				'collide'   => array(),
-				'hold'      => array(),
-				'refuse'    => '',
-				'mark'      => $marks[ $group ],
-			);
+			$roots[] = self::mark_root( $group, (string) $dirs[ $group ], $marks[ $group ] );
 		}
 		return array(
 			'roots'    => $roots,
@@ -214,6 +206,238 @@ final class ScanRoots {
 			'sources'  => $sources,
 			'warnings' => $warnings,
 		);
+	}
+
+	/**
+	 * The root of a group with no directory to scan: the scan comes to it, enters nothing, and records its conclusion.
+	 *
+	 * @param string                                             $group  Group.
+	 * @param string                                             $path   The group's path as given.
+	 * @param array{state: string, reason: string, record: bool} $judged Its conclusion.
+	 * @return array{group: string, path: string, prefix: string, skip: string[], also_skip: string[], collide: string[], hold: string[], refuse: string, mark: array{state: string, reason: string, record: bool}}
+	 */
+	private static function mark_root( string $group, string $path, array $judged ): array {
+		return array(
+			'group'     => $group,
+			'path'      => rtrim( Paths::normalize( $path ), '/' ),
+			'prefix'    => self::prefix( $group ),
+			'skip'      => array(),
+			'also_skip' => array(),
+			'collide'   => array(),
+			'hold'      => array(),
+			'refuse'    => '',
+			'mark'      => $judged,
+		);
+	}
+
+	/**
+	 * The roots of resolve_dirs() with some chosen groups held out of the scan as kept changing (a scan that started
+	 * over MAX_RESCANS times, Jobs\FileScanStep): each is resolved as a group not chosen, at the path recorded for it
+	 * (whatever its path is now: what it is there no longer moves the other roots), and gets a mark root that records
+	 * it as not read, for REASON_KEPT_CHANGING, its prefix among the entries that could not be read.
+	 *
+	 * @param array<string, string> $dirs        Directories (as resolve_dirs()).
+	 * @param string[]              $groups      Content groups chosen.
+	 * @param string                $storage_dir The plugin's storage directory.
+	 * @param array<string, string> $held        Group => the path recorded for it.
+	 * @return array{roots: array<int, array<string, mixed>>, warnings: string[], states: array<string, string>, sources: array<string, string>}
+	 */
+	public static function resolve_held( array $dirs, array $groups, string $storage_dir, array $held ): array {
+		$held = array_intersect_key( $held, array_flip( $groups ) );
+		foreach ( $held as $group => $path ) {
+			$dirs[ $group ] = $path;
+		}
+		$resolved = self::resolve_dirs( $dirs, array_values( array_diff( $groups, array_keys( $held ) ) ), $storage_dir );
+		foreach ( self::GROUPS as $group ) {
+			if ( ! isset( $held[ $group ] ) ) {
+				continue;
+			}
+			$judged                       = self::judged( self::UNREAD, Completeness::REASON_KEPT_CHANGING );
+			$resolved['roots'][]          = self::mark_root( $group, $held[ $group ], $judged );
+			$resolved['states'][ $group ] = self::UNREAD;
+			$resolved['warnings'][]       = self::judged_text( $group, $judged );
+			$path                         = rtrim( Paths::normalize( $held[ $group ] ), '/' );
+			if ( '' !== $path ) {
+				$resolved['sources'][ $group ] = $path;
+			}
+		}
+		return $resolved;
+	}
+
+	/**
+	 * What a resolution is made of, to tell whether the next one is the same (Jobs\FileScanStep compares them on every
+	 * tick of a scan). Every path is compared by where it is (place()), not by how it is spelled. 'groups': each chosen
+	 * group's own: the place of its path, where that path finally leads (Links::fingerprint()), whether the path given
+	 * is a link, its directory's identity (node()), and the conclusion of its mark root if it has one; a group held out
+	 * (resolve_held()) by its recorded path alone, as written: it is not listed, so where that path leads now changes
+	 * nothing of the scan (what it changes of the other roots is in their own resolution, below). 'context': the
+	 * content, WordPress and storage directories by place and identity (not whether the path given is a link: the
+	 * WordPress directory is a "current" link in one spelling only), the groups chosen and the paths of the ones not.
+	 * 'whole': all of it with every root as resolved, its paths by place: two resolutions with one 'whole' give the
+	 * same roots.
+	 *
+	 * @param array{roots: array<int, array<string, mixed>>} $resolved    A resolution.
+	 * @param array<string, string>                          $dirs        The directories it was made from.
+	 * @param string[]                                       $groups      The groups chosen.
+	 * @param string                                         $storage_dir The storage directory.
+	 * @param array<string, string>                          $held        The groups held out (group => recorded path).
+	 * @return array{groups: array<string, string>, context: string, whole: string}
+	 */
+	public static function signature( array $resolved, array $dirs, array $groups, string $storage_dir, array $held = array() ): array {
+		clearstatcache( true ); // A link pointed elsewhere in this process is seen (the realpath cache would not).
+		// Every path by its place(): one directory spelled two ways (a web request and WP-CLI) is not a change.
+		$at       = static function ( string $path ): array {
+			$path = rtrim( Paths::normalize( $path ), '/' );
+			return array( self::place( $path ), '' === $path ? '' : Links::fingerprint( $path ), '' !== $path && is_link( $path ), self::node( $path ) );
+		};
+		$own      = array();
+		$roots    = array();
+		$recorded = array();
+		foreach ( $held as $path ) {
+			$recorded[] = rtrim( Paths::normalize( (string) $path ), '/' );
+		}
+		foreach ( $resolved['roots'] as $root ) {
+			$group = (string) $root['group'];
+			$kept  = isset( $held[ $group ] ) && isset( $root['mark'] );
+			// A held group's mark root: by its path, not by what is there now.
+			$here    = $kept ? array( rtrim( Paths::normalize( (string) $root['path'] ), '/' ) ) : $at( (string) $root['path'] );
+			$roots[] = array( self::placed( $root, $recorded ), $here );
+			if ( in_array( $group, $groups, true ) ) {
+				$own[ $group ] = self::digest( array( $kept ? array( rtrim( Paths::normalize( (string) $held[ $group ] ), '/' ) ) : $at( (string) ( $dirs[ $group ] ?? '' ) ), $root['mark'] ?? null ) );
+			}
+		}
+		ksort( $own ); // Every chosen group has a root: one to scan, or a mark root (merged, absent, held, not read).
+		$others = array();
+		foreach ( self::GROUPS as $group ) {
+			if ( ! in_array( $group, $groups, true ) ) {
+				$others[ $group ] = $at( (string) ( $dirs[ $group ] ?? '' ) );
+			}
+		}
+		// The content, WordPress and storage directories by where they are and which directory is there; whether the
+		// path given is a link is not compared (the WordPress directory is a "current" link in one spelling only).
+		$where   = static function ( string $path ): array {
+			return array( self::place( $path ), self::node( rtrim( Paths::normalize( $path ), '/' ) ) );
+		};
+		$context = self::digest( array( $where( (string) ( $dirs['content'] ?? '' ) ), $where( (string) ( $dirs['abspath'] ?? '' ) ), $where( $storage_dir ), array_values( $groups ), $others ) );
+		return array(
+			'groups'  => $own,
+			'context' => $context,
+			'whole'   => self::digest( array( $roots, $context ) ),
+		);
+	}
+
+	/**
+	 * Where a path is, whatever way it is spelled: its real path (Links::key()); for a path that does not resolve (a
+	 * group directory that is not there), the real path of its nearest ancestor that does, with the rest as written;
+	 * as written when none does (then two spellings differ: the direction of "changed"); '' stays ''. The WordPress
+	 * directory is given resolved in a web request (__DIR__) and as written in WP-CLI (--path, through a "current"
+	 * link), so one site gives one directory two spellings; compared as written, a scan would start over at every
+	 * switch between the two.
+	 *
+	 * @param string $path Path.
+	 * @return string
+	 */
+	public static function place( string $path ): string {
+		$path = rtrim( Paths::normalize( $path ), '/' );
+		if ( '' === $path ) {
+			return '';
+		}
+		if ( 1 === preg_match( '/\A[A-Za-z]:\z/', $path ) ) {
+			$path .= '/'; // A drive's root: "C:" alone is the drive's current directory.
+		}
+		$rest = '';
+		$at   = $path;
+		while ( false === Paths::real( '' === $at ? '/' : $at ) ) {
+			$cut = strrpos( $at, '/' );
+			// No ancestor resolves: the root of the file system, of a drive, or of a network share (//host, //host/share).
+			if ( false === $cut || $cut <= 1 || ':' === substr( $at, $cut - 1, 1 ) || 1 === preg_match( '#\A//[^/]+(?:/[^/]+)?\z#', $at ) ) {
+				return Links::key( $path, false );
+			}
+			$rest = substr( $at, $cut ) . $rest;
+			$at   = substr( $at, 0, $cut );
+		}
+		$key = Links::key( '' === $at ? '/' : $at ) . $rest;
+		return Paths::is_windows() ? strtolower( $key ) : $key;
+	}
+
+	/**
+	 * A resolved root with every path in it given as its place(), for the signature; the recorded path of a group held
+	 * out (in another root's paths to skip) as it is written: what is there now is not listed, so where it leads does
+	 * not start the scan over.
+	 *
+	 * @param array<string, mixed> $root Root.
+	 * @param string[]             $held The recorded paths of the groups held out, normalized.
+	 * @return array<string, mixed>
+	 */
+	private static function placed( array $root, array $held ): array {
+		$place = static function ( string $path ) use ( $held ): string {
+			$written = rtrim( Paths::normalize( $path ), '/' );
+			return in_array( $written, $held, true ) ? $written : self::place( $path );
+		};
+		foreach ( array( 'path', 'skip', 'also_skip', 'collide', 'hold', 'own' ) as $key ) {
+			if ( ! isset( $root[ $key ] ) ) {
+				continue;
+			}
+			$root[ $key ] = is_array( $root[ $key ] ) ? array_map( $place, array_map( 'strval', $root[ $key ] ) ) : $place( (string) $root[ $key ] );
+		}
+		return $root;
+	}
+
+	/**
+	 * Which directory (or file) a path leads to, by identity: the device and inode stat() gives through it ('' when it
+	 * cannot be looked at, or the platform gives no inode). A directory replaced by another at the same path (moved
+	 * aside, a new one made in its place) has the same real path and another node.
+	 *
+	 * @param string $path Path.
+	 * @return string
+	 */
+	public static function node( string $path ): string {
+		if ( '' === $path ) {
+			return '';
+		}
+		clearstatcache( true, $path );
+		$stat = @stat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
+		return false === $stat || 0 === (int) $stat['ino'] ? '' : (int) $stat['dev'] . ':' . (int) $stat['ino'];
+	}
+
+	/**
+	 * A hash of a value of strings, integers, booleans, null and arrays of them, by their exact bytes (a path that is
+	 * not valid UTF-8 included, which JSON would refuse or replace): each value tagged with its type, each string and
+	 * each array with its length, each key with its own.
+	 *
+	 * @param mixed $value Value.
+	 * @return string
+	 */
+	private static function digest( $value ): string {
+		$encode = static function ( $value ) use ( &$encode ): string {
+			if ( is_array( $value ) ) {
+				$out = 'a' . count( $value ) . '{';
+				foreach ( $value as $key => $item ) {
+					$out .= $encode( $key ) . $encode( $item );
+				}
+				return $out . '}';
+			}
+			if ( is_string( $value ) ) {
+				return 's' . strlen( $value ) . ':' . $value;
+			}
+			if ( is_int( $value ) ) {
+				return 'i' . $value . ';';
+			}
+			if ( is_bool( $value ) ) {
+				return $value ? 't' : 'f';
+			}
+			return 'n';
+		};
+		return hash( 'sha256', $encode( $value ) );
+	}
+
+	/**
+	 * The site's directories as WordPress reports them (abspath, content and each of GROUPS): what resolve() resolves.
+	 *
+	 * @return array<string, string>
+	 */
+	public static function directories(): array {
+		return self::wordpress_directories();
 	}
 
 	/**
@@ -228,7 +452,7 @@ final class ScanRoots {
 		return array(
 			'state'  => $state,
 			'reason' => $reason,
-			'record' => Completeness::REASON_CANNOT_BE_READ === $reason,
+			'record' => Completeness::REASON_CANNOT_BE_READ === $reason || Completeness::REASON_KEPT_CHANGING === $reason,
 		);
 	}
 
@@ -307,6 +531,8 @@ final class ScanRoots {
 				return 'The directory of the "' . $group . '" group (or where it leads) cannot be looked at and was not backed up.';
 			case Completeness::REASON_NOT_A_DIRECTORY:
 				return 'The path of the "' . $group . '" group is not a directory (a file, or a link to something that is not a directory) and was not backed up.';
+			case Completeness::REASON_KEPT_CHANGING:
+				return 'The directory of the "' . $group . '" group (or where it leads) kept changing while the backup listed the files, and was not backed up.';
 			default:
 				return 'The directory of the "' . $group . '" group does not exist and was not backed up.';
 		}

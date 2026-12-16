@@ -256,15 +256,21 @@ final class Packer {
 	 * and opens explicitly. Nothing is sealed or created here, and nothing
 	 * of the file is copied yet.
 	 *
-	 * @param string $source     Absolute path of the file to add.
-	 * @param string $entry_path Path inside the archive (forward slashes, relative).
-	 * @param int    $mtime      Modification time to record.
+	 * The device and inode stat() gives the source here are kept with the entry, and every open of the source is held
+	 * to them (open_source()): a directory on the way to it replaced since is caught there, not read through.
+	 *
+	 * @param string                         $source     Absolute path of the file to add.
+	 * @param string                         $entry_path Path inside the archive (forward slashes, relative).
+	 * @param int                            $mtime      Modification time to record.
+	 * @param array{dev: int, ino: int}|null $identity The file the caller checked (its stat()), or null: the source
+	 *                                                 must be that file here too.
 	 * @return void
 	 * @throws \RuntimeException When an entry is already open, no volume is open or the path is invalid.
 	 * @throws SourceGone When the file is missing or cannot be read.
+	 * @throws SourceMoved When the file at the path is not the one the caller checked.
 	 * @throws SealRequired When the open volume cannot take the entry (seal it and open the next one first).
 	 */
-	public function add_entry( string $source, string $entry_path, int $mtime ): void {
+	public function add_entry( string $source, string $entry_path, int $mtime, $identity = null ): void {
 		if ( $this->has_open_entry() ) {
 			throw new \RuntimeException( 'An entry is still in progress.' );
 		}
@@ -277,9 +283,13 @@ final class Packer {
 			// would refuse it only after the header and the data were written, failing the whole export.
 			throw new \RuntimeException( 'Invalid entry path: not valid UTF-8.' );
 		}
+		clearstatcache( true, $source );
 		$stats = @stat( $source ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- reported below.
 		if ( false === $stats || ! is_file( $source ) || ! is_readable( $source ) ) {
 			throw new SourceGone( 'The source file is missing or cannot be read.' );
+		}
+		if ( is_array( $identity ) && ! self::same_file( $stats, (int) $identity['dev'], (int) $identity['ino'] ) ) {
+			throw new SourceMoved( 'The source file is not the file that was checked.' );
 		}
 		$size = (int) $stats['size'];
 		if ( $size > self::max_entry_bytes() ) {
@@ -287,7 +297,23 @@ final class Packer {
 		}
 		$this->assert_room( $size, ! empty( $this->state['prepared'] ) && in_array( $entry_path, self::SUMMARY_ENTRIES, true ) );
 		$method = $this->options['can_deflate'] && $size <= $this->options['deflate_max_bytes'] && $size > 0 ? ZipFormat::METHOD_DEFLATE : ZipFormat::METHOD_STORE;
-		$this->begin_entry( $entry_path, $mtime, $method, $size, $source );
+		$this->begin_entry( $entry_path, $mtime, $method, $size, $source, (int) $stats['dev'], (int) $stats['ino'] );
+	}
+
+	/**
+	 * Whether a stat() or fstat() is of the file with this device and inode. A platform that gives no inode (0,
+	 * Windows) cannot tell: then true, as before the check was made.
+	 *
+	 * @param array<int|string, int> $stat stat() or fstat().
+	 * @param int                    $dev  Device.
+	 * @param int                    $ino  Inode (0: not known).
+	 * @return bool
+	 */
+	private static function same_file( array $stat, int $dev, int $ino ): bool {
+		if ( 0 === $ino || 0 === (int) $stat['ino'] ) {
+			return true;
+		}
+		return (int) $stat['dev'] === $dev && (int) $stat['ino'] === $ino;
 	}
 
 	/**
@@ -1040,9 +1066,11 @@ final class Packer {
 	 * @param int    $method     Method.
 	 * @param int    $size       Source size.
 	 * @param string $source     Source path.
+	 * @param int    $dev        Device of the source as stat() gave it (0: not known).
+	 * @param int    $ino        Inode of the source as stat() gave it (0: the platform gives none).
 	 * @return void
 	 */
-	private function begin_entry( string $entry_path, int $mtime, int $method, int $size, string $source ): void {
+	private function begin_entry( string $entry_path, int $mtime, int $method, int $size, string $source, int $dev = 0, int $ino = 0 ): void {
 		$this->open_volume_handle();
 		$offset = (int) $this->state['volume']['bytes'];
 		$zip64  = $size >= $this->options['zip64_threshold'] || $offset >= $this->options['zip64_threshold'];
@@ -1052,6 +1080,9 @@ final class Packer {
 		$this->state['entry'] = array(
 			'name'          => $entry_path,
 			'source'        => $source,
+			// The file the entry was begun with (stat() at add_entry()): every open of the source is held to it.
+			'dev'           => $dev,
+			'ino'           => $ino,
 			'size'          => $size,
 			'mtime'         => $mtime,
 			'method'        => $method,
@@ -1291,6 +1322,13 @@ final class Packer {
 		$handle = @fopen( $entry['source'], 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- a warning would put the path into the error log; failure is thrown.
 		if ( false === $handle ) {
 			throw new SourceGone( 'The source file is missing or cannot be read.' );
+		}
+		// The file opened, by the handle: the one the entry was begun with, or nothing of it is read. A directory on the
+		// way to the path replaced between a check and this open leads to another file.
+		$opened = fstat( $handle );
+		if ( false === $opened || ! self::same_file( $opened, (int) ( $entry['dev'] ?? 0 ), (int) ( $entry['ino'] ?? 0 ) ) ) {
+			fclose( $handle );
+			throw new SourceMoved( 'The source file is not the file the entry was begun with.' );
 		}
 		$this->source = $handle;
 	}

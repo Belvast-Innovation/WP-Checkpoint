@@ -168,6 +168,14 @@ final class FileScanner {
 	private $skip_keys = array();
 
 	/**
+	 * Entries a unit handles at most: UNIT_ENTRIES, or the 'unit_entries' option (tests: units smaller than a site's
+	 * directories, so a scan of a few files spans many units and ticks).
+	 *
+	 * @var int
+	 */
+	private $unit;
+
+	/**
 	 * Per root, once known this request: its real path as a comparison key ('' when it does not resolve).
 	 *
 	 * @var array<int, string>
@@ -181,7 +189,7 @@ final class FileScanner {
 	 * @param Exclusions                                                                                                                                                                                                             $exclusions Exclusions.
 	 * @param int                                                                                                                                                                                                                    $int_size   PHP_INT_SIZE of the platform.
 	 * @param int                                                                                                                                                                                                                    $chunk_bytes Content chunk size (bounds the largest indexable file).
-	 * @param array{abspath?: string, mask?: callable, link_state?: callable, probed?: callable, root_base?: callable, lists?: callable}                                                                                             $options    'lists': function( string $list, string $p ): void, called with every entry not in the backup, by list (see $lists);
+	 * @param array{abspath?: string, mask?: callable, link_state?: callable, probed?: callable, root_base?: callable, lists?: callable, unit_entries?: int}                                                                         $options    'lists': function( string $list, string $p ): void, called with every entry not in the backup, by list (see $lists); 'unit_entries': see $unit;
 	 *                                                                                                                                                                                                                                           'abspath': the WordPress directory ('' refuses every root that is a link);
 	 *                                                                                                                                                                                                  'mask': function( string $path ): string for the target of a followed root (without it the
 	 *                                                                                                                                                                                                  target is not shown); 'link_state': the link test (Links::state()); 'probed': whether a link
@@ -253,6 +261,7 @@ final class FileScanner {
 		$this->probed     = isset( $options['probed'] ) && is_callable( $options['probed'] ) ? $options['probed'] : array( Links::class, 'only_probed' );
 		$this->root_base  = isset( $options['root_base'] ) && is_callable( $options['root_base'] ) ? $options['root_base'] : array( Links::class, 'key' );
 		$this->lists      = isset( $options['lists'] ) && is_callable( $options['lists'] ) ? $options['lists'] : null;
+		$this->unit       = isset( $options['unit_entries'] ) ? max( 1, (int) $options['unit_entries'] ) : self::UNIT_ENTRIES;
 	}
 
 	/**
@@ -326,7 +335,7 @@ final class FileScanner {
 		}
 		$handled        = 0;
 		$this->listings = array(); // A unit's own: a listing made in an earlier unit may be out of date.
-		while ( $handled < self::UNIT_ENTRIES ) {
+		while ( $handled < $this->unit ) {
 			if ( array() === $state['stack'] ) {
 				if ( (int) $state['root'] >= count( $this->roots ) ) {
 					$state['done'] = true;
@@ -390,7 +399,7 @@ final class FileScanner {
 					$entered          = true;
 					break;
 				}
-				if ( $handled >= self::UNIT_ENTRIES ) {
+				if ( $handled >= $this->unit ) {
 					return $state;
 				}
 			}
@@ -448,6 +457,9 @@ final class FileScanner {
 		}
 		// Where the root leads, for the pack step to see whether it still leads there (a hash, not a path).
 		$state['root_ids'][ $root['prefix'] ] = Links::fingerprint( $root['path'] );
+		// And which directory that is (ScanRoots::node()): one replaced by another at the same path leads to the same
+		// real path.
+		$state['root_nodes'][ $root['prefix'] ] = ScanRoots::node( $root['path'] );
 		// The group whose files are listed under this prefix, for the manifest step to count each group's files.
 		$state['root_groups'][ $root['prefix'] ] = $root['group'];
 		// Not read yet: listed when its own directory has been (scan_unit()).
@@ -713,11 +725,12 @@ final class FileScanner {
 	/**
 	 * Name a group whose own directory could not be read (once).
 	 *
-	 * @param array<string, mixed> $state State (updated).
-	 * @param string               $group Group.
+	 * @param array<string, mixed> $state  State (updated).
+	 * @param string               $group  Group.
+	 * @param string               $reason Why (REASON_CANNOT_BE_READ, or REASON_KEPT_CHANGING for a group held out).
 	 * @return void
 	 */
-	private function unread_root( array &$state, string $group ): void {
+	private function unread_root( array &$state, string $group, string $reason = Completeness::REASON_CANNOT_BE_READ ): void {
 		// A scan a version before this began has no place for it in its state yet.
 		$roots = isset( $state['unread_roots'] ) && is_array( $state['unread_roots'] ) ? $state['unread_roots'] : array();
 		if ( ! in_array( $group, $roots, true ) ) {
@@ -725,7 +738,7 @@ final class FileScanner {
 		}
 		$state['unread_roots']            = $roots;
 		$state['group_states'][ $group ]  = ScanRoots::UNREAD;
-		$state['group_reasons'][ $group ] = Completeness::REASON_CANNOT_BE_READ;
+		$state['group_reasons'][ $group ] = $reason;
 	}
 
 	/**
@@ -759,7 +772,7 @@ final class FileScanner {
 		$group = (string) $root['group'];
 		if ( $judged['record'] ) {
 			$this->record( $state, 'unreadable', (string) $root['prefix'] );
-			$this->unread_root( $state, $group );
+			$this->unread_root( $state, $group, $judged['reason'] );
 			return;
 		}
 		$state['group_states'][ $group ] = $judged['state'];

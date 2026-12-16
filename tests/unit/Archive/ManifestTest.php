@@ -265,6 +265,16 @@ final class ManifestTest extends TestCase {
 		$this->assertSame( $out, Manifest::from_json( $out )->to_json(), 'stable' );
 		$this->assertTrue( $this->schema_accepts( $out ) );
 
+		// A group held out because its directory kept changing: the reason read back as written, the schema and the
+		// reader agree, and the backup is incomplete for it (the code counts), with its prefix among the unread.
+		$held = Manifest::from_json( (string) file_get_contents( self::FIXTURES . '/valid/group_kept_changing.json' ) );
+		$this->assertSame( array( 'uploads' => 'kept-changing', 'mu-plugins' => 'merged' ), $held->group_reasons_declared() );
+		$this->assertTrue( $this->schema_accepts( $held->to_json() ) );
+		$this->assertSame( $held->to_json(), Manifest::from_json( $held->to_json() )->to_json(), 'stable' );
+		$said = \WPCheckpoint\Archive\Completeness::of( $held );
+		$this->assertFalse( $said['complete'] );
+		$this->assertSame( array( 'uploads' => 'kept-changing' ), $said['groups'], 'counted; merged is not' );
+
 		// The control: a manifest without them says none.
 		$base = Manifest::from_json( (string) file_get_contents( self::FIXTURES . '/valid/group_states_of_each_kind.json' ) );
 		$this->assertSame( array(), $base->group_reasons_declared() );
