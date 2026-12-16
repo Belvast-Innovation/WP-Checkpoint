@@ -1979,7 +1979,11 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$files = self::backup_files();
 		// As the export lists them (FileScanner::shown()), and one this site positively does not have.
 		$shown = array( 'wp-content/uploads/report?.pdf', "wp-content/uploads/caf\u{FFFD}.txt" );
-		$lists = array( 'left_out' => array( array_merge( $shown, array( 'wp-content/uploads/never-there.txt' ) ) ) );
+		$lists = array(
+			'left_out' => array( array_merge( $shown, array( 'wp-content/uploads/never-there.txt' ) ) ),
+			// The other lists name entries as they are: a "?" there is the name's own, and a name this site lacks.
+			'unread'   => array( array( 'wp-content/uploads/really?.txt' ) ),
+		);
 		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
 		$job   = $this->restore( $base );
 		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
