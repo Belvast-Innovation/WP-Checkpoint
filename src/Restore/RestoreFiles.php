@@ -45,6 +45,11 @@ defined( 'ABSPATH' ) || exit;
  *   this site's directory holds some, and how many paths of the backup
  *   belong to no group, written whole by the files preflight before it asks
  *   about them; the question names this file.
+ * - MISSING: the paths the backup's manifest says are not in it (its files.unread, files.left_out and files.not_held)
+ *   that the restore would leave missing from this site: in a content directory it replaces (one JSON line each,
+ *   with the group and the list it came from, appended under a committed length by the files preflight).
+ * - MISSING_ASKED: which groups the question about those paths counts, how many paths, and how many the manifest
+ *   does not name; written whole by the files preflight before it asks; the question names this file.
  * - SOURCES: what the check checked (each volume's size and modification
  *   time, the depth), to judge a later hash mismatch by.
  * - STAGE_PLAN: which of the backup's plugin directories are this plugin
@@ -100,6 +105,8 @@ final class RestoreFiles {
 
 	const OTHER_ENTRIES = 'restore-other-entries.jsonl';
 	const EMPTY_GROUPS  = 'restore-empty-groups.json';
+	const MISSING       = 'restore-missing.jsonl';
+	const MISSING_ASKED = 'restore-missing.json';
 
 	const SOURCES     = 'restore-sources.json';
 	const STAGE_PLAN  = 'restore-stage-plan.json';

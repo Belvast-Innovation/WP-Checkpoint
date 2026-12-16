@@ -34,7 +34,7 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Nothing of the backup is written here; the restore stops before any file
  * is staged when a check fails (CannotStage: this site as it is set up;
- * WorkLost: the work directory changed). Six phases:
+ * WorkLost: the work directory changed). Seven phases:
  *
  * 1. layout: the site's directories, resolved (ScanRoots::site_directories());
  *    the groups the backup holds are staged, each in the parent of its live
@@ -62,11 +62,24 @@ defined( 'ABSPATH' ) || exit;
  *    content directory must be on the content directory's file system and
  *    must not hold the storage directory, and its name keys go to the KEYS
  *    buckets (NameClashes). Buckets and UNMAPPED are appended under lengths
- *    committed in the cursor after the bytes are written.
+ *    committed in the cursor after the bytes are written. Of the top-level
+ *    entries of the content directory that the manifest's lists of paths not
+ *    in the backup are under (missing_lists()), the ones the backup restores
+ *    are noted (the cursor's "tops"): only those are swapped.
  * 5. clashes: one bucket per unit; two paths this site's file system would
  *    put on one file refuse the restore, named.
- * 6. space: each file system must have StagingSpace::required() free; when
+ * 6. missing: MISSING_PAGE of the paths the manifest says are not in the
+ *    backup (files.unread, files.left_out, files.not_held) per unit; the
+ *    ones this site has in a directory the restore replaces are listed in
+ *    MISSING, counted by group (missing_group()). A backup whose manifest has
+ *    no files.unread (written before it was) has none.
+ * 7. space: each file system must have StagingSpace::required() free; when
  *    free space cannot be read, the user is asked (free_space_unknown).
+ *    Asked with it: the paths of no group (UNMAPPED_KIND), the groups the
+ *    backup lists no file for (EMPTY_KIND), and the paths the missing phase
+ *    found, of the groups the restore replaces as they stand by then
+ *    (MISSING_KIND: not a group kept, nor one the question about groups
+ *    without files is about).
  *    This is the one step that may ask twice, in two phases: what has to fit
  *    depends on the answer about those directories (a group left out is
  *    not staged), so the two questions cannot be asked at once.
@@ -124,6 +137,26 @@ final class RestoreFilesPreflightStep implements Step {
 	 */
 	const EMPTY_QUESTION = 'empty_groups';
 	const EMPTY_KIND     = 'empty_groups';
+
+	/**
+	 * The question about the paths this site has that the backup does not hold and the restore would leave missing
+	 * (its id starts with this and ends with a digest of the paths and of how many the manifest does not name), and its
+	 * kind.
+	 */
+	const MISSING_QUESTION = 'missing_paths';
+	const MISSING_KIND     = 'missing_paths';
+
+	/**
+	 * Paths of the manifest's lists judged per unit of the missing phase: each a stat, and a listing of its directory
+	 * when it is not found (Paths::positively_gone(), reused within the unit).
+	 */
+	const MISSING_PAGE = 250;
+
+	/**
+	 * The group a path is counted under when it cannot be told where on this site it is (a spelling no archive path
+	 * has): counted with the paths the manifest does not name.
+	 */
+	const UNNAMED = '';
 
 	/**
 	 * What this step records on the job for the restore's last word (JobContext::record()): the groups kept as
@@ -197,7 +230,7 @@ final class RestoreFilesPreflightStep implements Step {
 			// died wrote past that (index() cuts its other files back the same way).
 			self::truncate_to( RestoreFiles::path( $work, RestoreFiles::OTHER_ENTRIES ), (int) $cursor['entries'] );
 		}
-		$staging = self::staging( $work, in_array( $cursor['phase'], array( 'clashes', 'space' ), true ) );
+		$staging = self::staging( $work, in_array( $cursor['phase'], array( 'clashes', 'missing', 'space' ), true ) );
 		$layout  = self::layout_of( $staging, $context->job() );
 		while ( 'probe' === $cursor['phase'] ) {
 			if ( ! $first && $context->should_stop() ) {
@@ -215,9 +248,12 @@ final class RestoreFilesPreflightStep implements Step {
 			$cursor = self::index_start( $cursor, $staging );
 			$context->checkpoint( $cursor, 65, __( 'Reading the backup\'s files', 'wp-checkpoint' ) );
 		}
-		if ( in_array( $cursor['phase'], array( 'index', 'clashes', 'space' ), true ) && ( ! isset( $cursor['mapped'] ) || ! isset( $cursor[ 'index' === $cursor['phase'] ? 'spelled' : 'counted' ] ) ) ) {
+		$judged = in_array( $cursor['phase'], array( 'index', 'clashes', 'missing', 'space' ), true );
+		if ( $judged && ( ! isset( $cursor['mapped'] ) || ! isset( $cursor[ 'index' === $cursor['phase'] ? 'spelled' : 'counted' ] ) || ! isset( $cursor['tops'] ) || ( 'space' === $cursor['phase'] && ! isset( $cursor['missing'] ) ) ) ) {
 			// A cursor an earlier version wrote: it did not count the files of each group, which the last phase
-			// decides by, or did not compare the counts with the manifest's. The index is read again from its start.
+			// decides by, did not compare the counts with the manifest's, or did not note the entries of the content
+			// directory the paths not in the backup are under, nor judge those paths. The index is read again from its
+			// start.
 			$cursor = self::index_start( $cursor, $staging );
 			$context->checkpoint( $cursor, 65, __( 'Reading the backup\'s files', 'wp-checkpoint' ) );
 		}
@@ -235,6 +271,13 @@ final class RestoreFilesPreflightStep implements Step {
 			}
 			$first  = false;
 			$cursor = $this->clashes( $context, $cursor, $staging );
+		}
+		while ( 'missing' === $cursor['phase'] ) {
+			if ( ! $first && $context->should_stop() ) {
+				return StepResult::progress( $cursor, 69, __( 'Checking what the backup does not hold', 'wp-checkpoint' ) );
+			}
+			$first  = false;
+			$cursor = $this->missing( $context, $cursor, $staging );
 		}
 		if ( ! $first && $context->should_stop() ) {
 			return StepResult::progress( $cursor, 69, __( 'Checking the free space', 'wp-checkpoint' ) );
@@ -434,6 +477,7 @@ final class RestoreFilesPreflightStep implements Step {
 		$staging = self::staging( $work, false );
 		$layout  = self::layout_of( $staging, $context->job() );
 		$seen    = (array) $staging['entries'];
+		$wanted  = array_flip( self::wanted_tops( $layout, $manifest ) );
 		$content = $layout->live_dir( StagingLayout::OTHER );
 		$off     = array_map( 'strval', (array) $staging['storage'] );
 		foreach ( array_diff( StagingLayout::GROUPS, array( StagingLayout::OTHER ) ) as $group ) {
@@ -555,6 +599,10 @@ final class RestoreFilesPreflightStep implements Step {
 						$top = explode( '/', $map['relative'] )[0];
 						if ( $top !== $prev['top'] ) {
 							$this->check_top( $layout, $top, (int) $cursor['fs'][ $index ]['dev'] );
+							// An entry the swap replaces, which a path the backup does not hold is under (missing()).
+							if ( isset( $wanted[ $top ] ) && ! in_array( $wanted[ $top ], $cursor['tops'], true ) ) {
+								$cursor['tops'][] = $wanted[ $top ];
+							}
 						}
 						$prev['top'] = $top;
 					}
@@ -632,6 +680,7 @@ final class RestoreFilesPreflightStep implements Step {
 			'lost'    => (string) ( $cursor['lost'] ?? '' ),
 			'mapped'  => $cursor['mapped'],
 			'counted' => $counted ? 1 : 0,
+			'tops'    => $cursor['tops'],
 		);
 		$context->checkpoint( $cursor, 67, __( 'Checking the backup\'s file names', 'wp-checkpoint' ) );
 		return null;
@@ -729,6 +778,7 @@ final class RestoreFilesPreflightStep implements Step {
 			'mapped'   => array_fill_keys( array_values( array_diff( StagingLayout::GROUPS, array( StagingLayout::OTHER ) ) ), 0 ),
 			'reread'   => array(), // Group => how many of its files were under the backup's own name of the content directory.
 			'spelled'  => array(), // Group ('' for none) => how many paths the backup spells into it (StagingLayout::spelled()).
+			'tops'     => array(), // Of wanted_tops(), the positions of those the backup restores as other content.
 			'bytes'    => array_fill( 0, count( $staging['parents'] ), 0.0 ),
 		);
 	}
@@ -776,15 +826,20 @@ final class RestoreFilesPreflightStep implements Step {
 		$b = (int) $cursor['bucket'];
 		if ( $b >= NameClashes::BUCKETS ) {
 			$cursor = array(
-				'phase'   => 'space',
-				'fs'      => $cursor['fs'],
-				'bytes'   => $cursor['bytes'],
-				'count'   => (int) $cursor['count'],
-				'lost'    => (string) ( $cursor['lost'] ?? '' ),
-				'mapped'  => $cursor['mapped'],
-				'counted' => (int) $cursor['counted'],
+				'phase'         => 'missing',
+				'fs'            => $cursor['fs'],
+				'bytes'         => $cursor['bytes'],
+				'count'         => (int) $cursor['count'],
+				'lost'          => (string) ( $cursor['lost'] ?? '' ),
+				'mapped'        => $cursor['mapped'],
+				'counted'       => (int) $cursor['counted'],
+				'tops'          => $cursor['tops'],
+				'at'            => 0, // The next path of missing_lists().
+				'missing_bytes' => 0, // MISSING as committed.
+				'missing'       => array(), // Group => array( count, digest ) of the paths listed in MISSING.
+				'unnamed'       => 0, // Paths of the lists whose place on this site cannot be told (missing_group()).
 			);
-			$context->checkpoint( $cursor, 69, __( 'Checking the free space', 'wp-checkpoint' ) );
+			$context->checkpoint( $cursor, 69, __( 'Checking what the backup does not hold', 'wp-checkpoint' ) );
 			return $cursor;
 		}
 		$work   = $context->work_path();
@@ -819,6 +874,187 @@ final class RestoreFilesPreflightStep implements Step {
 		}
 		$cursor['bucket'] = $b + 1;
 		return $cursor;
+	}
+
+	/**
+	 * One unit of the missing phase: the next cursor. MISSING_PAGE paths of missing_lists(), each listed in MISSING
+	 * when this site has it in a directory the restore replaces (missing_group()), its count and digest under its
+	 * group; then the space phase.
+	 *
+	 * @param JobContext           $context Context.
+	 * @param array<string, mixed> $cursor  Cursor.
+	 * @param array<string, mixed> $staging Staging file.
+	 * @return array<string, mixed>
+	 * @throws WorkLost When MISSING is shorter than committed.
+	 * @throws TransientFailure When it cannot be written.
+	 */
+	private function missing( JobContext $context, array $cursor, array $staging ): array {
+		$work     = $context->work_path();
+		$manifest = RestorePreflightStep::manifest( $work );
+		$lists    = self::missing_lists( $manifest );
+		$file     = RestoreFiles::path( $work, RestoreFiles::MISSING );
+		// What a run that died wrote past the committed length is cut off; shorter than committed fails (truncate_to()).
+		self::truncate_to( $file, (int) $cursor['missing_bytes'] );
+		$at = (int) $cursor['at'];
+		if ( $at >= count( $lists['paths'] ) ) {
+			$cursor = array(
+				'phase'   => 'space',
+				'fs'      => $cursor['fs'],
+				'bytes'   => $cursor['bytes'],
+				'count'   => (int) $cursor['count'],
+				'lost'    => (string) ( $cursor['lost'] ?? '' ),
+				'mapped'  => $cursor['mapped'],
+				'counted' => (int) $cursor['counted'],
+				'tops'    => $cursor['tops'],
+				'missing' => $cursor['missing'],
+				// The paths the manifest counts and does not name: where they are cannot be told, so they count.
+				'unnamed' => (int) $cursor['unnamed'] + $lists['more'],
+			);
+			$context->checkpoint( $cursor, 69, __( 'Checking the free space', 'wp-checkpoint' ) );
+			return $cursor;
+		}
+		$layout   = self::layout_of( $staging, $context->job() );
+		$wanted   = self::wanted_tops( $layout, $manifest );
+		$tops     = array();
+		$listings = array(); // The directories listed for this unit's paths (Paths::positively_gone()).
+		foreach ( (array) $cursor['tops'] as $i ) {
+			if ( isset( $wanted[ (int) $i ] ) ) {
+				$tops[ $wanted[ (int) $i ] ] = true;
+			}
+		}
+		$text  = '';
+		$total = count( $lists['paths'] );
+		clearstatcache( true ); // Whether a path is there is looked at now, not as this process saw it before.
+		for ( $n = 0; $n < self::MISSING_PAGE && $at < $total; $n++, $at++ ) {
+			$entry = $lists['paths'][ $at ];
+			$where = self::missing_group( $layout, $staging, $tops, $entry['p'] );
+			if ( null === $where ) {
+				continue; // Not in a directory the restore replaces: this site keeps it, or never had a place for it.
+			}
+			if ( self::UNNAMED === $where['group'] ) {
+				++$cursor['unnamed'];
+				continue;
+			}
+			if ( Paths::positively_gone( $where['live'], $listings ) ) {
+				continue; // This site does not have it: nothing of it is lost.
+			}
+			$group  = $where['group'];
+			$before = isset( $cursor['missing'][ $group ] ) ? (array) $cursor['missing'][ $group ] : array( 0, '' );
+			// A digest of the group's paths so far, in the manifest's order: the question's id (an answer holds for these paths).
+			$cursor['missing'][ $group ] = array( (int) $before[0] + 1, hash( 'sha256', (string) $before[1] . "\n" . $entry['p'] ) );
+			$text                       .= self::json(
+				array(
+					'p'    => $entry['p'],
+					'g'    => $group,
+					'from' => $entry['from'],
+				)
+			) . "\n";
+		}
+		// The bytes first, then the length that commits them (in the cursor this unit returns).
+		if ( '' !== $text ) {
+			self::append( $file, $text );
+			$cursor['missing_bytes'] = (int) $cursor['missing_bytes'] + strlen( $text );
+		}
+		$cursor['at'] = $at;
+		return $cursor;
+	}
+
+	/**
+	 * The paths the backup's manifest says are not in the backup, in the order of its lists (files.unread, then
+	 * files.left_out, then files.not_held), each with the list it is from, and how many the lists count without naming
+	 * them. None for a manifest without files.unread (written before it was): it does not say.
+	 *
+	 * @param Manifest $manifest Manifest.
+	 * @return array{paths: array<int, array{p: string, from: string}>, more: int}
+	 */
+	private static function missing_lists( Manifest $manifest ): array {
+		$out = array(
+			'paths' => array(),
+			'more'  => 0,
+		);
+		if ( null === $manifest->unread() ) {
+			return $out;
+		}
+		foreach ( array(
+			'unread'   => $manifest->unread(),
+			'left_out' => $manifest->left_out(),
+			'not_held' => $manifest->not_held(),
+		) as $from => $list ) {
+			if ( null === $list ) {
+				continue;
+			}
+			foreach ( $list['paths'] as $p ) {
+				$out['paths'][] = array(
+					'p'    => (string) $p,
+					'from' => $from,
+				);
+			}
+			$out['more'] += (int) $list['more'];
+		}
+		return $out;
+	}
+
+	/**
+	 * The top-level entries of the content directory that the paths of missing_lists() are in, as other content
+	 * (sorted, each once): the index phase notes which of them the backup restores (the cursor's "tops", by position),
+	 * since the swap replaces only those (an entry the backup has nothing of stays as it is).
+	 *
+	 * @param StagingLayout $layout   Layout.
+	 * @param Manifest      $manifest Manifest.
+	 * @return string[]
+	 */
+	private static function wanted_tops( StagingLayout $layout, Manifest $manifest ): array {
+		$tops = array();
+		foreach ( self::missing_lists( $manifest )['paths'] as $entry ) {
+			$top = self::other_top( $layout->canonical( $entry['p'] ) );
+			if ( '' !== $top ) {
+				$tops[ $top ] = true;
+			}
+		}
+		$out = array_map( 'strval', array_keys( $tops ) );
+		sort( $out, SORT_STRING );
+		return $out;
+	}
+
+	/**
+	 * Where on this site a path the backup does not hold is, when the restore replaces the directory it is in: its
+	 * group and where it is (live). Null when the restore leaves it as it is: of no group of this site, the group's
+	 * directory itself (the question about groups without files is about that), a group the restore does not stage
+	 * (not in the backup, or left out), or, as other content, under an entry of the content directory the swap does
+	 * not replace (one the backup has nothing of, one left out for where it is, a drop-in). UNNAMED for a spelling no
+	 * archive path has (an empty, "." or ".." segment, a backslash, a NUL byte): where that is cannot be told.
+	 *
+	 * Groups kept, or asked about as groups without files, are left out by the space phase, which knows them.
+	 *
+	 * @param StagingLayout        $layout  Layout.
+	 * @param array<string, mixed> $staging Staging file.
+	 * @param array<string, bool>  $tops    Entries of the content directory the backup restores, of wanted_tops().
+	 * @param string               $p       Path as the manifest lists it.
+	 * @return array{group: string, live: string}|null
+	 */
+	private static function missing_group( StagingLayout $layout, array $staging, array $tops, string $p ) {
+		foreach ( explode( '/', $p ) as $segment ) {
+			if ( '' === $segment || '.' === $segment || '..' === $segment || false !== strpos( $segment, '\\' ) || false !== strpos( $segment, "\0" ) ) {
+				return array(
+					'group' => self::UNNAMED,
+					'live'  => '',
+				);
+			}
+		}
+		$map = $layout->map( $p );
+		if ( null === $map || ! in_array( $map['group'], array_merge( (array) $staging['staged'], (array) $staging['kept'] ), true ) ) {
+			return null;
+		}
+		if ( StagingLayout::OTHER === $map['group'] ) {
+			$top = explode( '/', $map['relative'] )[0];
+			if ( ! isset( $tops[ $top ] ) || in_array( $top, SwapCheckStep::DROP_INS, true ) ) {
+				return null;
+			}
+		}
+		return array(
+			'group' => (string) $map['group'],
+			'live'  => (string) $map['target'],
+		);
 	}
 
 	/**
@@ -954,11 +1190,59 @@ final class RestoreFilesPreflightStep implements Step {
 				);
 			}
 		}
+		// The paths this site has that the backup does not hold (the missing phase), in the groups the restore replaces as
+		// they stand now: not a group kept, nor one the question about groups without files is about (whatever it is
+		// answered, that question says what becomes of its directory). The paths the manifest does not name count
+		// while any group is replaced: where they are cannot be told.
+		$replaced = array_values( array_diff( array_intersect( StagingLayout::GROUPS, (array) $staging['staged'] ), $empty ) );
+		$missing  = 0;
+		$counted  = array();
+		$digests  = array();
+		foreach ( $replaced as $group ) {
+			if ( isset( $cursor['missing'][ $group ] ) && (int) $cursor['missing'][ $group ][0] > 0 ) {
+				$missing  += (int) $cursor['missing'][ $group ][0];
+				$counted[] = $group;
+				$digests[] = $group . ':' . (string) $cursor['missing'][ $group ][1];
+			}
+		}
+		$unnamed = array() === $replaced ? 0 : (int) ( $cursor['unnamed'] ?? 0 );
+		// An answer holds for these paths, and for as many the manifest does not name.
+		$gone = self::MISSING_QUESTION . '_' . substr( hash( 'sha256', implode( "\n", $digests ) . "\nunnamed " . $unnamed ), 0, 16 );
+		if ( $missing + $unnamed > 0 ) {
+			$answer = $answers[ $gone ] ?? null;
+			if ( 'stop' === $answer ) {
+				$stopped[] = $gone;
+				$why[]     = 'The restore was stopped because paths this site has would be missing after it: the backup does not hold them, and the restore replaces the directories they are in.';
+			} elseif ( 'continue' !== $answer ) {
+				try {
+					ExportPlan::write(
+						$context->work_path(),
+						RestoreFiles::MISSING_ASKED,
+						array(
+							'id'      => $gone,
+							'groups'  => $counted,
+							'count'   => $missing,
+							'unnamed' => $unnamed,
+						)
+					);
+				} catch ( \RuntimeException $e ) {
+					throw new TransientFailure( 'A work file of the restore could not be written: ' . $e->getMessage() );
+				}
+				$ask[] = array(
+					'id'      => $gone,
+					'kind'    => self::MISSING_KIND,
+					'count'   => $missing + $unnamed,
+					'file'    => RestoreFiles::MISSING_ASKED,
+					'choices' => array( 'continue', 'stop' ),
+				);
+			}
+		}
 		foreach ( array_keys( $answers ) as $other ) {
 			foreach ( array(
 				self::FREE_QUESTION     => $space,
 				self::UNMAPPED_QUESTION => $lost,
 				self::EMPTY_QUESTION    => $id,
+				self::MISSING_QUESTION  => $gone,
 			) as $start => $now ) {
 				if ( 0 === strpos( (string) $other, $start . '_' ) && $other !== $now ) {
 					// Given for other places, other paths or other groups (the site changed since): it holds for none of these.
@@ -969,7 +1253,7 @@ final class RestoreFilesPreflightStep implements Step {
 		if ( array() !== $stopped ) {
 			// A retry asks everything of this phase again, not only what was answered "stop": the other answers were
 			// given together with it (the one to replace a group's directory with the count of paths it was shown).
-			throw new Stopped( implode( ' ', $why ), array_values( array_unique( array_merge( $stopped, array( $space, $lost, $id ) ) ) ) );
+			throw new Stopped( implode( ' ', $why ), array_values( array_unique( array_merge( $stopped, array( $space, $lost, $id, $gone ) ) ) ) );
 		}
 		if ( array() !== $ask ) {
 			$context->logger()->info(
@@ -978,6 +1262,7 @@ final class RestoreFilesPreflightStep implements Step {
 					'questions'    => array_column( $ask, 'kind' ),
 					'empty_groups' => $empty,
 					'unmapped'     => $unmapped,
+					'missing'      => $missing + $unnamed,
 				)
 			);
 			return RestoreAsk::ask(
@@ -996,6 +1281,16 @@ final class RestoreFilesPreflightStep implements Step {
 		}
 		if ( $unmapped > 0 ) {
 			$context->logger()->warning( 'Paths of the backup that belong to no content group are not restored, as chosen', array( 'count' => $unmapped ) );
+		}
+		if ( $missing + $unnamed > 0 ) {
+			$context->logger()->warning(
+				'Paths this site has that the backup does not hold are missing after the restore, as chosen: they are moved aside with the directories the restore replaces',
+				array(
+					'count'   => $missing,
+					'unnamed' => $unnamed,
+					'groups'  => $counted,
+				)
+			);
 		}
 		// The groups kept as they are leave the staged ones: one write of the whole staging file, the same again
 		// when this unit is replayed (the answer is on the job, and the groups are judged from staged and kept).
