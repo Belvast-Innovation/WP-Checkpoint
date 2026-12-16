@@ -162,14 +162,17 @@ final class Paths {
 	 *
 	 * A caller that must bound what one call costs gives $max_entries: a directory with more entries than that is
 	 * not listed whole (it is read no further) and counts as one that cannot be listed, which says nothing. The two are
-	 * the same in $listings (null): a cache filled with a limit is not to be used for calls without one.
+	 * the same in $listings (null): a cache filled with a limit is not to be used for calls without one. $read adds up
+	 * the entries the call read of directories (none for one taken from $listings, or one that could not be opened),
+	 * which is what a caller bounds by.
 	 *
 	 * @param string                                 $path        Path.
 	 * @param array<string, array<int, string>|null> $listings    Listings by directory (null: not listable), reused across calls.
 	 * @param int                                    $max_entries At most this many entries listed of a directory (0: no limit).
+	 * @param int                                    $read        Entries read of directories (added to).
 	 * @return bool
 	 */
-	public static function positively_gone( string $path, array &$listings = array(), int $max_entries = 0 ): bool {
+	public static function positively_gone( string $path, array &$listings = array(), int $max_entries = 0, int &$read = 0 ): bool {
 		$path     = rtrim( self::normalize( $path ), '/' );
 		$drive    = self::is_windows() && 1 === preg_match( '#^[A-Za-z]:/#', $path );
 		$absolute = '' !== $path && ( '/' === $path[0] || $drive );
@@ -187,7 +190,12 @@ final class Paths {
 		$parent = self::parent_of( $child );
 		while ( null !== $parent ) {
 			if ( ! array_key_exists( $parent, $listings ) ) {
-				$entries             = $max_entries > 0 ? self::listing_of_at_most( $parent, $max_entries ) : @scandir( $parent ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
+				if ( $max_entries > 0 ) {
+					$entries = self::listing_of_at_most( $parent, $max_entries, $read );
+				} else {
+					$entries = @scandir( $parent ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
+					$read   += is_array( $entries ) ? count( $entries ) : 0;
+				}
 				$listings[ $parent ] = is_array( $entries ) ? array_map( 'strtolower', $entries ) : null;
 			}
 			$listed = $listings[ $parent ];
@@ -207,17 +215,19 @@ final class Paths {
 	 * The names in a directory when there are at most $max of them (besides "." and ".."); false when it cannot be read
 	 * or holds more, which is not read further.
 	 *
-	 * @param string $dir Directory.
-	 * @param int    $max At most this many names.
+	 * @param string $dir  Directory.
+	 * @param int    $max  At most this many names.
+	 * @param int    $read Entries read (added to; "." and ".." included).
 	 * @return array<int, string>|false
 	 */
-	private static function listing_of_at_most( string $dir, int $max ) {
+	private static function listing_of_at_most( string $dir, int $max, int &$read ) {
 		$handle = @opendir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
 		if ( false === $handle ) {
 			return false;
 		}
 		$names = array();
 		while ( false !== ( $name = readdir( $handle ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition,WordPress.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition -- the idiom of readdir().
+			++$read;
 			if ( '.' === $name || '..' === $name ) {
 				continue;
 			}

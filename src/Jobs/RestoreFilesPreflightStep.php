@@ -159,9 +159,10 @@ final class RestoreFilesPreflightStep implements Step {
 	const MISSING_LISTING_ENTRIES = 10000;
 
 	/**
-	 * ... and the unit ends once it has read this many entries of directories (one it could not list whole counts as
-	 * MISSING_LISTING_ENTRIES + 1, what was read of it before it was given up): a unit reads at most this plus one
-	 * directory's MISSING_LISTING_ENTRIES + 1, and keeps at most that many names (RestoreFilesPreflightBudgetTest).
+	 * ... and the unit ends once it has read this many entries of directories, as Paths::positively_gone() reports
+	 * what it read (a directory given up counts what was read of it; one not there, or not opened, reads nothing): a
+	 * unit reads under this plus one directory's MISSING_LISTING_ENTRIES + 3, and keeps at most that many names
+	 * (judge_page(); RestoreFilesPreflightBudgetTest, MissingPagesTest).
 	 */
 	const MISSING_UNIT_ENTRIES = 20000;
 
@@ -929,42 +930,31 @@ final class RestoreFilesPreflightStep implements Step {
 			$context->checkpoint( $cursor, 69, __( 'Checking the free space', 'wp-checkpoint' ) );
 			return $cursor;
 		}
-		$layout   = self::layout_of( $staging, $context->job() );
-		$wanted   = self::wanted_tops( $layout, $manifest );
-		$tops     = array();
-		$listings = array(); // The directories listed for this unit's paths (Paths::positively_gone()).
+		$layout = self::layout_of( $staging, $context->job() );
+		$wanted = self::wanted_tops( $layout, $manifest );
+		$tops   = array();
 		foreach ( (array) $cursor['tops'] as $i ) {
 			if ( isset( $wanted[ (int) $i ] ) ) {
 				$tops[ $wanted[ (int) $i ] ] = true;
 			}
 		}
-		$text    = '';
-		$total   = count( $lists['paths'] );
-		$page    = (int) ( $this->parts['missing_page'] ?? self::MISSING_PAGE );
-		$most    = (int) ( $this->parts['listing_entries'] ?? self::MISSING_LISTING_ENTRIES );
-		$cap     = (int) ( $this->parts['missing_unit_entries'] ?? self::MISSING_UNIT_ENTRIES );
-		$entries = 0; // What this unit read of directories.
 		clearstatcache( true ); // Whether a path is there is looked at now, not as this process saw it before.
-		for ( $n = 0; $n < $page && $at < $total && $entries < $cap; $n++, $at++ ) {
-			$entry = $lists['paths'][ $at ];
-			$where = self::missing_group( $layout, $staging, $tops, $entry['p'] );
-			if ( null === $where ) {
-				continue; // Not in a directory the restore replaces: this site keeps it, or never had a place for it.
+		$judged = self::judge_page(
+			$lists['paths'],
+			$at,
+			(int) ( $this->parts['missing_page'] ?? self::MISSING_PAGE ),
+			(int) ( $this->parts['listing_entries'] ?? self::MISSING_LISTING_ENTRIES ),
+			(int) ( $this->parts['missing_unit_entries'] ?? self::MISSING_UNIT_ENTRIES ),
+			static function ( string $p ) use ( $layout, $staging, $tops ) {
+				return self::missing_group( $layout, $staging, $tops, $p );
 			}
-			if ( self::UNNAMED === $where['group'] ) {
-				++$cursor['unnamed'];
-				continue;
-			}
-			$gone    = Paths::positively_gone( $where['live'], $listings, $most );
-			$entries = 0;
-			foreach ( $listings as $listed ) {
-				// A directory not listed whole: as much as could have been read of it before it was given up.
-				$entries += null === $listed ? $most + 1 : count( $listed );
-			}
-			if ( $gone && ! self::as_shown( $entry ) ) {
-				continue; // This site does not have it: nothing of it is lost.
-			}
-			$group  = $where['group'];
+		);
+
+		$at                 = $judged['at'];
+		$cursor['unnamed'] += $judged['unnamed'];
+		$text               = '';
+		foreach ( $judged['counted'] as $entry ) {
+			$group  = $entry['group'];
 			$before = isset( $cursor['missing'][ $group ] ) ? (array) $cursor['missing'][ $group ] : array( 0, '' );
 			// A digest of the group's paths so far, in the manifest's order: the question's id (an answer holds for these paths).
 			$cursor['missing'][ $group ] = array( (int) $before[0] + 1, hash( 'sha256', (string) $before[1] . "\n" . $entry['p'] ) );
@@ -986,6 +976,64 @@ final class RestoreFilesPreflightStep implements Step {
 		}
 		$cursor['at'] = $at;
 		return $cursor;
+	}
+
+	/**
+	 * One unit's judging of paths the backup does not hold, from position $at: which of them this site has in a
+	 * directory the restore replaces. Pure but for looking at the file system (Paths::positively_gone(), its listings
+	 * kept for the unit), so that the invariants are checked on generated trees (MissingPagesTest):
+	 *
+	 * - P1 bounded: at most $page paths; and the entries read of directories, by what Paths::positively_gone() reports
+	 *   it read (not by what is kept), stay below $cap until the last path judged, which reads at most one directory's
+	 *   $most + 3 (its "." and ".." too): a unit reads under $cap + $most + 3.
+	 * - P2 progress: a unit with a path left judges at least one.
+	 * - P3 it ends before $page paths and before the end only once it has read $cap.
+	 * - P4 the same answer however the paths are split into units: a path counts when this site has it, when where it
+	 *   would be cannot be listed whole (more than $most entries, or not listable at all), or when it is a name shown
+	 *   in place of one an archive cannot hold (as_shown()); unnamed for a spelling no archive path has.
+	 *
+	 * @param array<int, array{p: string, from: string}> $paths Of missing_lists().
+	 * @param int                                        $at    The first to judge.
+	 * @param int                                        $page  At most this many.
+	 * @param int                                        $most  A directory listed only with at most this many entries.
+	 * @param int                                        $cap   Ends once this many entries of directories were read.
+	 * @param callable                                   $where function( string $p ): array{group: string, live: string}|null (missing_group()).
+	 * @return array{at: int, read: int, unnamed: int, counted: array<int, array{p: string, from: string, group: string}>}
+	 */
+	public static function judge_page( array $paths, int $at, int $page, int $most, int $cap, callable $where ): array {
+		$out      = array(
+			'at'      => $at,
+			'read'    => 0,
+			'unnamed' => 0,
+			'counted' => array(),
+		);
+		$listings = array(); // The directories listed for this unit's paths.
+		$total    = count( $paths );
+		for ( $n = 0; $n < $page && $out['at'] < $total && $out['read'] < $cap; $n++ ) {
+			$entry = $paths[ $out['at'] ];
+			++$out['at'];
+			$place = call_user_func( $where, $entry['p'] );
+			if ( null === $place ) {
+				continue; // Not in a directory the restore replaces: this site keeps it, or never had a place for it.
+			}
+			if ( self::UNNAMED === $place['group'] ) {
+				++$out['unnamed'];
+				continue;
+			}
+			$read = 0;
+			$gone = Paths::positively_gone( $place['live'], $listings, $most, $read );
+
+			$out['read'] += $read;
+			if ( $gone && ! self::as_shown( $entry ) ) {
+				continue; // This site does not have it: nothing of it is lost.
+			}
+			$out['counted'][] = array(
+				'p'     => $entry['p'],
+				'from'  => $entry['from'],
+				'group' => (string) $place['group'],
+			);
+		}
+		return $out;
 	}
 
 	/**
