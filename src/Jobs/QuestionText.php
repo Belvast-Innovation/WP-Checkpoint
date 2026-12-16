@@ -553,7 +553,8 @@ final class QuestionText {
 			);
 			$unnamed = (int) ( $tables['unnamed'] ?? 0 );
 			$named   = $count - $unnamed;
-			if ( $named > 0 ) {
+			if ( $named > 0 && array() !== (array) ( $tables['listed'] ?? array() ) ) {
+				// Said only over a list (none when the work file is gone, another question's, or in another storage directory).
 				$text .= ' ' . sprintf(
 					/* translators: %d: number of files and directories */
 					_n(

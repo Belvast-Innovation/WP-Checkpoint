@@ -156,12 +156,14 @@ final class RestoreFilesPreflightStep implements Step {
 	 * ... a directory listed only when it has at most this many entries (one with more counts as one that cannot be
 	 * listed: whether a path is gone from it is not told, and the path counts) ...
 	 */
-	const MISSING_LISTING_ENTRIES = 20000;
+	const MISSING_LISTING_ENTRIES = 10000;
 
 	/**
-	 * ... and the unit ends once its listings hold this many entries: a unit lists at most this plus one directory.
+	 * ... and the unit ends once it has read this many entries of directories (one it could not list whole counts as
+	 * MISSING_LISTING_ENTRIES + 1, what was read of it before it was given up): a unit reads at most this plus one
+	 * directory's MISSING_LISTING_ENTRIES + 1, and keeps at most that many names (RestoreFilesPreflightBudgetTest).
 	 */
-	const MISSING_UNIT_ENTRIES = 50000;
+	const MISSING_UNIT_ENTRIES = 20000;
 
 	/**
 	 * The group a path is counted under when it cannot be told where on this site it is (a spelling no archive path
@@ -190,7 +192,8 @@ final class RestoreFilesPreflightStep implements Step {
 	 * file system of a live directory, null when it is not there), "page_lines" int, "at" function( string
 	 * $point ): void ("appended": the index unit's bytes are written, its cursor is not; "missing_appended": the same of a
 	 * unit of the missing phase; "kept": the staging file is written again without the groups kept, the step has not
-	 * ended), "missing_page" int (MISSING_PAGE), "listing_entries" int (MISSING_LISTING_ENTRIES), "plugin_dir" string,
+	 * ended), "missing_page" int (MISSING_PAGE), "listing_entries" int (MISSING_LISTING_ENTRIES), "missing_unit_entries" int
+	 * (MISSING_UNIT_ENTRIES), "plugin_dir" string,
 	 * "dir_mode" int, "config_dir" function(): string (the directory of the site's wp-config.php, as found). Not a
 	 * test part: "trusted_root" function(): string, the trusted deployment root ('' when none; RestoreJob passes it
 	 * from the storage directories' state).
@@ -939,9 +942,10 @@ final class RestoreFilesPreflightStep implements Step {
 		$total   = count( $lists['paths'] );
 		$page    = (int) ( $this->parts['missing_page'] ?? self::MISSING_PAGE );
 		$most    = (int) ( $this->parts['listing_entries'] ?? self::MISSING_LISTING_ENTRIES );
-		$entries = 0; // What this unit's listings hold.
+		$cap     = (int) ( $this->parts['missing_unit_entries'] ?? self::MISSING_UNIT_ENTRIES );
+		$entries = 0; // What this unit read of directories.
 		clearstatcache( true ); // Whether a path is there is looked at now, not as this process saw it before.
-		for ( $n = 0; $n < $page && $at < $total && $entries < self::MISSING_UNIT_ENTRIES; $n++, $at++ ) {
+		for ( $n = 0; $n < $page && $at < $total && $entries < $cap; $n++, $at++ ) {
 			$entry = $lists['paths'][ $at ];
 			$where = self::missing_group( $layout, $staging, $tops, $entry['p'] );
 			if ( null === $where ) {
@@ -954,9 +958,10 @@ final class RestoreFilesPreflightStep implements Step {
 			$gone    = Paths::positively_gone( $where['live'], $listings, $most );
 			$entries = 0;
 			foreach ( $listings as $listed ) {
-				$entries += null === $listed ? 0 : count( $listed );
+				// A directory not listed whole: as much as could have been read of it before it was given up.
+				$entries += null === $listed ? $most + 1 : count( $listed );
 			}
-			if ( $gone && ! self::as_shown( $entry['p'] ) ) {
+			if ( $gone && ! self::as_shown( $entry ) ) {
 				continue; // This site does not have it: nothing of it is lost.
 			}
 			$group  = $where['group'];
@@ -985,14 +990,15 @@ final class RestoreFilesPreflightStep implements Step {
 
 	/**
 	 * Whether a path of the manifest's lists may be a name as the export showed it rather than as it is: a name an
-	 * archive cannot hold is listed with what cannot be shown replaced (FileScanner::shown(): bytes that are not UTF-8
-	 * as U+FFFD, control characters as "?"), so not finding it under that spelling does not say the site lacks it.
+	 * archive cannot hold is listed in files.left_out with what cannot be shown replaced (FileScanner::shown(): bytes
+	 * that are not UTF-8 as U+FFFD, control characters as "?"), so not finding it under that spelling does not say the
+	 * site lacks it. The other lists name entries as they are.
 	 *
-	 * @param string $p Path as the manifest lists it.
+	 * @param array{p: string, from: string} $entry Path as the manifest lists it, and its list.
 	 * @return bool
 	 */
-	private static function as_shown( string $p ): bool {
-		return false !== strpos( $p, "\u{FFFD}" ) || false !== strpos( $p, '?' );
+	private static function as_shown( array $entry ): bool {
+		return 'left_out' === $entry['from'] && ( false !== strpos( $entry['p'], "\u{FFFD}" ) || false !== strpos( $entry['p'], '?' ) );
 	}
 
 	/**

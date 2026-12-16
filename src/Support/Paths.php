@@ -161,7 +161,8 @@ final class Paths {
 	 * like a directory without that entry.
 	 *
 	 * A caller that must bound what one call costs gives $max_entries: a directory with more entries than that is
-	 * not listed whole (it is read no further) and counts as one that cannot be listed, which says nothing.
+	 * not listed whole (it is read no further) and counts as one that cannot be listed, which says nothing. The two are
+	 * the same in $listings (null): a cache filled with a limit is not to be used for calls without one.
 	 *
 	 * @param string                                 $path        Path.
 	 * @param array<string, array<int, string>|null> $listings    Listings by directory (null: not listable), reused across calls.

@@ -2010,6 +2010,42 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		Plugin::instance()->job_actions()->cancel( $job->id );
 	}
 
+	public function test_a_unit_of_the_missing_phase_ends_once_it_has_read_as_many_entries_of_directories_as_it_may(): void {
+		file_put_contents( $this->dirs['uploads'] . '/second.txt', 'a second entry of the uploads directory' );
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, self::lists_with_missing() );
+		$units = function ( array $more ) use ( $base ): array {
+			$count                       = 0;
+			$this->files_preflight_parts = $more + array(
+				'at' => static function ( string $point ) use ( &$count ): void {
+					if ( 'missing_appended' === $point ) {
+						++$count;
+					}
+				},
+			);
+			$job = $this->restore( $base );
+			$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
+			$asked = (int) $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'];
+			Plugin::instance()->job_actions()->cancel( $job->id );
+			return array( $count, $asked );
+		};
+		$this->assertSame( array( 1, count( self::MISSING ) ), $units( array() ), 'the control: six paths are one unit' );
+		// The second path is not there: its directory is listed, and the unit ends after it; the same paths count.
+		$this->assertSame( array( 2, count( self::MISSING ) ), $units( array( 'missing_unit_entries' => 1 ) ) );
+		// Its directory has more entries than are listed: given up, it counts as what was read of it, and the unit ends
+		// after it all the same (the path, not told gone, counts too).
+		$this->assertGreaterThan( 1, count( (array) scandir( $this->dirs['uploads'] ) ) - 2, 'the control: more entries than one' );
+		$this->assertSame(
+			array( 2, count( self::MISSING ) + 1 ),
+			$units(
+				array(
+					'listing_entries'      => 1,
+					'missing_unit_entries' => 2,
+				)
+			)
+		);
+	}
+
 	public function test_files_in_a_group_kept_as_it_is_are_not_counted_as_missing(): void {
 		$files = self::backup_files();
 		unset( $files['wp-content/mu-plugins/restored-mu.php'] );
