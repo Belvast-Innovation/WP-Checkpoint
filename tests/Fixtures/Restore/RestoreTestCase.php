@@ -157,7 +157,7 @@ abstract class RestoreTestCase extends JobTestCase {
 	 * @param string[]      $tables  Tables in order.
 	 * @param callable|null $edit    function( string $table, string[] $chunks ): string[].
 	 * @param callable|null $site    function( array $site ): array, the manifest's site.
-	 * @param array         $options ArchiveBuilder options; rows: table => row count where edited chunks change it; files: path => content; groups: the manifest's content groups; counts: group => the manifest's count of its files (none: a manifest without the counts, as archives were written before them); states: group => what the manifest says it knows of the group, where not "listed"; layout: the manifest's files.layout (none: an archive written before the paths were canonical).
+	 * @param array         $options ArchiveBuilder options; rows: table => row count where edited chunks change it; files: path => content; groups: the manifest's content groups; counts: group => the manifest's count of its files (none: a manifest without the counts, as archives were written before them); states: group => what the manifest says it knows of the group, where not "listed"; layout: the manifest's files.layout (none: an archive written before the paths were canonical); lists: "unread", "left_out", "not_held" => array( paths, more ), the manifest's lists of entries not in the archive (none: a manifest without them, as archives were written before them; given, every one of the three is written, empty where not given).
 	 * @return string The backup's base name.
 	 */
 	protected function backup( array $tables, $edit = null, $site = null, array $options = array() ): string {
@@ -173,12 +173,24 @@ abstract class RestoreTestCase extends JobTestCase {
 		$group_nums = $options['counts'] ?? null;
 		$group_says = $options['states'] ?? array();
 		$layout     = $options['layout'] ?? null;
-		unset( $options['rows'], $options['files'], $options['groups'], $options['counts'], $options['states'], $options['layout'] );
+		$lists      = $options['lists'] ?? null;
+		unset( $options['rows'], $options['files'], $options['groups'], $options['counts'], $options['states'], $options['layout'], $options['lists'] );
 		$builder = new ArchiveBuilder(
 			$options + array(
-				'manifest' => static function ( array $manifest ) use ( &$rows, $site, $wpdb, $groups, $group_nums, $group_says, $layout ): array {
+				'manifest' => static function ( array $manifest ) use ( &$rows, $site, $wpdb, $groups, $group_nums, $group_says, $layout, $lists ): array {
 					if ( null !== $layout ) {
 						$manifest['files']['layout'] = $layout; // The manifest's word that the paths are canonical.
+					}
+					if ( null !== $lists ) {
+						foreach ( array( 'unread', 'left_out', 'not_held' ) as $list ) {
+							$paths                       = array_values( (array) ( $lists[ $list ][0] ?? array() ) );
+							$more                        = (int) ( $lists[ $list ][1] ?? 0 );
+							$manifest['files'][ $list ] = array(
+								'count' => count( $paths ) + $more,
+								'paths' => $paths,
+								'more'  => $more,
+							);
+						}
 					}
 					if ( null !== $groups ) {
 						$manifest['contents']['files'] = $groups;
