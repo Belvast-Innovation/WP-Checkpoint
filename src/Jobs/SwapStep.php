@@ -4452,6 +4452,27 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		if ( 1 === ( $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_OTHER ] ?? null ) ) {
 			$text .= ' ' . __( 'In the content directory itself, only what the backup holds was replaced: files and directories there that the backup does not have are as they were.', 'wp-checkpoint' );
 		}
+		$let_go = $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_NOT_HELD ] ?? null;
+		if ( is_int( $let_go ) && $let_go > 0 ) {
+			$text .= ' ' . sprintf(
+				/* translators: %d: number of files and directories */
+				_n(
+					'%d file or directory this site had is missing after the restore: it is of a kind a backup does not hold (a link, FIFO or socket), and the restore option accept_not_held let this restore go on without it; it was moved aside with the directory the restore replaced. The job log lists it.',
+					'%d files and directories this site had are missing after the restore: they are of a kind a backup does not hold (links, FIFOs, sockets), and the restore option accept_not_held let this restore go on without them; they were moved aside with the directories the restore replaced. The job log lists them one by one.',
+					$let_go,
+					'wp-checkpoint'
+				),
+				$let_go
+			);
+			$unnamed = $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_NOT_HELD_UNNAMED ] ?? null;
+			if ( is_int( $unnamed ) && $unnamed > 0 ) {
+				$text .= ' ' . sprintf(
+					/* translators: %d: number of files and directories */
+					_n( 'The backup counts %d of them without naming it, so the log cannot list it.', 'The backup counts %d of them without naming them, so the log cannot list them.', $unnamed, 'wp-checkpoint' ),
+					$unnamed
+				);
+			}
+		}
 		return StepResult::done( $text );
 	}
 

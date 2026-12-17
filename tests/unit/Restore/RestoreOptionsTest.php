@@ -25,6 +25,16 @@ final class RestoreOptionsTest extends TestCase {
 			$options['policy']
 		);
 		$this->assertFalse( $options['unattended'] );
+		$this->assertFalse( $options['accept_not_held'], 'paths not held are not let go unless told' );
+		$this->assertTrue(
+			RestoreJob::options(
+				array(
+					'base'            => self::BASE,
+					'accept_not_held' => true,
+				)
+			)['accept_not_held'],
+			'the control: told'
+		);
 	}
 
 	public function test_an_unattended_restore_must_say_all_four_and_is_told_which_is_missing(): void {
@@ -91,6 +101,7 @@ final class RestoreOptionsTest extends TestCase {
 			'an unknown choice'       => array( array( 'policy' => array( 'shared_tables' => 'yes' ) ), '"shared_tables" must be one of' ),
 			'a policy not a list'     => array( array( 'policy' => 'restore' ), 'may only say' ),
 			'unattended not a switch' => array( array( 'unattended' => 'yes' ), '"unattended" must be true or false' ),
+			'accept_not_held not a switch' => array( array( 'accept_not_held' => 1 ), '"accept_not_held" must be true or false' ),
 			'ask said for links'      => array( array( 'policy' => array( 'linked_targets' => 'ask' ) ), '"linked_targets" must be one of: swap, exclude' ),
 			'a table choice for links' => array( array( 'policy' => array( 'linked_targets' => 'restore' ) ), '"linked_targets" must be one of: swap, exclude' ),
 			'ask said for the unchecked' => array( array( 'policy' => array( 'unverified' => 'ask' ) ), '"unverified" must be one of: keep, undo' ),

@@ -186,6 +186,13 @@ final class RestoreFilesPreflightStep implements Step {
 	 * group's directory and counts no file for it (their names, joined by commas).
 	 */
 	const RECORD_EMPTIED = 'groups_emptied';
+	/**
+	 * How many paths this site has that the backup does not hold, all of a kind a backup does not hold, a restore
+	 * nobody attends went on past as RestoreJob::ACCEPT_NOT_HELD lets it (0 when it did not), and how many of them
+	 * the manifest does not name.
+	 */
+	const RECORD_NOT_HELD         = 'not_held_let_go';
+	const RECORD_NOT_HELD_UNNAMED = 'not_held_let_go_unnamed';
 
 	/**
 	 * Injected parts (tests): "directories" function(): array<string, string> (group => live directory, resolved
@@ -844,18 +851,19 @@ final class RestoreFilesPreflightStep implements Step {
 		$b = (int) $cursor['bucket'];
 		if ( $b >= NameClashes::BUCKETS ) {
 			$cursor = array(
-				'phase'         => 'missing',
-				'fs'            => $cursor['fs'],
-				'bytes'         => $cursor['bytes'],
-				'count'         => (int) $cursor['count'],
-				'lost'          => (string) ( $cursor['lost'] ?? '' ),
-				'mapped'        => $cursor['mapped'],
-				'counted'       => (int) $cursor['counted'],
-				'tops'          => $cursor['tops'],
-				'at'            => 0, // The next path of missing_lists().
-				'missing_bytes' => 0, // MISSING as committed.
-				'missing'       => array(), // Group => array( count, digest ) of the paths listed in MISSING.
-				'unnamed'       => 0, // Paths of the lists whose place on this site cannot be told (missing_group()).
+				'phase'            => 'missing',
+				'fs'               => $cursor['fs'],
+				'bytes'            => $cursor['bytes'],
+				'count'            => (int) $cursor['count'],
+				'lost'             => (string) ( $cursor['lost'] ?? '' ),
+				'mapped'           => $cursor['mapped'],
+				'counted'          => (int) $cursor['counted'],
+				'tops'             => $cursor['tops'],
+				'at'               => 0, // The next path of missing_lists().
+				'missing_bytes'    => 0, // MISSING as committed.
+				'missing'          => array(), // Group => array( count, digest, of them files.not_held's ) of the paths listed in MISSING.
+				'unnamed'          => 0, // Paths of the lists whose place on this site cannot be told (missing_group()).
+				'unnamed_not_held' => 0, // Of them, files.not_held's.
 			);
 			$context->checkpoint( $cursor, 69, __( 'Checking what the backup does not hold', 'wp-checkpoint' ) );
 			return $cursor;
@@ -916,17 +924,18 @@ final class RestoreFilesPreflightStep implements Step {
 		$at = (int) $cursor['at'];
 		if ( $at >= count( $lists['paths'] ) ) {
 			$cursor = array(
-				'phase'   => 'space',
-				'fs'      => $cursor['fs'],
-				'bytes'   => $cursor['bytes'],
-				'count'   => (int) $cursor['count'],
-				'lost'    => (string) ( $cursor['lost'] ?? '' ),
-				'mapped'  => $cursor['mapped'],
-				'counted' => (int) $cursor['counted'],
-				'tops'    => $cursor['tops'],
-				'missing' => $cursor['missing'],
+				'phase'            => 'space',
+				'fs'               => $cursor['fs'],
+				'bytes'            => $cursor['bytes'],
+				'count'            => (int) $cursor['count'],
+				'lost'             => (string) ( $cursor['lost'] ?? '' ),
+				'mapped'           => $cursor['mapped'],
+				'counted'          => (int) $cursor['counted'],
+				'tops'             => $cursor['tops'],
+				'missing'          => $cursor['missing'],
 				// The paths the manifest counts and does not name: where they are cannot be told, so they count.
-				'unnamed' => (int) $cursor['unnamed'] + $lists['more'],
+				'unnamed'          => (int) $cursor['unnamed'] + $lists['more'],
+				'unnamed_not_held' => (int) ( $cursor['unnamed_not_held'] ?? 0 ) + $lists['more_not_held'],
 			);
 			$context->checkpoint( $cursor, 69, __( 'Checking the free space', 'wp-checkpoint' ) );
 			return $cursor;
@@ -951,14 +960,20 @@ final class RestoreFilesPreflightStep implements Step {
 			}
 		);
 
-		$at                 = $judged['at'];
-		$cursor['unnamed'] += $judged['unnamed'];
-		$text               = '';
+		$at                         = $judged['at'];
+		$cursor['unnamed']         += $judged['unnamed'];
+		$cursor['unnamed_not_held'] = (int) ( $cursor['unnamed_not_held'] ?? 0 ) + $judged['unnamed_not_held'];
+		$text                       = '';
 		foreach ( $judged['counted'] as $entry ) {
 			$group  = $entry['group'];
-			$before = isset( $cursor['missing'][ $group ] ) ? (array) $cursor['missing'][ $group ] : array( 0, '' );
-			// A digest of the group's paths so far, in the manifest's order: the question's id (an answer holds for these paths).
-			$cursor['missing'][ $group ] = array( (int) $before[0] + 1, hash( 'sha256', (string) $before[1] . "\n" . $entry['p'] ) );
+			$before = isset( $cursor['missing'][ $group ] ) ? (array) $cursor['missing'][ $group ] : array( 0, '', 0 );
+			// A digest of the group's paths so far, in the manifest's order: the question's id (an answer holds for these
+			// paths). And how many of them are files.not_held's (RestoreJob::ACCEPT_NOT_HELD).
+			$cursor['missing'][ $group ] = array(
+				(int) $before[0] + 1,
+				hash( 'sha256', (string) $before[1] . "\n" . $entry['p'] ),
+				(int) ( $before[2] ?? 0 ) + ( 'not_held' === $entry['from'] ? 1 : 0 ),
+			);
 			$text                       .= self::json(
 				array(
 					'p'    => $entry['p'],
@@ -994,7 +1009,8 @@ final class RestoreFilesPreflightStep implements Step {
 	 * - P3 it ends before $page paths and before the end only once it has read $cap.
 	 * - P4 the same answer however the paths are split into units: a path counts when this site has it, when where it
 	 *   would be cannot be listed whole (more than $most entries, or not listable at all), or when it is a name shown
-	 *   in place of one an archive cannot hold (as_shown()); unnamed for a spelling no archive path has.
+	 *   in place of one an archive cannot hold (as_shown()); unnamed for a spelling no archive path has. A path counted
+	 *   keeps its list; of the unnamed, those of files.not_held are counted apart too (RestoreJob::ACCEPT_NOT_HELD).
 	 *
 	 * @param array<int, array{p: string, from: string}> $paths Of missing_lists().
 	 * @param int                                        $at    The first to judge.
@@ -1002,7 +1018,7 @@ final class RestoreFilesPreflightStep implements Step {
 	 * @param int                                        $most  A directory listed only with at most this many entries.
 	 * @param int                                        $cap   Ends once the listings cost this much (Paths::positively_gone()'s $read).
 	 * @param callable                                   $where function( string $p ): array{group: string, live: string}|null (missing_group()).
-	 * @return array{at: int, read: int, unnamed: int, counted: array<int, array{p: string, from: string, group: string}>}
+	 * @return array{at: int, read: int, unnamed: int, unnamed_not_held: int, counted: array<int, array{p: string, from: string, group: string}>}
 	 */
 	public static function judge_page( array $paths, int $at, int $page, int $most, int $cap, callable $where ): array {
 		// Each bound is at least one: a page always judges a path (P2), and a directory is never listed without a limit (P1).
@@ -1010,10 +1026,11 @@ final class RestoreFilesPreflightStep implements Step {
 		$most     = max( 1, $most );
 		$cap      = max( 1, $cap );
 		$out      = array(
-			'at'      => $at,
-			'read'    => 0,
-			'unnamed' => 0,
-			'counted' => array(),
+			'at'               => $at,
+			'read'             => 0,
+			'unnamed'          => 0,
+			'unnamed_not_held' => 0,
+			'counted'          => array(),
 		);
 		$listings = array(); // The directories listed for this unit's paths.
 		$total    = count( $paths );
@@ -1026,6 +1043,9 @@ final class RestoreFilesPreflightStep implements Step {
 			}
 			if ( self::UNNAMED === $place['group'] ) {
 				++$out['unnamed'];
+				if ( 'not_held' === $entry['from'] ) {
+					++$out['unnamed_not_held'];
+				}
 				continue;
 			}
 			$read = 0;
@@ -1060,15 +1080,17 @@ final class RestoreFilesPreflightStep implements Step {
 	/**
 	 * The paths the backup's manifest says are not in the backup, in the order of its lists (files.unread, then
 	 * files.left_out, then files.not_held), each with the list it is from, and how many the lists count without naming
-	 * them. None for a manifest without files.unread (written before it was): it does not say.
+	 * them ("more", of which "more_not_held" files.not_held counts). None for a manifest without files.unread (written
+	 * before it was): it does not say.
 	 *
 	 * @param Manifest $manifest Manifest.
-	 * @return array{paths: array<int, array{p: string, from: string}>, more: int}
+	 * @return array{paths: array<int, array{p: string, from: string}>, more: int, more_not_held: int}
 	 */
 	private static function missing_lists( Manifest $manifest ): array {
 		$out = array(
-			'paths' => array(),
-			'more'  => 0,
+			'paths'         => array(),
+			'more'          => 0,
+			'more_not_held' => 0,
 		);
 		if ( null === $manifest->unread() ) {
 			return $out;
@@ -1088,6 +1110,9 @@ final class RestoreFilesPreflightStep implements Step {
 				);
 			}
 			$out['more'] += (int) $list['more'];
+			if ( 'not_held' === $from ) {
+				$out['more_not_held'] += (int) $list['more'];
+			}
 		}
 		return $out;
 	}
@@ -1306,7 +1331,15 @@ final class RestoreFilesPreflightStep implements Step {
 		$unnamed = array() === $replaced ? 0 : (int) ( $cursor['unnamed'] ?? 0 );
 		// An answer holds for these paths, and for as many the manifest does not name.
 		$gone = self::MISSING_QUESTION . '_' . substr( hash( 'sha256', implode( "\n", $digests ) . "\nunnamed " . $unnamed ), 0, 16 );
-		if ( $missing + $unnamed > 0 ) {
+		// A restore nobody attends, told to (RestoreJob::ACCEPT_NOT_HELD), goes on without the question when every one
+		// of them is of a kind a backup does not hold (files.not_held); one of another list, and it fails as without.
+		$options = RestoreJob::options( $context->options() );
+		$held    = array() === $replaced ? 0 : (int) ( $cursor['unnamed_not_held'] ?? 0 );
+		foreach ( $counted as $group ) {
+			$held += (int) ( $cursor['missing'][ $group ][2] ?? 0 ); // None said (a cursor without it): none let go.
+		}
+		$let = $missing + $unnamed > 0 && $options['unattended'] && $options[ RestoreJob::ACCEPT_NOT_HELD ] && $held === $missing + $unnamed;
+		if ( $missing + $unnamed > 0 && ! $let ) {
 			$answer = $answers[ $gone ] ?? null;
 			if ( 'stop' === $answer ) {
 				$stopped[] = $gone;
@@ -1380,7 +1413,9 @@ final class RestoreFilesPreflightStep implements Step {
 		if ( $unmapped > 0 ) {
 			$context->logger()->warning( 'Paths of the backup that belong to no content group are not restored, as chosen', array( 'count' => $unmapped ) );
 		}
-		if ( $missing + $unnamed > 0 ) {
+		if ( $let ) {
+			$this->let_not_held( $context, $counted, $missing, $unnamed );
+		} elseif ( $missing + $unnamed > 0 ) {
 			$context->logger()->warning(
 				'Paths this site has that the backup does not hold are missing after the restore, as chosen: they are moved aside with the directories the restore replaces',
 				array(
@@ -1431,7 +1466,64 @@ final class RestoreFilesPreflightStep implements Step {
 		$context->record( self::RECORD_EMPTIED, implode( ',', array_values( array_intersect( $emptied, $staged ) ) ) );
 		$context->record( self::RECORD_SKIPPED, $unmapped );
 		$context->record( self::RECORD_OTHER, in_array( StagingLayout::OTHER, $staged, true ) ? 1 : 0 );
+		$context->record( self::RECORD_NOT_HELD, $let ? $missing + $unnamed : 0 );
+		$context->record( self::RECORD_NOT_HELD_UNNAMED, $let ? $unnamed : 0 );
 		return StepResult::done( __( 'The backup\'s files can be staged here', 'wp-checkpoint' ) );
+	}
+
+	/**
+	 * A restore nobody attends that goes on, as RestoreJob::ACCEPT_NOT_HELD lets it, although paths this site has
+	 * would be missing after it, all of them of a kind a backup does not hold: the job log lists each of them that
+	 * the manifest names (MISSING's lines in the groups counted; as many as the manifest's list holds, at most), and
+	 * how many it does not name.
+	 *
+	 * @param JobContext $context Context.
+	 * @param string[]   $groups  The groups counted (the restore replaces them).
+	 * @param int        $named   How many of the paths MISSING lists in them.
+	 * @param int        $unnamed How many the manifest does not name.
+	 * @return void
+	 * @throws WorkLost When MISSING cannot be read, or does not hold as many as recorded.
+	 */
+	private function let_not_held( JobContext $context, array $groups, int $named, int $unnamed ): void {
+		$context->logger()->warning(
+			sprintf( 'Paths this site has that the backup does not hold are missing after the restore: all of them are of a kind a backup does not hold (links, FIFOs, sockets), and the restore option "%s" lets a restore nobody attends go on past those. They are moved aside with the directories the restore replaces; each one the backup names is listed below', RestoreJob::ACCEPT_NOT_HELD ),
+			array(
+				'count'   => $named,
+				'unnamed' => $unnamed,
+				'groups'  => $groups,
+			)
+		);
+		$in     = array_flip( $groups );
+		$listed = 0;
+		$handle = @fopen( RestoreFiles::path( $context->work_path(), RestoreFiles::MISSING ), 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- a work file; a warning would put its path into the error log.
+		if ( false === $handle ) {
+			throw new WorkLost( 'A work file of the restore cannot be read back.' );
+		}
+		try {
+			// As many lines as the manifest's lists hold, at most (Manifest::MAX_UNREAD_PATHS each).
+			while ( false !== ( $text = fgets( $handle, 65536 ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition,WordPress.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition -- the idiom of fgets().
+				$data = json_decode( $text, true );
+				if ( ! is_array( $data ) || ! is_string( $data['p'] ?? null ) || ! is_string( $data['g'] ?? null ) || ! isset( $in[ $data['g'] ] ) ) {
+					continue;
+				}
+				if ( 'not_held' !== ( $data['from'] ?? null ) ) {
+					throw new WorkLost( 'A work file of the restore is not what was recorded.' );
+				}
+				++$listed;
+				$context->logger()->warning(
+					'Missing after the restore (of a kind a backup does not hold)',
+					array(
+						'path'  => $data['p'],
+						'group' => $data['g'],
+					)
+				);
+			}
+		} finally {
+			fclose( $handle );
+		}
+		if ( $listed !== $named ) {
+			throw new WorkLost( 'A work file of the restore is not what was recorded.' );
+		}
 	}
 
 	/**

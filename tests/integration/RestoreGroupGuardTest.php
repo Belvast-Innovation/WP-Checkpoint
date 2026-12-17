@@ -14,6 +14,7 @@ use WPCheckpoint\Jobs\JobRepository;
 use WPCheckpoint\Jobs\PackStep;
 use WPCheckpoint\Jobs\QuestionText;
 use WPCheckpoint\Jobs\RestoreFilesPreflightStep;
+use WPCheckpoint\Jobs\RestoreJob;
 use WPCheckpoint\Jobs\RestorePreflightStep;
 use WPCheckpoint\Jobs\RestoreVerifyStep;
 use WPCheckpoint\Jobs\StepResult;
@@ -1433,6 +1434,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$words = $this->words( $job, RestoreFilesPreflightStep::EMPTY_KIND );
 		$this->assertSame( array( 'mu-plugins' ), $words['listed'] );
 		$this->assertStringContainsString( $says, $words['text'] );
+		// What replacing does, said in the question (the question about missing paths does not count this group).
+		$this->assertStringContainsString( 'Replace: put an empty directory in its place; what is there now is moved aside, and comes back only if the restore is undone.', $words['text'] );
 		$this->assertStringNotContainsString( 'absent' === $state ? 'did not find the directory empty' : 'did not have', $words['text'], 'and not the words of the other state' );
 		$this->assertSame( $before, self::tree( $this->dirs['mu-plugins'] ), 'nothing was changed before the answer' );
 		$done = $this->swapped( $this->answered( $job, array( RestoreFilesPreflightStep::EMPTY_KIND => 'keep' ) ) );
@@ -1913,6 +1916,127 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( SwapStep::ID, $whole->step, 'it goes on: ' . $whole->status . ' ' . $whole->last_error );
 		$this->assertNotSame( Job::FAILED, $whole->status );
 		Plugin::instance()->job_actions()->cancel( $whole->id );
+	}
+
+	/**
+	 * The options of a restore nobody attends, with or without RestoreJob::ACCEPT_NOT_HELD.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private static function unattended( bool $accept ): array {
+		$options = array(
+			'unattended' => true,
+			'policy'     => array(
+				'uncertain_tables'        => 'exclude',
+				'shared_tables'           => 'exclude',
+				LinkedTargets::POLICY_KEY => 'swap',
+				'unverified'              => 'keep',
+			),
+		);
+		if ( $accept ) {
+			$options[ RestoreJob::ACCEPT_NOT_HELD ] = true;
+		}
+		return $options;
+	}
+
+	/**
+	 * Paths this site has, all of a kind a backup does not hold (two named, in two groups the restore replaces, and
+	 * one more counted without a name): a restore nobody attends goes on past them only when told to, and lists them.
+	 */
+	public function test_an_unattended_restore_told_to_accept_paths_of_a_kind_a_backup_does_not_hold_goes_on_and_lists_them(): void {
+		$files = self::backup_files();
+		$named = array( 'wp-content/uploads/live.txt', 'wp-content/plugins/live-plugin/live.php' );
+		$lists = array( 'not_held' => array( $named, 1 ) );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+		$tree  = $this->archive_tree();
+		foreach ( $named as $path ) {
+			$this->assertArrayHasKey( $path, $tree, 'the control: this site has it' );
+		}
+
+		// Not told to: it fails, and says which option would have let it go on, and for what only.
+		$refused = $this->restore( $base, self::unattended( false ) );
+		$this->assertSame( Job::FAILED, $refused->status, 'nobody would answer' );
+		$this->assertStringContainsString( 'whether to go on although files and directories this site has would be missing after the restore', (string) $refused->last_error );
+		$this->assertStringContainsString( 'The restore option "accept_not_held" lets a restore nobody attends go on only where all of them are of a kind a backup does not hold (links, FIFOs, sockets); it does not cover paths that could not be read or were left out', (string) $refused->last_error );
+		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
+
+		$job = $this->restore( $base, self::unattended( true ) );
+		$this->assertSame( array(), $job->questions, 'not asked: ' . $job->last_error );
+		$done = $this->swapped( $job );
+		$after = $this->archive_tree();
+		foreach ( $named as $path ) {
+			$this->assertArrayNotHasKey( $path, $after, 'missing after the restore' );
+		}
+		$this->assertSame( 'restored upload', $after['wp-content/uploads/2026/10/restored.txt'] ?? null, 'the backup is restored' );
+		$this->assertStringContainsString( '3 files and directories this site had are missing after the restore: they are of a kind a backup does not hold (links, FIFOs, sockets), and the restore option accept_not_held let this restore go on without them; they were moved aside with the directories the restore replaced. The job log lists them one by one.', (string) $done->progress_message );
+		$this->assertStringContainsString( 'The backup counts 1 of them without naming it, so the log cannot list it.', (string) $done->progress_message );
+		$log = self::log_of( $done );
+		$this->assertStringContainsString( 'accept_not_held', $log );
+		$this->assertStringContainsString( 'lets a restore nobody attends go on past those', $log );
+		$this->assertSame( 2, substr_count( $log, 'Missing after the restore (of a kind a backup does not hold)' ), 'one line for each path the backup names' );
+		foreach ( array( 'live.txt', 'live-plugin' ) as $name ) {
+			$this->assertStringContainsString( $name, $log );
+		}
+	}
+
+	/**
+	 * Lists other than files.not_held, alone or with it: the option does not let a restore nobody attends go on past them.
+	 *
+	 * @return array<string, array{0: array<string, array>}>
+	 */
+	public function data_lists_the_option_does_not_cover(): array {
+		$held = array( 'wp-content/plugins/live-plugin/live.php' );
+		return array(
+			'could not be read'                     => array( array( 'unread' => array( array( 'wp-content/uploads/live.txt' ) ) ) ),
+			'left out'                              => array( array( 'left_out' => array( array( 'wp-content/uploads/live.txt' ) ) ) ),
+			'could not be read, with one not held'  => array(
+				array(
+					'unread'   => array( array( 'wp-content/uploads/live.txt' ) ),
+					'not_held' => array( $held ),
+				),
+			),
+			'left out, with one not held'           => array(
+				array(
+					'left_out' => array( array( 'wp-content/uploads/live.txt' ) ),
+					'not_held' => array( $held ),
+				),
+			),
+			'one not read counted without its name' => array(
+				array(
+					'unread'   => array( array(), 1 ),
+					'not_held' => array( $held ),
+				),
+			),
+		);
+	}
+
+	/**
+	 * @dataProvider data_lists_the_option_does_not_cover
+	 */
+	public function test_an_unattended_restore_fails_past_paths_not_read_or_left_out_whether_or_not_told_to_accept_those_not_held( array $lists ): void {
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+		$tree  = $this->archive_tree();
+		foreach ( array( false, true ) as $accept ) {
+			$job = $this->restore( $base, self::unattended( $accept ) );
+			$this->assertSame( Job::FAILED, $job->status, ( $accept ? 'told to accept those not held' : 'not told' ) . ': ' . $job->step . ' ' . $job->last_error );
+			$this->assertStringContainsString( 'whether to go on although files and directories this site has would be missing after the restore', (string) $job->last_error );
+			$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
+		}
+	}
+
+	/**
+	 * A restore somebody attends is asked as without the option.
+	 */
+	public function test_an_attended_restore_told_to_accept_paths_not_held_is_asked_as_without(): void {
+		$files = self::backup_files();
+		$lists = array( 'not_held' => array( array( 'wp-content/plugins/live-plugin/live.php' ) ) );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+		$job   = $this->restore( $base, array( RestoreJob::ACCEPT_NOT_HELD => true ) );
+		$this->assertSame( Job::PAUSED, $job->status, 'it asks: ' . $job->step . ' ' . $job->last_error );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ) );
+		$this->assertSame( 1, $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'] );
+		Plugin::instance()->job_actions()->cancel( $job->id );
 	}
 
 	public function test_a_backup_whose_manifest_does_not_say_what_it_left_out_is_not_asked_about(): void {

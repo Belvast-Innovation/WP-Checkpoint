@@ -53,7 +53,7 @@ final class MissingPagesTest extends TestCase {
 			$this->one_case( $seed, $seen );
 		}
 		ksort( $seen );
-		$kinds = array( 'there', 'gone listed', 'gone too large', 'gone deeper', 'a chain climbed twice in a page', 'shown left out', 'shown elsewhere', 'no place', 'unnamed', 'ended by page', 'ended by cap', 'ended at the end' );
+		$kinds = array( 'there', 'gone listed', 'gone too large', 'gone deeper', 'a chain climbed twice in a page', 'shown left out', 'shown elsewhere', 'no place', 'unnamed', 'unnamed, not held', 'counted, not held', 'ended by page', 'ended by cap', 'ended at the end' );
 		// Not on Windows, and not for a user whom permissions do not stop (root opens them all the same: the oracle
 		// knows, but there is no such case to count).
 		if ( '\\' !== DIRECTORY_SEPARATOR && 0 === ( $seen['locked, and opened all the same'] ?? 0 ) ) {
@@ -99,6 +99,7 @@ final class MissingPagesTest extends TestCase {
 			}
 		}
 		$paths  = array();
+		$froms  = array(); // p => its list.
 		$places = array(); // p => the place where() gives.
 		$expect = array(); // p => counted, unnamed, or neither ('').
 		$climbs = array(); // p => array( directories not there it climbs past, the directory there it looks at ('' for none), the chain ).
@@ -136,6 +137,7 @@ final class MissingPagesTest extends TestCase {
 				'p'    => $p,
 				'from' => $from,
 			);
+			$froms[ $p ]   = $from;
 			$places[ $p ]  = 'no place' === $kind ? null : array(
 				'group' => 'unnamed' === $kind ? RestoreFilesPreflightStep::UNNAMED : 'uploads',
 				'live'  => 'unnamed' === $kind ? '' : $live,
@@ -158,8 +160,9 @@ final class MissingPagesTest extends TestCase {
 		$page    = mt_rand( 1, 10 );
 		$cap     = mt_rand( 1, 40 );
 		$at      = 0;
-		$counted = array();
-		$unnamed = 0;
+		$counted  = array();
+		$unnamed  = 0;
+		$not_held = 0;
 		$why     = 'seed ' . $seed . ' (most ' . $most . ', cap ' . $cap . ', page ' . $page . ')';
 		while ( $at < count( $paths ) ) {
 			$out    = RestoreFilesPreflightStep::judge_page( $paths, $at, $page, $most, $cap, $where );
@@ -212,10 +215,21 @@ final class MissingPagesTest extends TestCase {
 			foreach ( $out['counted'] as $entry ) {
 				$counted[] = $entry['p'];
 				$this->assertSame( 'uploads', $entry['group'], $why );
+				$this->assertSame( $froms[ $entry['p'] ], $entry['from'], $why . ': a path counted keeps its list' );
 			}
-			$unnamed += $out['unnamed'];
-			$at       = $out['at'];
+			$unnamed  += $out['unnamed'];
+			$not_held += $out['unnamed_not_held'];
+			$at        = $out['at'];
 		}
+		// Of the unnamed, those of files.not_held, as known from the construction.
+		$expected = 0;
+		foreach ( $expect as $p => $e ) {
+			if ( 'not_held' === $froms[ $p ] && '' !== $e ) {
+				$seen[ $e . ', not held' ] = ( $seen[ $e . ', not held' ] ?? 0 ) + 1;
+			}
+			$expected += 'unnamed' === $e && 'not_held' === $froms[ $p ] ? 1 : 0;
+		}
+		$this->assertSame( $expected, $not_held, $why );
 		// P4 the same answer however split: as known from the construction.
 		$this->assertSame( array_keys( array_filter( $expect, static function ( $e ) { return 'counted' === $e; } ) ), $counted, $why );
 		$this->assertSame( count( array_filter( $expect, static function ( $e ) { return 'unnamed' === $e; } ) ), $unnamed, $why );
