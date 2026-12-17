@@ -4457,14 +4457,18 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			$text .= ' ' . sprintf(
 				/* translators: %d: number of files and directories */
 				_n(
-					'%d file or directory this site had is missing after the restore: it is of a kind a backup does not hold (a link, FIFO or socket), and the restore option accept_not_held let this restore go on without it; it was moved aside with the directory the restore replaced. The job log lists it.',
-					'%d files and directories this site had are missing after the restore: they are of a kind a backup does not hold (links, FIFOs, sockets), and the restore option accept_not_held let this restore go on without them; they were moved aside with the directories the restore replaced. The job log lists them one by one.',
+					'%d file or directory this site had is missing after the restore: it is of a kind a backup does not hold (a link, FIFO or socket), and the restore option accept_not_held let this restore go on without it; it was moved aside with the directory the restore replaced.',
+					'%d files and directories this site had are missing after the restore: they are of a kind a backup does not hold (links, FIFOs, sockets), and the restore option accept_not_held let this restore go on without them; they were moved aside with the directories the restore replaced.',
 					$let_go,
 					'wp-checkpoint'
 				),
 				$let_go
 			);
 			$unnamed = $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_NOT_HELD_UNNAMED ] ?? null;
+			// The log lists the ones the backup names: none, when it only counts them.
+			if ( ! is_int( $unnamed ) || $unnamed < $let_go ) {
+				$text .= ' ' . _n( 'The job log lists it.', 'The job log lists them one by one.', $let_go, 'wp-checkpoint' );
+			}
 			if ( is_int( $unnamed ) && $unnamed > 0 ) {
 				$text .= ' ' . sprintf(
 					/* translators: %d: number of files and directories */

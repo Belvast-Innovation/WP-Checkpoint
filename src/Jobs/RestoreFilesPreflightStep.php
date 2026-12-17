@@ -1493,6 +1493,11 @@ final class RestoreFilesPreflightStep implements Step {
 				'groups'  => $groups,
 			)
 		);
+		if ( 0 === $named ) {
+			// The backup only counts them: nothing to list, and MISSING may not be there (missing() writes it only
+			// when it counts a path this site has).
+			return;
+		}
 		$in     = array_flip( $groups );
 		$listed = 0;
 		$handle = @fopen( RestoreFiles::path( $context->work_path(), RestoreFiles::MISSING ), 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- a work file; a warning would put its path into the error log.

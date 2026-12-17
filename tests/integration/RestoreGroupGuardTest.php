@@ -2038,6 +2038,29 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	}
 
 	/**
+	 * A backup that only counts a path of a kind it does not hold, naming none: no path is listed as missing (the
+	 * restore writes no list of them), and a restore nobody attends, told to, goes on all the same and says the log
+	 * cannot list it.
+	 */
+	public function test_an_unattended_restore_told_to_accept_paths_not_held_goes_on_when_the_backup_names_none_of_them(): void {
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, array( 'not_held' => array( array(), 1 ) ) );
+
+		// The control: it is counted, so a restore not told to fails.
+		$refused = $this->restore( $base, self::unattended( false ) );
+		$this->assertSame( Job::FAILED, $refused->status, 'nobody would answer' );
+		$this->assertStringContainsString( 'whether to go on although files and directories this site has would be missing after the restore', (string) $refused->last_error );
+
+		list( $done, $printed ) = $this->let_go( $base );
+		$this->assertSame( 'restored upload', $this->archive_tree()['wp-content/uploads/2026/10/restored.txt'] ?? null, 'the backup is restored' );
+		$this->assertStringContainsString( '1 file or directory this site had is missing after the restore: it is of a kind a backup does not hold (a link, FIFO or socket), and the restore option accept_not_held let this restore go on without it; it was moved aside with the directory the restore replaced. The backup counts 1 of them without naming it, so the log cannot list it.', $printed );
+		$this->assertStringNotContainsString( 'The job log lists', $printed, 'it lists none' );
+		$log = self::log_of( $done );
+		$this->assertStringContainsString( 'lets a restore nobody attends go on past those', $log );
+		$this->assertSame( 0, substr_count( $log, 'Missing after the restore (of a kind a backup does not hold)' ) );
+	}
+
+	/**
 	 * Lists other than files.not_held, alone or with it: the option does not let a restore nobody attends go on past them.
 	 *
 	 * @return array<string, array{0: array<string, array>}>
