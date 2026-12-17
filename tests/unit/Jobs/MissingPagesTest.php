@@ -85,7 +85,9 @@ final class MissingPagesTest extends TestCase {
 			for ( $e = 0; $e < $dirs[ $dir ]; $e++ ) {
 				touch( $dir . '/e' . $e );
 			}
-			if ( '\\' !== DIRECTORY_SEPARATOR && 0 === mt_rand( 0, 4 ) ) {
+			// Drawn on every platform, so that a seed makes the same case everywhere (on Windows the draw does not lock it).
+			$lock = 0 === mt_rand( 0, 4 );
+			if ( $lock && '\\' !== DIRECTORY_SEPARATOR ) {
 				chmod( $dir, 0311 ); // Its entries can be looked at by name; it cannot be listed.
 				$this->locked[] = $dir;
 			}
