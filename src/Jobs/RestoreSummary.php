@@ -112,14 +112,15 @@ final class RestoreSummary {
 		$lines   = array();
 		if ( $named > 0 ) {
 			$lines[] = sprintf(
-				/* translators: 1: number of files and directories, 2: the kinds of entry a backup does not hold */
+				/* translators: 1: number of files and directories, 2: what can be told of them (MissingPaths), 3: the kinds of entry a backup does not hold */
 				_n(
-					'%1$d file or directory this site had is missing after the restore: it is of a kind a backup does not hold (%2$s), and the restore option accept_not_held let this restore go on without it. It was moved aside with the directory the restore replaced; the job log lists it.',
-					'%1$d files and directories this site had are missing after the restore: they are of a kind a backup does not hold (%2$s), and the restore option accept_not_held let this restore go on without them. They were moved aside with the directories the restore replaced; the job log lists them one by one.',
+					'%1$d file or directory is missing after the restore (%2$s): it is of a kind a backup does not hold (%3$s), and the restore option accept_not_held let this restore go on without it. It was moved aside with the directory the restore replaced; the job log lists it.',
+					'%1$d files and directories are missing after the restore (%2$s): they are of a kind a backup does not hold (%3$s), and the restore option accept_not_held let this restore go on without them. They were moved aside with the directories the restore replaced; the job log lists them one by one.',
 					$named,
 					'wp-checkpoint'
 				),
 				$named,
+				MissingPaths::named( $named ),
 				$kinds
 			);
 		}

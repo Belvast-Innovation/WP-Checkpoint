@@ -55,7 +55,7 @@ final class RestoreSummaryTest extends TestCase {
 		$this->assertStringStartsWith( 'The plugins directory holds WP Checkpoint only', $lines[4] );
 		$this->assertStringStartsWith( '1 path of the backup was not restored', $lines[5] );
 		$this->assertStringStartsWith( 'In the content directory itself', $lines[6] );
-		$this->assertStringStartsWith( '2 files and directories this site had are missing', $lines[7] );
+		$this->assertStringStartsWith( '2 files and directories are missing after the restore (this site had them when the restore looked, or they could not be shown to be gone)', $lines[7] );
 		$this->assertStringContainsString( 'the job log lists them one by one.', $lines[7] );
 		$this->assertStringStartsWith( '1 more of a kind a backup does not hold', $lines[8], 'the ones only counted, on a line of their own' );
 	}
@@ -67,13 +67,13 @@ final class RestoreSummaryTest extends TestCase {
 	 */
 	public static function let_go_cases(): array {
 		return array(
-			'one named'                  => array( 1, 0, array( '1 file or directory this site had is missing', 'the job log lists it.' ), array( 'may be missing' ) ),
-			'two named'                  => array( 2, 0, array( '2 files and directories this site had are missing', 'the job log lists them one by one.' ), array( 'may be missing' ) ),
-			'one counted only'           => array( 1, 1, array( '1 file or directory of a kind a backup does not hold', 'may be missing after the restore', 'whether this site had it cannot be told', 'the job log cannot list it.', 'go on without it.' ), array( 'this site had is missing', 'lists it.' ) ),
-			'three counted only'         => array( 3, 3, array( '3 files and directories of a kind', 'whether this site had them cannot be told', 'cannot list them.' ), array( 'this site had are missing' ) ),
-			'two named and one counted'  => array( 3, 1, array( '2 files and directories this site had are missing', 'one by one.', '1 more of a kind a backup does not hold', 'may be missing too', 'had it cannot be told' ), array( '3 files' ) ),
-			'one named and two counted'  => array( 3, 2, array( '1 file or directory this site had is missing', 'the job log lists it.', '2 more of a kind', 'had them cannot be told' ), array( '3 files', 'lists them' ) ),
-			'more counted than in total' => array( 2, 5, array( '2 files and directories of a kind' ), array( 'this site had are missing', 'more of a kind' ) ),
+			'one named'                  => array( 1, 0, array( '1 file or directory is missing after the restore (this site had it when the restore looked, or it could not be shown to be gone)', 'the job log lists it.' ), array( 'may be missing' ) ),
+			'two named'                  => array( 2, 0, array( '2 files and directories are missing after the restore (this site had them', 'the job log lists them one by one.' ), array( 'may be missing' ) ),
+			'one counted only'           => array( 1, 1, array( '1 file or directory of a kind a backup does not hold', 'may be missing after the restore', 'whether this site had it cannot be told', 'the job log cannot list it.', 'go on without it.' ), array( 'is missing after the restore (', 'lists it.' ) ),
+			'three counted only'         => array( 3, 3, array( '3 files and directories of a kind', 'whether this site had them cannot be told', 'cannot list them.' ), array( 'are missing after the restore (' ) ),
+			'two named and one counted'  => array( 3, 1, array( '2 files and directories are missing after the restore (this site had them', 'one by one.', '1 more of a kind a backup does not hold', 'may be missing too', 'had it cannot be told' ), array( '3 files' ) ),
+			'one named and two counted'  => array( 3, 2, array( '1 file or directory is missing after the restore (this site had it', 'the job log lists it.', '2 more of a kind', 'had them cannot be told' ), array( '3 files', 'lists them' ) ),
+			'more counted than in total' => array( 2, 5, array( '2 files and directories of a kind' ), array( 'are missing after the restore (', 'more of a kind' ) ),
 		);
 	}
 

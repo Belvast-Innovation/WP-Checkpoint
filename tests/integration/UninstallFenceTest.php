@@ -235,7 +235,7 @@ final class UninstallFenceTest extends SwapTestCase {
 			$this->assertSame( Job::SITE_UNTOUCHED, $now->site_state, $how . ': not entered' );
 			$this->assertNotSame( 'enter', $now->cursor['phase'] ?? '', $how . ': the cursor is the one last written, not the refused one' );
 			$this->assertSame( 0, (int) ( $now->cursor['__runner']['retries'] ?? 0 ), $how . ': not counted as a try' );
-			$this->assertSame( 'The restore waits to change the site: WP Checkpoint is being uninstalled, or its tables are not up to date. The job log says more.', (string) $now->progress_message, $how . ': what it waits for on the job, in a few words' );
+			$this->assertSame( 'The restore waits: WP Checkpoint is being uninstalled here or on a site sharing this database, or its tables are not up to date.', (string) $now->progress_message, $how . ': what it waits for on the job, in a few words' );
 			$this->assertStringContainsString( 'closed' === $how ? 'WP Checkpoint is being uninstalled on this site' : 'The uninstall fence is not there', JobLog::of( $now ), $how . ': the reason in full in the log' );
 			$this->assertFalse( Maintenance::held_in( $this->abspath ), $how . ': no maintenance file' );
 			$this->assertSame( $before, $this->site(), $how . ': the site is untouched' );

@@ -1118,13 +1118,20 @@ final class SiteStateTest extends WP_UnitTestCase {
 		$log = $this->log_of( $held->id );
 		$this->assertSame( 1, substr_count( $log, 'The job is not run' ), 'once in three ticks: ' . $log );
 		$this->assertStringContainsString( 'takeover_mark', $log, 'with the reason' );
-		$this->assertStringContainsString( 'takeover_mark', $this->repo->find( $held->id )->progress_message, 'and as its progress message (its start: the column holds 191 characters)' );
+		// Its progress message: a head the column holds whole (written without a run: no "the job log has the full text"
+		// that the log might not bear out), marked with what the table lacks.
+		$first = $this->repo->find( $held->id )->progress_message;
+		$this->assertStringStartsWith( 'This job holds the site changed and is not run until the job table has the columns it needs (problem ', $first );
+		$this->assertTrue( \WPCheckpoint\Jobs\JobStore::fits( $first ) );
+		$this->assertStringNotContainsString( \WPCheckpoint\Jobs\JobStore::CUT_MARKER, $first );
 		$wpdb->query( 'ALTER TABLE ' . Schema::jobs_table() . ' DROP COLUMN cron_deferrals' ); // Another reason.
 		$this->runner( true )->tick( $held->id, $this->now );
 		$this->runner( true )->tick( $held->id, $this->now );
 		$log = $this->log_of( $held->id );
 		$this->assertSame( 2, substr_count( $log, 'The job is not run' ), 'once more when the reason changed: ' . $log );
 		$this->assertStringContainsString( 'cron_deferrals', $log );
+		$this->assertNotSame( $first, $this->repo->find( $held->id )->progress_message, 'another reason, another message' );
+		$this->assertStringNotContainsString( \WPCheckpoint\Jobs\JobStore::CUT_MARKER, $this->repo->find( $held->id )->progress_message );
 		// While a live run holds it, that is what is said.
 		$this->set( $held->id, array( 'lock_token' => 'a-live-run', 'locked_until' => time() + 600 ) );
 		$busy = $this->runner( true )->tick( $held->id, $this->now );

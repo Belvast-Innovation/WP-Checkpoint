@@ -52,6 +52,11 @@ final class StoredMessageLengthTest extends TestCase {
 		'self::waits_for_file'   => 2,
 		'->give_up_undo'         => 3,
 		'RestoreAsk::ask'        => 3,
+		// The repository's writes of a message made without a run.
+		'->reopen_for_undo'      => 2,
+		'->reopen_for_redo'      => 2,
+		'->claim_put_back'       => 4,
+		'->note_held_back'       => 1,
 	);
 
 	/**
@@ -62,7 +67,7 @@ final class StoredMessageLengthTest extends TestCase {
 		'src/Jobs/SwapStep.php'       => array( 'other_file', 'undone_text' ),
 		'src/Jobs/JobRepository.php'  => array( 'unanswered_text' ),
 		'src/Jobs/RestoreSummary.php' => array( 'headline' ),
-		'src/Jobs/RunnerTexts.php'    => array( 'fence_closed' ),
+		'src/Jobs/RunnerTexts.php'    => array( 'fence_closed', 'held_unreadable_head', 'held_columns_head' ),
 	);
 
 	/**
@@ -295,6 +300,9 @@ final class StoredMessageLengthTest extends TestCase {
 			$this->assertTrue( JobStore::fits( (string) $other->invoke( null, $left ) ), (string) $outcome );
 		}
 		$this->assertLessThanOrEqual( self::LIMIT, mb_strlen( ( new RunnerTexts( false ) )->fence_closed() ) );
+		// Written without a run: whole, with the most of what they name.
+		$this->assertTrue( JobStore::fits( ( new RunnerTexts( false ) )->held_unreadable_head( JobRepository::unreadable_parts( array( 'cursor_json', 'options_json', 'questions_json' ) ) ) ) );
+		$this->assertTrue( JobStore::fits( ( new RunnerTexts( false ) )->held_columns_head( str_repeat( 'f', 8 ) ) ) );
 		$this->assertLessThanOrEqual( self::LIMIT, mb_strlen( RestoreSummary::headline() ) );
 	}
 }

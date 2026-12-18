@@ -125,7 +125,34 @@ final class RunnerTexts {
 	 * @return string
 	 */
 	public function fence_closed(): string {
-		return $this->translate ? __( 'The restore waits to change the site: WP Checkpoint is being uninstalled, or its tables are not up to date. The job log says more.', 'wp-checkpoint' ) : 'The restore waits to change the site: WP Checkpoint is being uninstalled, or its tables are not up to date. The job log says more.';
+		return $this->translate ? __( 'The restore waits: WP Checkpoint is being uninstalled here or on a site sharing this database, or its tables are not up to date.', 'wp-checkpoint' ) : 'The restore waits: WP Checkpoint is being uninstalled here or on a site sharing this database, or its tables are not up to date.';
+	}
+
+	/**
+	 * What a job whose row cannot be read, and that holds the site changed, says as its message: short enough for the
+	 * column whole (it is written without a run, JobRepository::note_held_back()), naming what cannot be read, so that
+	 * another reason is another message. It does not send the reader to the job log: the line there is written after
+	 * the message, and a process that dies in between leaves none (the run's own output has the reason in full).
+	 *
+	 * @param string $what What cannot be read (JobRepository::unreadable_parts(): at most three of its columns).
+	 * @return string
+	 */
+	public function held_unreadable_head( string $what ): string {
+		/* translators: %s: what of the job's row cannot be read */
+		return sprintf( $this->translate ? __( 'This job holds the site changed and is not run until its row is repaired: %s cannot be read.', 'wp-checkpoint' ) : 'This job holds the site changed and is not run until its row is repaired: %s cannot be read.', $what );
+	}
+
+	/**
+	 * What a job whose table lacks columns, and that holds the site changed, says as its message: short enough for the
+	 * column whole, with a mark of what the table lacks (a few hexadecimal digits of its hash), so that another reason
+	 * is another message (see held_unreadable_head()).
+	 *
+	 * @param string $mark The mark.
+	 * @return string
+	 */
+	public function held_columns_head( string $mark ): string {
+		/* translators: %s: a mark of what the table lacks (hexadecimal digits) */
+		return sprintf( $this->translate ? __( 'This job holds the site changed and is not run until the job table has the columns it needs (problem %s).', 'wp-checkpoint' ) : 'This job holds the site changed and is not run until the job table has the columns it needs (problem %s).', $mark );
 	}
 
 	/**

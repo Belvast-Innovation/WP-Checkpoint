@@ -550,14 +550,15 @@ final class QuestionText {
 			$lines   = array();
 			if ( $named > 0 ) {
 				$lines[] = sprintf(
-					/* translators: %d: number of files and directories */
+					/* translators: 1: number of files and directories, 2: what can be told of them (MissingPaths) */
 					_n(
-						'%d file or directory this site has would be missing after the restore: the backup does not hold it, and the restore replaces the content directory it is in.',
-						'%d files and directories this site has would be missing after the restore: the backup does not hold them, and the restore replaces the content directories they are in.',
+						'%1$d file or directory would be missing after the restore (%2$s): the backup does not hold it, and the restore replaces the content directory it is in.',
+						'%1$d files and directories would be missing after the restore (%2$s): the backup does not hold them, and the restore replaces the content directories they are in.',
 						$named,
 						'wp-checkpoint'
 					),
-					$named
+					$named,
+					MissingPaths::named( $named )
 				);
 			}
 			if ( $unnamed > 0 ) {

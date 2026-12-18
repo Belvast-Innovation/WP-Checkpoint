@@ -1702,6 +1702,17 @@ final class JobRepository implements RunnerRepository {
 	 * @return string
 	 */
 	public static function unreadable_text( array $columns ): string {
+		return self::unreadable_parts( $columns ) . ' cannot be read (the job row was changed or damaged)';
+	}
+
+	/**
+	 * The parts of a job's row that cannot be read, in words ("its options and its questions"): at most the three
+	 * columns Job::$unreadable_columns names.
+	 *
+	 * @param string[] $columns Job::$unreadable_columns.
+	 * @return string
+	 */
+	public static function unreadable_parts( array $columns ): string {
 		$what = array(
 			'cursor_json'    => 'its position (cursor)',
 			'options_json'   => 'its options',
@@ -1711,7 +1722,7 @@ final class JobRepository implements RunnerRepository {
 		foreach ( $columns as $column ) {
 			$said[] = $what[ $column ] ?? $column;
 		}
-		return implode( ' and ', $said ) . ' cannot be read (the job row was changed or damaged)';
+		return implode( ' and ', $said );
 	}
 
 	/**
@@ -1769,9 +1780,10 @@ final class JobRepository implements RunnerRepository {
 	 * Record why a job that holds the site changed is not run (it is not failed: Runner), as its progress message, when
 	 * that is not already what it says: one statement, on a row that holds the site, has not ended and no live run
 	 * holds. True when it was written, that is, when the reason changed: the caller then writes it to the job's log
-	 * once, not on every tick. Compared as the column holds it (fit_message(): its first 191 characters), so reasons
-	 * are told apart by their start, which names what is wrong. The progress time and the update time are left as they
-	 * are (the stall and retention rules read them).
+	 * once, not on every tick. The message fits the column whole (RunnerTexts::held_unreadable_head(),
+	 * held_columns_head(): written without a run, a cut one would send the reader to a log line that may not be
+	 * there), and names what is wrong, so that another reason is another message. The progress time and the update
+	 * time are left as they are (the stall and retention rules read them).
 	 *
 	 * @param Job    $job     Job, as read.
 	 * @param string $message Why (redacted).

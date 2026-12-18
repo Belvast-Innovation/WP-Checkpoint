@@ -1344,7 +1344,7 @@ final class RestoreFilesPreflightStep implements Step {
 			$answer = $answers[ $gone ] ?? null;
 			if ( 'stop' === $answer ) {
 				$stopped[] = $gone;
-				$why[]     = 'The restore was stopped because paths this site has would be missing after it: the backup does not hold them, and the restore replaces the directories they are in.';
+				$why[]     = 'The restore was stopped because paths would be missing after it, ' . MissingPaths::ENGLISH_BOTH . ': the backup does not hold them, and the restore replaces the directories they are in.';
 			} elseif ( 'continue' !== $answer ) {
 				try {
 					ExportPlan::write(
@@ -1418,7 +1418,7 @@ final class RestoreFilesPreflightStep implements Step {
 			$this->let_not_held( $context, $counted, $missing, $unnamed );
 		} elseif ( $missing + $unnamed > 0 ) {
 			$context->logger()->warning(
-				'Paths this site has that the backup does not hold are missing after the restore, as chosen: they are moved aside with the directories the restore replaces',
+				'Paths the backup does not hold are missing after the restore, as chosen, ' . MissingPaths::ENGLISH_BOTH . ': they are moved aside with the directories the restore replaces',
 				array(
 					'count'   => $missing,
 					'unnamed' => $unnamed,
@@ -1487,7 +1487,7 @@ final class RestoreFilesPreflightStep implements Step {
 	 */
 	private function let_not_held( JobContext $context, array $groups, int $named, int $unnamed ): void {
 		$context->logger()->warning(
-			sprintf( 'Paths the backup does not hold are missing after the restore, those it names that this site has and those it counts without a name they can be found by on this site (whether this site has those cannot be told): all of them are of a kind a backup does not hold (%1$s), and the restore option "%2$s" lets a restore nobody attends go on past those. They are moved aside with the directories the restore replaces; each one the backup names is listed below', NotHeldKinds::ENGLISH, RestoreJob::ACCEPT_NOT_HELD ),
+			sprintf( 'Paths the backup does not hold are missing after the restore, %1$s: all of them are of a kind a backup does not hold (%2$s), and the restore option "%3$s" lets a restore nobody attends go on past those. They are moved aside with the directories the restore replaces; each one the backup names is listed below', MissingPaths::ENGLISH_BOTH, NotHeldKinds::ENGLISH, RestoreJob::ACCEPT_NOT_HELD ),
 			array(
 				'count'   => $named,
 				'unnamed' => $unnamed,
