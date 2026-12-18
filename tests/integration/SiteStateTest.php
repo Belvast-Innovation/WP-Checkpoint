@@ -1123,8 +1123,10 @@ final class SiteStateTest extends WP_UnitTestCase {
 		// Its progress message: a head the column holds whole (written without a run: no "the job log has the full text"
 		// that the log might not bear out), marked with what the table lacks.
 		$first = $this->repo->find( $held->id )->progress_message;
-		$this->assertStringStartsWith( 'This job holds the site changed and is not run until the job table has the columns it needs (problem ', $first );
-		$this->assertTrue( \WPCheckpoint\Jobs\JobStore::fits( $first ) );
+		$this->assertSame( 1, preg_match( '/\AThis job holds the site changed and is not run until the job table has the columns it needs \(problem ([0-9a-f]{8})\)\.\z/', $first, $mark ), $first );
+		$this->assertStringContainsString( '"problem":"' . $mark[1] . '"', $log, 'the same mark in the log line, next to the reason' );
+		// The control: the reason in full is longer than the column, and stored as it is would be cut with the marker.
+		$this->assertStringContainsString( \WPCheckpoint\Jobs\JobStore::CUT_MARKER, \WPCheckpoint\Jobs\JobStore::cut_message( (string) $result->message ) );
 		$this->assertStringNotContainsString( \WPCheckpoint\Jobs\JobStore::CUT_MARKER, $first );
 		$wpdb->query( 'ALTER TABLE ' . Schema::jobs_table() . ' DROP COLUMN cron_deferrals' ); // Another reason.
 		$this->runner( true )->tick( $held->id, $this->now );

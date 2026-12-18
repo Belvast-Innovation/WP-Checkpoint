@@ -1892,7 +1892,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertStringNotContainsString( 'listed below', $words['text'] );
 		$stopped = $this->answered( $job, array( RestoreFilesPreflightStep::MISSING_KIND => 'stop' ) );
 		$this->assertSame( Job::FAILED, $stopped->status );
-		$this->assertStringContainsString( 'The restore was stopped because paths would be missing after it, ' . MissingPaths::ENGLISH_BOTH . ': the backup does not hold them, and the restore replaces the directories they are in.', (string) $stopped->last_error );
+		$this->assertStringContainsString( 'The restore was stopped because paths would or may be missing after it, ' . MissingPaths::ENGLISH_BOTH . ': the backup does not hold them, and the restore replaces the directories they are in.', (string) $stopped->last_error );
 		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
 	}
 
@@ -1915,7 +1915,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		);
 		$this->assertSame( Job::FAILED, $job->status, 'nobody would answer' );
 		$this->assertSame( array(), $job->questions );
-		$this->assertStringContainsString( 'This restore runs unattended, and it came to a decision only a person can make: whether to go on although files and directories would be missing after the restore, ' . MissingPaths::ENGLISH_BOTH, (string) $job->last_error );
+		$this->assertStringContainsString( 'This restore runs unattended, and it came to a decision only a person can make: whether to go on although files and directories would or may be missing after the restore, ' . MissingPaths::ENGLISH_BOTH, (string) $job->last_error );
 		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
 
 		// The control: the same backup, its manifest naming nothing it does not hold, goes on to the swap.
@@ -2074,7 +2074,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		// Not told to: it fails, and says which option would have let it go on, and for what only.
 		$refused = $this->restore( $base, self::unattended( false ) );
 		$this->assertSame( Job::FAILED, $refused->status, 'nobody would answer' );
-		$this->assertStringContainsString( 'whether to go on although files and directories would be missing after the restore, ' . MissingPaths::ENGLISH_BOTH . ': the backup does not hold them', (string) $refused->last_error, 'what can be told of them, as everywhere else' );
+		$this->assertStringContainsString( 'whether to go on although files and directories would or may be missing after the restore, ' . MissingPaths::ENGLISH_BOTH . ': the backup does not hold them', (string) $refused->last_error, 'what can be told of them, as everywhere else' );
 		$this->assertStringContainsString( 'The restore option "accept_not_held" lets a restore nobody attends go on only where all of them are of a kind a backup does not hold (' . NotHeldKinds::ENGLISH . '); it does not cover paths that could not be read or were left out', (string) $refused->last_error );
 		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
 
@@ -2110,7 +2110,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		// The control: it is counted, so a restore not told to fails.
 		$refused = $this->restore( $base, self::unattended( false ) );
 		$this->assertSame( Job::FAILED, $refused->status, 'nobody would answer' );
-		$this->assertStringContainsString( 'whether to go on although files and directories would be missing after the restore, ' . MissingPaths::ENGLISH_BOTH, (string) $refused->last_error );
+		$this->assertStringContainsString( 'whether to go on although files and directories would or may be missing after the restore, ' . MissingPaths::ENGLISH_BOTH, (string) $refused->last_error );
 
 		list( $done, $printed ) = $this->let_go( $base );
 		$this->assertSame( 'restored upload', $this->archive_tree()['wp-content/uploads/2026/10/restored.txt'] ?? null, 'the backup is restored' );
@@ -2164,7 +2164,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		foreach ( array( false, true ) as $accept ) {
 			$job = $this->restore( $base, self::unattended( $accept ) );
 			$this->assertSame( Job::FAILED, $job->status, ( $accept ? 'told to accept those not held' : 'not told' ) . ': ' . $job->step . ' ' . $job->last_error );
-			$this->assertStringContainsString( 'whether to go on although files and directories would be missing after the restore, ' . MissingPaths::ENGLISH_BOTH, (string) $job->last_error );
+			$this->assertStringContainsString( 'whether to go on although files and directories would or may be missing after the restore, ' . MissingPaths::ENGLISH_BOTH, (string) $job->last_error );
 			$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
 		}
 	}

@@ -249,7 +249,11 @@ final class StoredMessageLengthTest extends TestCase {
 			. "\$logger->info( '$long' );\n"                                     // 14: a log line is not.
 			. "function said() { return '$long'; }\n"                            // 15: a function in the registry.
 			. "function other() { return '$long'; }\n"                           // 16: one that is not.
-			. "return self::waits_for_file( \$context, \$cursor, '$long', 'x $long' );\n"; // 17: a helper's message, not its log text.
+			. "return self::waits_for_file( \$context, \$cursor, '$long', 'x $long' );\n" // 17: a helper's message, not its log text.
+			. "\$r->reopen_for_undo( \$job, array( 'a' => 'z $long' ), '$long', 'y $long' );\n" // 18: the message, not the cursor or the token.
+			. "\$r->reopen_for_redo( \$job, array( 'a' => 'z $long' ), '$long', 'y $long' );\n" // 19
+			. "\$r->claim_put_back( \$job, array( 'b' => 'z $long' ), array(), true, '$long', 'y $long' );\n" // 20
+			. "\$r->note_held_back( \$job, '$long' );\n";                         // 21
 		$lines  = array_map(
 			static function ( string $found ): int {
 				return (int) strtok( $found, ':' );
@@ -257,7 +261,7 @@ final class StoredMessageLengthTest extends TestCase {
 			self::scan( $source, array( 'said' ), $found )
 		);
 		sort( $lines );
-		$this->assertSame( array( 2, 4, 5, 7, 8, 9, 10, 11, 13, 15, 17 ), $lines );
+		$this->assertSame( array( 2, 4, 5, 7, 8, 9, 10, 11, 13, 15, 17, 18, 19, 20, 21 ), $lines );
 		$this->assertSame( array(), self::scan( "<?php\nStepResult::done( '" . str_repeat( 'x', self::LIMIT ) . "' );\n", array() ), 'at the limit: not reported' );
 		$this->assertSame( 1, count( self::scan( "<?php\nStepResult::done( '" . str_repeat( 'x', self::LIMIT + 1 ) . "' );\n", array() ) ), 'one over it: reported' );
 		$this->assertSame( array(), self::scan( "<?php\nStepResult::done( 'it\\'s " . str_repeat( 'x', self::LIMIT - 5 ) . "' );\n", array() ), 'counted as the text, not as written: an escaped quote is one character' );

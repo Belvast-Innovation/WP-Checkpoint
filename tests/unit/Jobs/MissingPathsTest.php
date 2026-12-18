@@ -37,6 +37,7 @@ final class MissingPathsTest extends TestCase {
 	public function test_the_texts_take_the_words_from_one_place_and_no_other_writes_them(): void {
 		$root  = dirname( __DIR__, 3 );
 		$found = array();
+		$own   = 0; // The control: the same look finds the words where they are.
 		$uses  = array();
 		$files = new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $root . '/src', \FilesystemIterator::SKIP_DOTS ) );
 		foreach ( $files as $file ) {
@@ -53,11 +54,16 @@ final class MissingPathsTest extends TestCase {
 					$uses[ $relative ] = ( $uses[ $relative ] ?? 0 ) + 1;
 				}
 				// The words themselves, or the old ones that said "this site has" of all of them.
-				if ( T_CONSTANT_ENCAPSED_STRING === $token[0] && 1 === preg_match( '/could not be shown to be gone|when the restore looked|this site has would|paths this site has (?:would|that)|this site (?:has|had) (?:is|are) missing/i', $token[1] ) && 'src/Jobs/MissingPaths.php' !== $relative ) {
-					$found[] = $relative . ':' . $token[2];
+				if ( T_CONSTANT_ENCAPSED_STRING === $token[0] && 1 === preg_match( '/could not be shown to be gone|when the restore looked|this site has would|paths this site has (?:would|that)|this site (?:has|had) (?:is|are) missing/i', $token[1] ) ) {
+					if ( 'src/Jobs/MissingPaths.php' === $relative ) {
+						++$own;
+					} else {
+						$found[] = $relative . ':' . $token[2];
+					}
 				}
 			}
 		}
+		$this->assertSame( 4, $own, 'the control: the two English constants and the two translatable literals are found' );
 		$this->assertSame( array(), $found, 'the words written elsewhere than in MissingPaths' );
 		$users = self::USERS;
 		$taken = array_intersect_key( $uses, self::USERS );

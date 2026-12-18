@@ -125,7 +125,7 @@ final class RunnerTexts {
 	 * @return string
 	 */
 	public function fence_closed(): string {
-		return $this->translate ? __( 'The restore waits: WP Checkpoint is being uninstalled here or on a site sharing this database, or its tables are not up to date.', 'wp-checkpoint' ) : 'The restore waits: WP Checkpoint is being uninstalled here or on a site sharing this database, or its tables are not up to date.';
+		return $this->translate ? __( 'The restore waits for an uninstall here or on a site sharing this database, or for its tables to be updated. The job log says why.', 'wp-checkpoint' ) : 'The restore waits for an uninstall here or on a site sharing this database, or for its tables to be updated. The job log says why.';
 	}
 
 	/**

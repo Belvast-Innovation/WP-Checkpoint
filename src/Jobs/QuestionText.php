@@ -542,9 +542,10 @@ final class QuestionText {
 			);
 		}
 		if ( RestoreFilesPreflightStep::MISSING_KIND === $kind ) {
-			// Said by what can be told of each (RestoreSummary says the restore's end the same way): the ones the backup
-			// names, which this site has; the ones it counts without a name that can be found on this site, of which
-			// whether this site has them cannot be told. Each sentence takes the plural of its own count.
+			// Said by what can be told of each, in MissingPaths's words (RestoreSummary says the restore's end the same
+			// way): the ones the backup names, which this site had when the restore looked or which could not be shown to
+			// be gone; the ones it counts without a name that can be found on this site, of which whether this site had
+			// them cannot be told. Each sentence takes the plural of its own count.
 			$unnamed = max( 0, min( $count, (int) ( $tables['unnamed'] ?? 0 ) ) );
 			$named   = $count - $unnamed;
 			$lines   = array();

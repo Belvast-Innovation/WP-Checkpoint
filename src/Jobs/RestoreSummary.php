@@ -93,9 +93,9 @@ final class RestoreSummary {
 
 	/**
 	 * What the restore option accept_not_held let go (RestoreFilesPreflightStep's RECORD_NOT_HELD, of which
-	 * RECORD_NOT_HELD_UNNAMED are counted without a name that can be found on this site): the ones this site had,
-	 * which the job log lists, and the ones of which whether this site had them cannot be told, each said by its own
-	 * count.
+	 * RECORD_NOT_HELD_UNNAMED are counted without a name that can be found on this site): the ones the backup names
+	 * (this site had them when the restore looked, or they could not be shown to be gone: MissingPaths), which the
+	 * job log lists, and the ones of which whether this site had them cannot be told, each said by its own count.
 	 *
 	 * @param array<string, mixed> $recorded The job's options()['recorded'].
 	 * @return string[]

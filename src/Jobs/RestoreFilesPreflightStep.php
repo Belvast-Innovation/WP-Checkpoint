@@ -71,7 +71,8 @@ defined( 'ABSPATH' ) || exit;
  *    put on one file refuse the restore, named.
  * 6. missing: MISSING_PAGE of the paths the manifest says are not in the
  *    backup (files.unread, files.left_out, files.not_held) per unit; the
- *    ones this site has in a directory the restore replaces are listed in
+ *    ones in a directory the restore replaces that this site has, or that
+ *    cannot be shown to be gone (judge_page(), MissingPaths), are listed in
  *    MISSING, counted by group (missing_group()). A backup whose manifest has
  *    no files.unread (written before it was) has none.
  * 7. space: each file system must have StagingSpace::required() free; when
@@ -140,7 +141,7 @@ final class RestoreFilesPreflightStep implements Step {
 	const EMPTY_KIND     = 'empty_groups';
 
 	/**
-	 * The question about the paths this site has that the backup does not hold and the restore would leave missing
+	 * The question about the paths the backup does not hold that the restore would or may leave missing (MissingPaths)
 	 * (its id starts with this and ends with a digest of the paths and of how many the manifest does not name), and its
 	 * kind.
 	 */
@@ -188,7 +189,7 @@ final class RestoreFilesPreflightStep implements Step {
 	 */
 	const RECORD_EMPTIED = 'groups_emptied';
 	/**
-	 * How many paths this site has that the backup does not hold, all of a kind a backup does not hold, a restore
+	 * How many paths the backup does not hold (MissingPaths says what can be told of them), all of a kind a backup does not hold, a restore
 	 * nobody attends went on past as RestoreJob::ACCEPT_NOT_HELD lets it (0 when it did not), and how many of them
 	 * the manifest does not name.
 	 */
@@ -996,8 +997,8 @@ final class RestoreFilesPreflightStep implements Step {
 	}
 
 	/**
-	 * One unit's judging of paths the backup does not hold, from position $at: which of them this site has in a
-	 * directory the restore replaces. Pure but for looking at the file system (Paths::positively_gone(), its listings
+	 * One unit's judging of paths the backup does not hold, from position $at: which of them count as missing in a
+	 * directory the restore replaces (see P4; MissingPaths says it in words). Pure but for looking at the file system (Paths::positively_gone(), its listings
 	 * kept for the unit), so that the invariants are checked on generated trees (MissingPagesTest):
 	 *
 	 * - P1 bounded: at most $page paths; and what the listings cost, as Paths::positively_gone() reports it (one for
@@ -1314,7 +1315,7 @@ final class RestoreFilesPreflightStep implements Step {
 				);
 			}
 		}
-		// The paths this site has that the backup does not hold (the missing phase), in the groups the restore replaces as
+		// The paths the backup does not hold that are counted as missing (the missing phase), in the groups the restore replaces as
 		// they stand now: not a group kept, nor one the question about groups without files is about (whatever it is
 		// answered, that question says what becomes of its directory). The paths the manifest does not name count
 		// while any group is replaced: where they are cannot be told.
@@ -1344,7 +1345,7 @@ final class RestoreFilesPreflightStep implements Step {
 			$answer = $answers[ $gone ] ?? null;
 			if ( 'stop' === $answer ) {
 				$stopped[] = $gone;
-				$why[]     = 'The restore was stopped because paths would be missing after it, ' . MissingPaths::ENGLISH_BOTH . ': the backup does not hold them, and the restore replaces the directories they are in.';
+				$why[]     = 'The restore was stopped because paths would or may be missing after it, ' . MissingPaths::ENGLISH_BOTH . ': the backup does not hold them, and the restore replaces the directories they are in.';
 			} elseif ( 'continue' !== $answer ) {
 				try {
 					ExportPlan::write(
@@ -1473,8 +1474,8 @@ final class RestoreFilesPreflightStep implements Step {
 	}
 
 	/**
-	 * A restore nobody attends that goes on, as RestoreJob::ACCEPT_NOT_HELD lets it, although paths this site has
-	 * would be missing after it, all of them of a kind a backup does not hold: the job log lists each of them that
+	 * A restore nobody attends that goes on, as RestoreJob::ACCEPT_NOT_HELD lets it, although paths would or may be
+	 * missing after it (MissingPaths), all of them of a kind a backup does not hold: the job log lists each of them that
 	 * the manifest names (MISSING's lines in the groups counted; as many as the manifest's list holds, at most), and
 	 * how many it does not name.
 	 *

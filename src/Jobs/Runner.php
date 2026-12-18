@@ -1368,7 +1368,8 @@ final class Runner {
 				// is a head that fits its column whole (written without a run: a cut one would say the log has what it may
 				// not have), and names what cannot be read, so that another reason is another message.
 				$said = $this->redactor->redact( $message ) . ' ' . $this->texts->held_unreadable();
-				if ( $this->repository->note_held_back( $now, $this->texts->held_unreadable_head( JobRepository::unreadable_parts( $now->unreadable_columns ) ) ) ) {
+				// From the same read as the reason said and logged ($job's), so the two name the same columns.
+				if ( $this->repository->note_held_back( $now, $this->texts->held_unreadable_head( JobRepository::unreadable_parts( $job->unreadable_columns ) ) ) ) {
 					$this->note( $now, Logger::WARNING, 'The job is not run', array( 'reason' => $said ) );
 				}
 				return new TickResult( TickResult::BLOCKED, JobRepository::BACKOFF_SECONDS[ count( JobRepository::BACKOFF_SECONDS ) - 1 ], $now, $said );
@@ -1407,11 +1408,20 @@ final class Runner {
 			if ( Job::SITE_UNTOUCHED !== $now->site_state && ! $now->is_locked( time() ) ) {
 				// Not failed: a failed job no longer puts the site back. Said as what it is; written to its log when the
 				// reason changes, through columns the table has (the statement would fail on a missing one).
-				// The job's message: a head that fits its column whole, marked with what the table lacks (see fail_unreadable()).
+				// The job's message: a head that fits its column whole, marked with what the table lacks (see fail_unreadable());
+				// the log line carries the same mark, so the one on the page can be matched to its reason.
 				$said = $this->redactor->redact( $message ) . ' ' . $this->texts->held_columns();
-				$head = $this->texts->held_columns_head( substr( hash( 'sha256', implode( ',', $problems ) ), 0, 8 ) );
-				if ( array() === array_intersect( array( 'progress_message', 'status', 'site_state', 'lock_token', 'locked_until' ), $unusable ) && $this->repository->note_held_back( $now, $head ) ) {
-					$this->note( $now, Logger::WARNING, 'The job is not run', array( 'reason' => $said ) );
+				$mark = substr( hash( 'sha256', implode( ',', $problems ) ), 0, 8 );
+				if ( array() === array_intersect( array( 'progress_message', 'status', 'site_state', 'lock_token', 'locked_until' ), $unusable ) && $this->repository->note_held_back( $now, $this->texts->held_columns_head( $mark ) ) ) {
+					$this->note(
+						$now,
+						Logger::WARNING,
+						'The job is not run',
+						array(
+							'reason'  => $said,
+							'problem' => $mark,
+						)
+					);
 				}
 				return new TickResult( TickResult::BLOCKED, JobRepository::BACKOFF_SECONDS[ count( JobRepository::BACKOFF_SECONDS ) - 1 ], $now, $said );
 			}

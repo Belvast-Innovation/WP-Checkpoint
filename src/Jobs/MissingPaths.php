@@ -13,8 +13,10 @@ defined( 'ABSPATH' ) || exit;
  * The paths the files preflight counts as missing after a restore (RestoreFilesPreflightStep::judge_page()) are of
  * two sorts, and every place that speaks of them says it the same way, from here: the ones the backup names, which
  * this site had when the restore looked, or which could not be shown to be gone (a directory too large to list
- * whole, or one that could not be listed: Paths::positively_gone() is not given an answer); and the ones the backup
- * counts without a name they can be found by on this site, of which whether this site has them cannot be told. The
+ * whole, or one that could not be listed: Paths::positively_gone() is not given an answer; or a name the backup shows
+ * in place of one it cannot hold, whose being gone proves nothing of the real one: as_shown()); and the ones the
+ * backup counts without a name they can be found by on this site, of which whether this site had them cannot be told.
+ * The ones of the first sort are missing after the restore whether or not they were there; the second may be. The
  * question (QuestionText), the restore's summary (RestoreSummary), the refusal of a restore nobody attends
  * (RestoreAsk), the stop and the job log (RestoreFilesPreflightStep) take the words from here. Written twice, the
  * translatable literals and the English ones (the job log and the texts that are not translated); MissingPathsTest
@@ -35,7 +37,7 @@ final class MissingPaths {
 	/**
 	 * The two sorts together, in English, for the texts that speak of all of them.
 	 */
-	const ENGLISH_BOTH = 'the ones the backup names (' . self::ENGLISH_MANY . ') and any it counts without a name they can be found by on this site (whether this site has those cannot be told)';
+	const ENGLISH_BOTH = 'the ones the backup names (' . self::ENGLISH_MANY . ') and any it counts without a name they can be found by on this site (whether this site had those cannot be told)';
 
 	/**
 	 * What can be told of the ones the backup names, translated: to go in parentheses after the count.
