@@ -250,9 +250,9 @@ final class StoredMessageLengthTest extends TestCase {
 			. "function said() { return '$long'; }\n"                            // 15: a function in the registry.
 			. "function other() { return '$long'; }\n"                           // 16: one that is not.
 			. "return self::waits_for_file( \$context, \$cursor, '$long', 'x $long' );\n" // 17: a helper's message, not its log text.
-			. "\$r->reopen_for_undo( \$job, array( 'a' => 'z $long' ), '$long', 'y $long' );\n" // 18: the message, not the cursor or the token.
-			. "\$r->reopen_for_redo( \$job, array( 'a' => 'z $long' ), '$long', 'y $long' );\n" // 19
-			. "\$r->claim_put_back( \$job, array( 'b' => 'z $long' ), array(), true, '$long', 'y $long' );\n" // 20
+			. "\$r->reopen_for_undo( \$job, array( 'a' => 'z' ), '$long', 'y' );\n" // 18: only the message is long, so a scan of another argument finds nothing.
+			. "\$r->reopen_for_redo( \$job, array( 'a' => 'z' ), '$long', 'y' );\n" // 19
+			. "\$r->claim_put_back( \$job, array( 'b' => 'z' ), array(), true, '$long', 'y' );\n" // 20
 			. "\$r->note_held_back( \$job, '$long' );\n";                         // 21
 		$lines  = array_map(
 			static function ( string $found ): int {
