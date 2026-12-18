@@ -20,8 +20,10 @@ use Yoast\PHPUnitPolyfills\TestCases\TestCase;
  * message is a number or a short fixed word; a message built from a longer value (an exception's text, a list) is a
  * head of its own here with the value in the log.
  *
- * Not covered: a message passed in a variable from further away than the functions in TEXTS (the runtime cut and its
- * marker are for those), and a translation longer than the column (the same).
+ * Not covered: a message put in a local variable first (a step's "$message = __( … )" a few lines up: short ones, at
+ * the time this was written), one passed from further away than the functions in TEXTS and the helpers in CALLS, and
+ * a translation longer than the column: the runtime cut and its marker are for those. A new helper that passes its
+ * parameter on as the message goes in CALLS (a mutation of the text a helper passes on survived until it did).
  */
 final class StoredMessageLengthTest extends TestCase {
 
@@ -46,12 +48,17 @@ final class StoredMessageLengthTest extends TestCase {
 		'->settle_undone'        => 2,
 		'->answer'               => 2,
 		'self::fit_message'      => 0,
+		// Helpers that pass a parameter on as the message (StepResult or checkpoint() inside them).
+		'self::waits_for_file'   => 2,
+		'->give_up_undo'         => 3,
+		'RestoreAsk::ask'        => 3,
 	);
 
 	/**
 	 * Functions whose every literal (but the text domain) becomes a stored message, file => functions.
 	 */
 	const TEXTS = array(
+		'src/Jobs/ManifestStep.php'   => array( 'check_message' ),
 		'src/Jobs/SwapStep.php'       => array( 'other_file', 'undone_text' ),
 		'src/Jobs/JobRepository.php'  => array( 'unanswered_text' ),
 		'src/Jobs/RestoreSummary.php' => array( 'headline' ),
@@ -236,7 +243,8 @@ final class StoredMessageLengthTest extends TestCase {
 			. "self::fit_message( __( '$long', 'wp-checkpoint' ) );\n"           // 13
 			. "\$logger->info( '$long' );\n"                                     // 14: a log line is not.
 			. "function said() { return '$long'; }\n"                            // 15: a function in the registry.
-			. "function other() { return '$long'; }\n";                          // 16: one that is not.
+			. "function other() { return '$long'; }\n"                           // 16: one that is not.
+			. "return self::waits_for_file( \$context, \$cursor, '$long', 'x $long' );\n"; // 17: a helper's message, not its log text.
 		$lines  = array_map(
 			static function ( string $found ): int {
 				return (int) strtok( $found, ':' );
@@ -244,7 +252,7 @@ final class StoredMessageLengthTest extends TestCase {
 			self::scan( $source, array( 'said' ), $found )
 		);
 		sort( $lines );
-		$this->assertSame( array( 2, 4, 5, 7, 8, 9, 10, 11, 13, 15 ), $lines );
+		$this->assertSame( array( 2, 4, 5, 7, 8, 9, 10, 11, 13, 15, 17 ), $lines );
 		$this->assertSame( array(), self::scan( "<?php\nStepResult::done( '" . str_repeat( 'x', self::LIMIT ) . "' );\n", array() ), 'at the limit: not reported' );
 		$this->assertSame( 1, count( self::scan( "<?php\nStepResult::done( '" . str_repeat( 'x', self::LIMIT + 1 ) . "' );\n", array() ) ), 'one over it: reported' );
 		$this->assertSame( array(), self::scan( "<?php\nStepResult::done( 'it\\'s " . str_repeat( 'x', self::LIMIT - 5 ) . "' );\n", array() ), 'counted as the text, not as written: an escaped quote is one character' );
