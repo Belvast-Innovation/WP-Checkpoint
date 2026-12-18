@@ -706,7 +706,9 @@ final class SiteStateTest extends WP_UnitTestCase {
 		$this->assertSame( TickResult::MORE, $result->status, (string) $result->message );
 		$stored = $this->repo->find( $job->id );
 		$this->assertSame( Job::SITE_CHANGING, $stored->site_state, 'the cursor was stored' );
-		$this->assertSame( str_repeat( 'é', 150 ), $stored->progress_message, 'cut at the end of the last whole word: no part of the path' );
+		$this->assertSame( str_repeat( 'é', 150 ) . \WPCheckpoint\Jobs\JobStore::CUT_MARKER, $stored->progress_message, 'cut at the end of the last whole word, no part of the path, and the marker that says the log has the rest' );
+		$this->assertStringContainsString( 'The job\'s message in full (its column holds it cut)', $this->log_of( $job->id ), 'which it has' );
+		$this->assertStringContainsString( str_repeat( 'x', 135 ), $this->log_of( $job->id ) );
 	}
 
 	public function test_the_engine_refuses_what_would_leave_the_site_changed_behind(): void {
