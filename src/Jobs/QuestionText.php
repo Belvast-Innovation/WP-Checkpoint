@@ -7,6 +7,7 @@
 
 namespace WPCheckpoint\Jobs;
 
+use WPCheckpoint\Files\NotHeldKinds;
 use WPCheckpoint\Files\ScanRoots;
 use WPCheckpoint\Restore\LinkedTargets;
 use WPCheckpoint\Restore\IncomingQuestions;
@@ -541,18 +542,60 @@ final class QuestionText {
 			);
 		}
 		if ( RestoreFilesPreflightStep::MISSING_KIND === $kind ) {
-			$text = sprintf(
-				/* translators: %d: number of files and directories */
+			// Said by what can be told of each, in MissingPaths's words (RestoreSummary says the restore's end the same
+			// way): the ones the backup names, which this site had when the restore looked or which could not be shown to
+			// be gone; the ones it counts without a name that can be found on this site, of which whether this site had
+			// them cannot be told. Each sentence takes the plural of its own count.
+			$unnamed = max( 0, min( $count, (int) ( $tables['unnamed'] ?? 0 ) ) );
+			$named   = $count - $unnamed;
+			$lines   = array();
+			if ( $named > 0 ) {
+				$lines[] = sprintf(
+					/* translators: 1: number of files and directories, 2: what can be told of them (MissingPaths) */
+					_n(
+						'%1$d file or directory would be missing after the restore (%2$s): the backup does not hold it, and the restore replaces the content directory it is in.',
+						'%1$d files and directories would be missing after the restore (%2$s): the backup does not hold them, and the restore replaces the content directories they are in.',
+						$named,
+						'wp-checkpoint'
+					),
+					$named,
+					MissingPaths::named( $named )
+				);
+			}
+			if ( $unnamed > 0 ) {
+				$lines[] = $named > 0
+					? sprintf(
+						/* translators: %d: number of files and directories */
+						_n(
+							'%d more may be missing too: the backup counts it without a name it can be found by on this site, so whether this site has it cannot be told; it is counted as missing.',
+							'%d more may be missing too: the backup counts them without names they can be found by on this site, so whether this site has them cannot be told; they are counted as missing.',
+							$unnamed,
+							'wp-checkpoint'
+						),
+						$unnamed
+					)
+					: sprintf(
+						/* translators: %d: number of files and directories */
+						_n(
+							'%d file or directory may be missing after the restore: the backup counts it without a name it can be found by on this site, so whether this site has it cannot be told; it is counted as missing. The restore replaces the content directory it would be in.',
+							'%d files and directories may be missing after the restore: the backup counts them without names they can be found by on this site, so whether this site has them cannot be told; they are counted as missing. The restore replaces the content directories they would be in.',
+							$unnamed,
+							'wp-checkpoint'
+						),
+						$unnamed
+					);
+			}
+			$lines[] = sprintf(
+				/* translators: %s: the kinds of entry a backup does not hold */
 				_n(
-					'%d file or directory this site has would be missing after the restore: the backup does not hold it, and the restore replaces the content directory it is in. When the backup was made it could not be read, it was left out, or it is of a kind a backup does not hold (a link, a FIFO, a socket). Continue: restore the backup; the directory it is in is moved aside with it, and comes back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
-					'%d files and directories this site has would be missing after the restore: the backup does not hold them, and the restore replaces the content directories they are in. When the backup was made they could not be read, they were left out, or they are of a kind a backup does not hold (links, FIFOs, sockets). Continue: restore the backup; the directories they are in are moved aside with them, and come back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
+					'When the backup was made it could not be read, it was left out, or it is of a kind a backup does not hold (%s). Continue: restore the backup; the directory it is in is moved aside with it, and comes back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
+					'When the backup was made they could not be read, they were left out, or they are of a kind a backup does not hold (%s). Continue: restore the backup; the directories they are in are moved aside with them, and come back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
 					$count,
 					'wp-checkpoint'
 				),
-				$count
+				NotHeldKinds::text()
 			);
-			$unnamed = (int) ( $tables['unnamed'] ?? 0 );
-			$named   = $count - $unnamed;
+			$text = implode( ' ', $lines );
 			if ( array() !== (array) ( $tables['listed'] ?? array() ) ) {
 				// Said only over a list (none when the work file is gone, another question's, or in another storage directory).
 				$text .= ' ' . sprintf(
@@ -564,18 +607,6 @@ final class QuestionText {
 						'wp-checkpoint'
 					),
 					$named
-				);
-			}
-			if ( $unnamed > 0 ) {
-				$text .= ' ' . sprintf(
-					/* translators: %d: number of files and directories */
-					_n(
-						'The backup counts %d of them without naming it, so where it is cannot be told: it is counted as missing.',
-						'The backup counts %d of them without naming them, so where they are cannot be told: they are counted as missing.',
-						$unnamed,
-						'wp-checkpoint'
-					),
-					$unnamed
 				);
 			}
 			return $text;

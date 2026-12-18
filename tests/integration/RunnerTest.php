@@ -7,6 +7,7 @@ use WPCheckpoint\Jobs\Budget;
 use WPCheckpoint\Jobs\Job;
 use WPCheckpoint\Jobs\JobContext;
 use WPCheckpoint\Jobs\JobRepository;
+use WPCheckpoint\Jobs\JobStore;
 use WPCheckpoint\Jobs\JobTypes;
 use WPCheckpoint\Jobs\LockFile;
 use WPCheckpoint\Jobs\Runner;
@@ -796,6 +797,56 @@ final class RunnerTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( '24 hours', $stored->last_error );
 		$this->assertSame( '', $stored->failure_kind, 'nothing drove it: not a problem of the server, and nothing says it repeats' );
 		$this->assertTrue( $stored->retry_useful() );
+	}
+
+	public function test_a_message_longer_than_its_column_is_stored_cut_with_the_marker_and_the_job_log_has_it_whole_once(): void {
+		$long = 'The step waits for ' . implode( ' ', array_fill( 0, 30, 'something' ) ) . ' to end.';
+		$run  = 'wait:' . str_repeat( 'no-space-in-it-', 20 );
+		$said = 'A short wait.';
+		$this->register(
+			'wordy',
+			array(
+				new ClosureStep(
+					'w',
+					static function ( JobContext $ctx ) use ( &$said ): StepResult {
+						return StepResult::wait( 60, $ctx->cursor(), $said );
+					}
+				),
+			)
+		);
+		$job  = $this->repo->create( 'wordy' );
+		$log  = function () use ( $job ): string {
+			$stored = $this->repo->find( $job->id );
+			return (string) @file_get_contents( $this->base . '/' . $stored->log_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- none yet is ''.
+		};
+		$tick = function () use ( $job ): Job {
+			$this->now += 600;
+			$this->assertSame( TickResult::WAITING, $this->runner()->tick( $job->id )->status );
+			return $this->repo->find( $job->id );
+		};
+		$full = 'The job\'s message in full (its column holds it cut)';
+
+		// The control: a message that fits is stored as it is, with no marker, and nothing more is logged.
+		$this->assertSame( 'A short wait.', $tick()->progress_message );
+		$this->assertStringContainsString( 'Tick started', $log(), 'the control: the log is there and read' );
+		$this->assertSame( 0, substr_count( $log(), $full ), 'the line is counted below, where it is written' );
+
+		$said   = $long;
+		$stored = $tick()->progress_message;
+		$this->assertLessThanOrEqual( 191, mb_strlen( $stored ) );
+		$this->assertStringEndsWith( JobStore::CUT_MARKER, $stored, 'through the column\'s own fitting (wpdb) too' );
+		$this->assertStringStartsWith( 'The step waits for something something', $stored );
+		$this->assertSame( 1, substr_count( $log(), $full ) );
+		$this->assertStringContainsString( '"message":"' . $long . '"', $log(), 'whole' );
+		$this->assertSame( $stored, $tick()->progress_message, 'the same again' );
+		$this->assertSame( 1, substr_count( $log(), $full ), 'not again while the column holds it cut the same way' );
+
+		// No word's end early enough: the marker alone, nothing of the run.
+		$said   = $run;
+		$stored = $tick()->progress_message;
+		$this->assertSame( ltrim( JobStore::CUT_MARKER ), $stored );
+		$this->assertSame( 2, substr_count( $log(), $full ) );
+		$this->assertStringContainsString( $run, $log() );
 	}
 
 	public function test_steps_cannot_overwrite_the_runner_state_through_the_cursor(): void {

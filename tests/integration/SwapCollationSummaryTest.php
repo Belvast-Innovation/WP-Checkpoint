@@ -5,6 +5,7 @@ namespace WPCheckpoint\Tests\Integration;
 use WPCheckpoint\Jobs\Job;
 use WPCheckpoint\Jobs\JobRepository;
 use WPCheckpoint\Plugin;
+use WPCheckpoint\Tests\Fixtures\Jobs\JobLog;
 use WPCheckpoint\Tests\Fixtures\Restore\SwapTestCase;
 
 /**
@@ -35,7 +36,10 @@ final class SwapCollationSummaryTest extends SwapTestCase {
 		$this->record( $job, 2 );
 		$done = $this->cli_run( $job );
 		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
-		$this->assertSame( 'The restored site is in place 2 collations the backup uses were written under names this server knows; the job log says which.', $done->progress_message );
+		$said = "The restored site is in place.\n2 collations the backup uses were written under names this server knows; the job log says which.";
+		$this->assertSame( $said, Plugin::instance()->job_presenter()->present( $done )['message'], 'as the job is shown' );
+		$this->assertSame( 'The restored site is in place.', $done->progress_message, 'stored: the headline' );
+		$this->assertStringContainsString( 'What the restore says at its end: ' . str_replace( "\n", ' ', $said ), JobLog::of( $done ) );
 	}
 
 	public function test_without_a_count_or_with_none_mapped_the_swap_says_only_that_the_site_is_in_place(): void {
@@ -43,7 +47,7 @@ final class SwapCollationSummaryTest extends SwapTestCase {
 		$this->record( $job, 0 );
 		$done = $this->cli_run( $job );
 		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
-		$this->assertSame( 'The restored site is in place', $done->progress_message, 'none mapped: nothing said' );
+		$this->assertSame( 'The restored site is in place.', Plugin::instance()->job_presenter()->present( $done )['message'], 'none mapped: nothing said' );
 		$this->assertSame( 0, Plugin::instance()->jobs()->find( $job->id )->options['recorded']['collations_mapped'], 'the control: the count was on the row' );
 	}
 
@@ -56,6 +60,7 @@ final class SwapCollationSummaryTest extends SwapTestCase {
 		$this->assertSame( Job::FAILED, $done->status, (string) $done->last_error );
 		$this->assertSame( 2, Plugin::instance()->jobs()->find( $job->id )->options['recorded']['collations_mapped'], 'the control: the count is still on the row' );
 		$this->assertStringNotContainsString( 'collation', $done->progress_message );
+		$this->assertStringNotContainsString( 'collation', Plugin::instance()->job_presenter()->present( $done )['message'] );
 		$this->assertStringNotContainsString( 'collation', (string) $done->last_error );
 	}
 }

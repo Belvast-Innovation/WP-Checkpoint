@@ -289,7 +289,8 @@ final class SameDataSwapTest extends SwapTestCase {
 		$this->unread_tick( $job );
 		$now = Plugin::instance()->jobs()->find( $job->id );
 		$this->assertSame( Job::UNDONE, $now->status, 'given up, undone as before: ' . $now->last_error );
-		$this->assertStringContainsString( 'and that time ran out', $now->progress_message . ' ' . $now->last_error );
+		$this->assertStringContainsString( 'The redo did not go on; the job log says why.', $now->progress_message );
+		$this->assertStringContainsString( 'and that time ran out', \WPCheckpoint\Tests\Fixtures\Jobs\JobLog::of( $now ), 'why: in the log' );
 		$this->assertSame( array(), $this->proof_waits, 'the proof was not asked' );
 		$this->assertSame( $before, $this->site() );
 	}
@@ -312,6 +313,9 @@ final class SameDataSwapTest extends SwapTestCase {
 		$now = Plugin::instance()->jobs()->find( $job->id );
 		$this->assertSame( Job::COMPLETED, $now->status, 'given up, the restore completed again: ' . $now->last_error );
 		$this->assertStringContainsString( 'The time this restore could be undone in ran out before the undo changed the site: the restored site stays.', $now->progress_message );
+		// Shown as it ended, not with the summary of the restore it completed as before (RestoreSummary::for_job()).
+		$this->assertSame( \WPCheckpoint\Jobs\RestoreSummary::headline(), $now->options['recorded'][ \WPCheckpoint\Jobs\RestoreSummary::RECORD ] ?? null, 'the control: the restore recorded its summary' );
+		$this->assertSame( $now->progress_message, Plugin::instance()->job_presenter()->present( $now )['message'] );
 		$this->assertSame( array(), $this->proof_waits, 'the proof was not asked' );
 		$this->assertSame( $restored, $this->site() );
 	}

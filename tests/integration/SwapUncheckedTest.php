@@ -237,7 +237,7 @@ final class SwapUncheckedTest extends SwapTestCase {
 		file_put_contents( $this->abspath . '/.maintenance', Maintenance::CODE ); // No data file: it names no restore.
 		$result = $this->cli_tick( $job );
 		$this->assertSame( TickResult::WAITING, $result->status, 'the control: the swap waits for it' );
-		$this->assertStringContainsString( 'without the data file that names its restore', $result->message );
+		$this->assertStringContainsString( 'A WP Checkpoint maintenance file without its data file is in the WordPress directory', $result->message );
 		Plugin::instance()->job_actions()->cancel( $job->id );
 		$this->assertSame( Job::CANCELLED, Plugin::instance()->jobs()->find( $job->id )->status );
 		$this->assertSame( array( '.maintenance' => Maintenance::CODE ), $this->maintenance_files(), 'not this restore\'s to take down' );
@@ -322,7 +322,7 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->assertSame( Job::PAUSED, $kept->status, 'not failed: ' . (string) $kept->last_error );
 		$this->assertSame( array(), $kept->questions, 'answered' );
 		$this->assertSame( 'keep', $kept->options['answers'][ SwapStep::UNVERIFIED_QUESTION ] ?? null );
-		$this->assertStringContainsString( 'No answer within 7 days: the restored site, which could not be checked, was kept. Run wp wpcheckpoint job run ' . $job->id . ' to finish the restore.', (string) $kept->progress_message );
+		$this->assertSame( 'No answer within 7 days: the restored site, which could not be checked, was kept. Finish with wp wpcheckpoint job run ' . $job->id . '.', (string) $kept->progress_message );
 		$this->assertTrue( Plugin::instance()->jobs()->holds_site( $kept ), 'it still holds the site' );
 		$held = Uninstaller::holding();
 		$this->assertSame( array( $job->id ), $held['kept'] ?? null );

@@ -579,8 +579,9 @@ final class Runner {
 				// Not the job's failure: an uninstall holds the fence (UninstallFence). Nothing was written; the cursor
 				// last written stays, the tries are not counted, and it waits.
 				$logger->info( 'The site may not be changed now; waiting', array( 'reason' => $this->describe( $e ) ) );
-				// The reason on the job too (its cursor as last written, not advanced): it shows while it waits.
-				$this->persist( $job, $token, $step_id, $job->cursor, $state, $job->progress, $this->redactor->redact( $e->getMessage() ), false );
+				// What it waits for on the job too (its cursor as last written, not advanced), in a few words: it shows
+				// while it waits, and the line above has the reason in full.
+				$this->persist( $job, $token, $step_id, $job->cursor, $state, $job->progress, $this->texts->fence_closed(), false );
 				$this->release( $job, $token );
 				return new TickResult( TickResult::WAITING, self::FENCE_WAIT_SECONDS, $job, $this->redactor->redact( $e->getMessage() ) );
 			} catch ( TransientFailure $e ) {
@@ -1204,6 +1205,7 @@ final class Runner {
 			// changed and before this cursor was written; nothing else is written after LockLost.
 			call_user_func( $this->on_persist, $job, $step, $cursor );
 		}
+		$this->keep_in_full( $job, $message );
 		try {
 			$outrun = $this->repository->save_progress( $job, $token, $step, $cursor, $percent, $message, $advanced, $site_state, $site_mark );
 		} catch ( StaleJob $e ) {
@@ -1213,6 +1215,23 @@ final class Runner {
 			// The only word the person who asked to cancel gets on why the restore finished all the same.
 			$this->logger_for( $job )->info( 'A cancel was requested while the site was being swapped; the swap was complete before it could act, so the restore goes on to its end', array( 'requested_at' => $outrun ) );
 		}
+	}
+
+	/**
+	 * Before a progress message that does not fit its column is stored, cut with a marker that says the job log has the
+	 * full text (JobStore::cut_message()), the full text goes to the job log, so that what the marker says is so: once,
+	 * not again while the column holds it cut the same way (a step that says the same each tick). Messages are written
+	 * to fit (StoredMessageLengthTest): this is for what was not foreseen (a translation, a text with a long value).
+	 *
+	 * @param Job    $job     Job, as last written.
+	 * @param string $message The message about to be stored.
+	 * @return void
+	 */
+	private function keep_in_full( Job $job, string $message ): void {
+		if ( JobStore::fits( $message ) || JobStore::cut_message( $message, $this->texts->cut_marker() ) === $job->progress_message ) {
+			return;
+		}
+		$this->logger_for( $job )->info( 'The job\'s message in full (its column holds it cut)', array( 'message' => $message ) );
 	}
 
 	/**
@@ -1248,6 +1267,10 @@ final class Runner {
 	 * @throws LockLost When the write refused.
 	 */
 	private function transition( Job $job, string $token, string $to, string $error, string $failure = '', string $retry_from = '', array $forget = array(), int $at = 0 ): void {
+		if ( in_array( $to, array( Job::CANCELLED, Job::UNDONE ), true ) && '' !== $error ) {
+			// Said as the job's progress message (JobStore::write_transition(), redacted there as here).
+			$this->keep_in_full( $job, $this->redactor->redact( $error ) );
+		}
 		try {
 			$this->repository->transition( $job, $to, $error, $token, $failure, $retry_from, $forget, $at );
 		} catch ( StaleJob $e ) {
@@ -1341,9 +1364,12 @@ final class Runner {
 				if ( ! $this->cli && $this->at_cli_only_step( $now ) ) {
 					return new TickResult( TickResult::CLI, -1, $now, $this->cli_message( $now ) );
 				}
-				// Said as what it is, every time it is ticked; written to its log when the reason changes.
+				// Said as what it is, every time it is ticked; written to its log when the reason changes. The job's message
+				// is a head that fits its column whole (written without a run: a cut one would say the log has what it may
+				// not have), and names what cannot be read, so that another reason is another message.
 				$said = $this->redactor->redact( $message ) . ' ' . $this->texts->held_unreadable();
-				if ( $this->repository->note_held_back( $now, $said ) ) {
+				// From the same read as the reason said and logged ($job's), so the two name the same columns.
+				if ( $this->repository->note_held_back( $now, $this->texts->held_unreadable_head( JobRepository::unreadable_parts( $job->unreadable_columns ) ) ) ) {
 					$this->note( $now, Logger::WARNING, 'The job is not run', array( 'reason' => $said ) );
 				}
 				return new TickResult( TickResult::BLOCKED, JobRepository::BACKOFF_SECONDS[ count( JobRepository::BACKOFF_SECONDS ) - 1 ], $now, $said );
@@ -1382,9 +1408,20 @@ final class Runner {
 			if ( Job::SITE_UNTOUCHED !== $now->site_state && ! $now->is_locked( time() ) ) {
 				// Not failed: a failed job no longer puts the site back. Said as what it is; written to its log when the
 				// reason changes, through columns the table has (the statement would fail on a missing one).
+				// The job's message: a head that fits its column whole, marked with what the table lacks (see fail_unreadable());
+				// the log line carries the same mark, so the one on the page can be matched to its reason.
 				$said = $this->redactor->redact( $message ) . ' ' . $this->texts->held_columns();
-				if ( array() === array_intersect( array( 'progress_message', 'status', 'site_state', 'lock_token', 'locked_until' ), $unusable ) && $this->repository->note_held_back( $now, $said ) ) {
-					$this->note( $now, Logger::WARNING, 'The job is not run', array( 'reason' => $said ) );
+				$mark = substr( hash( 'sha256', implode( ',', $problems ) ), 0, 8 );
+				if ( array() === array_intersect( array( 'progress_message', 'status', 'site_state', 'lock_token', 'locked_until' ), $unusable ) && $this->repository->note_held_back( $now, $this->texts->held_columns_head( $mark ) ) ) {
+					$this->note(
+						$now,
+						Logger::WARNING,
+						'The job is not run',
+						array(
+							'reason'  => $said,
+							'problem' => $mark,
+						)
+					);
 				}
 				return new TickResult( TickResult::BLOCKED, JobRepository::BACKOFF_SECONDS[ count( JobRepository::BACKOFF_SECONDS ) - 1 ], $now, $said );
 			}

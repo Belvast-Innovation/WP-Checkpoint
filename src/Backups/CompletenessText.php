@@ -8,6 +8,7 @@
 namespace WPCheckpoint\Backups;
 
 use WPCheckpoint\Archive\Completeness;
+use WPCheckpoint\Files\NotHeldKinds;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -95,7 +96,7 @@ final class CompletenessText {
 		if ( $count <= 0 ) {
 			return '';
 		}
-		/* translators: %d: number of entries */
-		return sprintf( _n( '%d link or special file (a FIFO, a socket) is not in the backup: a backup does not hold that kind of entry, and the backup is complete without it.', '%d links or special files (FIFOs, sockets) are not in the backup: a backup does not hold that kind of entry, and the backup is complete without them.', $count, 'wp-checkpoint' ), $count );
+		/* translators: 1: number of entries, 2: the kinds of entry a backup does not hold */
+		return sprintf( _n( '%1$d entry is not in the backup: it is of a kind a backup does not hold (%2$s), and the backup is complete without it.', '%1$d entries are not in the backup: they are of a kind a backup does not hold (%2$s), and the backup is complete without them.', $count, 'wp-checkpoint' ), $count, NotHeldKinds::text() );
 	}
 }

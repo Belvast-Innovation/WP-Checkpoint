@@ -130,6 +130,8 @@ final class UnreadableJobRowTest extends JobTestCase {
 			$this->assertSame( TickResult::BLOCKED, $result->status, $what . ': ' . $result->message );
 			$this->assertStringContainsString( 'its position (cursor) cannot be read', $result->message, $what );
 			$this->assertStringContainsString( 'it is not failed: it is not run until its row is repaired', $result->message, $what );
+			// Its message (written without a run): whole, no marker that would send the reader to a log line.
+			$this->assertSame( 'This job holds the site changed and is not run until its row is repaired: its position (cursor) cannot be read.', (string) $job->progress_message, $what );
 			$this->assertSame( Job::QUEUED, $job->status, $what . ': not failed' );
 			$this->assertSame( '', (string) $job->last_error, $what );
 			$this->assertSame( '', $job->lock_token, $what . ': no lock left' );

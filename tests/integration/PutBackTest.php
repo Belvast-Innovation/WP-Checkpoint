@@ -19,6 +19,7 @@ use WPCheckpoint\Plugin;
 use WPCheckpoint\Restore\SwapPlan;
 use WPCheckpoint\Support\Deleter;
 use WPCheckpoint\Support\Schema;
+use WPCheckpoint\Tests\Fixtures\Jobs\JobLog;
 use WPCheckpoint\Tests\Fixtures\Restore\SwapTestCase;
 
 /**
@@ -686,7 +687,7 @@ final class PutBackTest extends SwapTestCase {
 		list( $done ) = $this->run_out( Plugin::instance()->jobs()->find( $job->id ) );
 		$this->assertSame( Job::CANCELLED, $done->status, $done->last_error . ' ' . $done->progress_message );
 		$this->assertTrue( SwapStep::keeps_work( $done ) );
-		$this->assertStringContainsString( 'Whether it was a redo could not be told, so its restored copy is kept for 7 days', $done->progress_message );
+		$this->assertStringContainsString( 'Whether it was a redo could not be told: its restored copy is kept 7 days', $done->progress_message );
 		$this->assertSame( $before, $this->site() );
 		$this->assertNothingLeft( 'cancelled' );
 		$kept = $this->restored_copy( $done );
@@ -1119,10 +1120,13 @@ final class PutBackTest extends SwapTestCase {
 			$this->assertSame( 'half' === $case ? Job::CANCELLED : Job::UNDONE, $done->status, $case . ': no question, no other end' );
 			$this->assertContains( 'undo_checked', $this->seams, $case . ': checked' );
 			$found = 'the home page did not answer as a WordPress site';
-			$this->assertStringContainsString( 'check then failed: ' . $found, $done->progress_message, $case . ': job status' );
-			$this->assertStringContainsString( $found, Plugin::instance()->job_presenter()->present( $done )['message'], $case . ': the page' );
-			$this->assertStringContainsString( $found, $said, $case . ': the command' );
-			$this->assertStringContainsString( 'did not pass its check; it is let out all the same', Plugin::instance()->job_presenter()->log_tail( $done ), $case );
+			$this->assertStringContainsString( 'check then failed; the job log says what.', $done->progress_message, $case . ': job status' );
+			$this->assertStringContainsString( 'check then failed; the job log says what.', Plugin::instance()->job_presenter()->present( $done )['message'], $case . ': the page' );
+			$this->assertStringContainsString( 'the job log says what', $said, $case . ': the command' );
+			// What was found: in the log, its tail on the page and in job status, next to the end.
+			$tail = Plugin::instance()->job_presenter()->present( $done )['log_tail'];
+			$this->assertStringContainsString( 'did not pass its check; it is let out all the same', $tail, $case );
+			$this->assertStringContainsString( 'The check of the site as put back failed {"found":"' . $found . '"}', $tail, $case . ': next to the end' );
 			$this->assertSame( $before, $this->site(), $case );
 			$this->assertNothingLeft( $case );
 		}
@@ -1143,10 +1147,13 @@ final class PutBackTest extends SwapTestCase {
 				$this->assertSame( 'half' === $case ? Job::CANCELLED : Job::UNDONE, $done->status, $case . ', ' . $verdict . ': ended as it would' );
 				$said = array(
 					'passed'  => 'half' === $case ? 'The site was put back as it was before the restore, and the restore cancelled.' : 'The site was put back as it was before the restore.',
-					'failed'  => 'check then failed: the home page did not answer',
-					'unknown' => 'could not be checked: the home page did not answer',
+					'failed'  => 'check then failed; the job log says what.',
+					'unknown' => 'could not be checked; the job log says why.',
 				);
 				$this->assertStringContainsString( $said[ $verdict ], $done->progress_message, $case . ', ' . $verdict );
+				if ( 'passed' !== $verdict ) {
+					$this->assertStringContainsString( 'the home page did not answer', JobLog::of( $done ), $case . ', ' . $verdict . ': in the log' );
+				}
 				$this->assertNotEmpty( $lines, $case . ', ' . $verdict . ': the loop printed its ticks' );
 				$this->assertSame( $before, $this->site(), $case . ', ' . $verdict );
 				$codes[ $case ][ $verdict ] = $code;

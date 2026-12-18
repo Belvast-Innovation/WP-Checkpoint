@@ -706,7 +706,9 @@ final class SiteStateTest extends WP_UnitTestCase {
 		$this->assertSame( TickResult::MORE, $result->status, (string) $result->message );
 		$stored = $this->repo->find( $job->id );
 		$this->assertSame( Job::SITE_CHANGING, $stored->site_state, 'the cursor was stored' );
-		$this->assertSame( str_repeat( 'é', 150 ), $stored->progress_message, 'cut at the end of the last whole word: no part of the path' );
+		$this->assertSame( str_repeat( 'é', 150 ) . \WPCheckpoint\Jobs\JobStore::CUT_MARKER, $stored->progress_message, 'cut at the end of the last whole word, no part of the path, and the marker that says the log has the rest' );
+		$this->assertStringContainsString( 'The job\'s message in full (its column holds it cut)', $this->log_of( $job->id ), 'which it has' );
+		$this->assertStringContainsString( str_repeat( 'x', 135 ), $this->log_of( $job->id ) );
 	}
 
 	public function test_the_engine_refuses_what_would_leave_the_site_changed_behind(): void {
@@ -1118,13 +1120,22 @@ final class SiteStateTest extends WP_UnitTestCase {
 		$log = $this->log_of( $held->id );
 		$this->assertSame( 1, substr_count( $log, 'The job is not run' ), 'once in three ticks: ' . $log );
 		$this->assertStringContainsString( 'takeover_mark', $log, 'with the reason' );
-		$this->assertStringContainsString( 'takeover_mark', $this->repo->find( $held->id )->progress_message, 'and as its progress message (its start: the column holds 191 characters)' );
+		// Its progress message: a head the column holds whole (written without a run: no "the job log has the full text"
+		// that the log might not bear out), marked with what the table lacks.
+		$first = $this->repo->find( $held->id )->progress_message;
+		$this->assertSame( 1, preg_match( '/\AThis job holds the site changed and is not run until the job table has the columns it needs \(problem ([0-9a-f]{8})\)\.\z/', $first, $mark ), $first );
+		$this->assertStringContainsString( '"problem":"' . $mark[1] . '"', $log, 'the same mark in the log line, next to the reason' );
+		// The control: the reason in full is longer than the column, and stored as it is would be cut with the marker.
+		$this->assertStringContainsString( \WPCheckpoint\Jobs\JobStore::CUT_MARKER, \WPCheckpoint\Jobs\JobStore::cut_message( (string) $result->message ) );
+		$this->assertStringNotContainsString( \WPCheckpoint\Jobs\JobStore::CUT_MARKER, $first );
 		$wpdb->query( 'ALTER TABLE ' . Schema::jobs_table() . ' DROP COLUMN cron_deferrals' ); // Another reason.
 		$this->runner( true )->tick( $held->id, $this->now );
 		$this->runner( true )->tick( $held->id, $this->now );
 		$log = $this->log_of( $held->id );
 		$this->assertSame( 2, substr_count( $log, 'The job is not run' ), 'once more when the reason changed: ' . $log );
 		$this->assertStringContainsString( 'cron_deferrals', $log );
+		$this->assertNotSame( $first, $this->repo->find( $held->id )->progress_message, 'another reason, another message' );
+		$this->assertStringNotContainsString( \WPCheckpoint\Jobs\JobStore::CUT_MARKER, $this->repo->find( $held->id )->progress_message );
 		// While a live run holds it, that is what is said.
 		$this->set( $held->id, array( 'lock_token' => 'a-live-run', 'locked_until' => time() + 600 ) );
 		$busy = $this->runner( true )->tick( $held->id, $this->now );
