@@ -207,11 +207,18 @@ final class SwapTest extends SwapTestCase {
 				$result   = $this->cli_tick( $job );
 				$this->assertSame( TickResult::WAITING, $result->status, $case );
 				if ( null === $earlier ) {
-					$this->assertStringContainsString( 'that no job here recorded', $result->message, $case );
+					$this->assertStringContainsString( 'of a WP Checkpoint restore no job here recorded is in the WordPress directory', $result->message, $case );
+					$detail = 'If wp wpcheckpoint job list shows no restore that holds this site, remove that file.';
 				} else {
-					$this->assertStringContainsString( sprintf( 'The maintenance file of restore job %1$d is in the WordPress directory', $earlier->id ), $result->message, $case );
-					$this->assertStringContainsString( sprintf( 'wp wpcheckpoint job status %d', $earlier->id ), $result->message, $case );
+					$this->assertStringContainsString( sprintf( 'The maintenance file of restore job %d, which has not ended, is in the WordPress directory', $earlier->id ), $result->message, $case );
+					$detail = sprintf( 'wp wpcheckpoint job status %d says what to do.', $earlier->id );
 				}
+				$this->assertStringNotContainsString( $detail, $result->message, $case . ': what to do is in the log' );
+				$this->assertSame( 1, substr_count( $this->log_of( Plugin::instance()->jobs()->find( $job->id ) ), $detail ), $case . ': in the log' );
+				$again = $this->cli_tick( $job );
+				$this->assertSame( TickResult::WAITING, $again->status, $case );
+				$this->assertSame( $result->message, $again->message, $case );
+				$this->assertSame( 1, substr_count( $this->log_of( Plugin::instance()->jobs()->find( $job->id ) ), $detail ), $case . ': once, not again while it waits for the same' );
 				$now = Plugin::instance()->jobs()->find( $job->id );
 				$this->assertSame( 'ready', $now->cursor['phase'], $case );
 				$this->assertSame( Job::SITE_UNTOUCHED, $now->site_state, $case );
@@ -227,7 +234,7 @@ final class SwapTest extends SwapTestCase {
 		foreach ( array(
 			'the single file added to'  => array( 'single', '.maintenance', "\$upgrading = time();\n", 'Another maintenance file is in the WordPress directory' ),
 			'the code added to'         => array( 'two', '.maintenance', "\$upgrading = time();\n", 'Another maintenance file is in the WordPress directory' ),
-			'the data file added to'    => array( 'two', Maintenance::DATA, "more\n", 'without the data file that names its restore' ),
+			'the data file added to'    => array( 'two', Maintenance::DATA, "more\n", 'A WP Checkpoint maintenance file without its data file is in the WordPress directory' ),
 		) as $case => list( $form, $name, $added, $says ) ) {
 			if ( ! $first ) {
 				$this->tear_down_swap();

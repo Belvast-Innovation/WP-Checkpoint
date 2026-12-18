@@ -579,8 +579,9 @@ final class Runner {
 				// Not the job's failure: an uninstall holds the fence (UninstallFence). Nothing was written; the cursor
 				// last written stays, the tries are not counted, and it waits.
 				$logger->info( 'The site may not be changed now; waiting', array( 'reason' => $this->describe( $e ) ) );
-				// The reason on the job too (its cursor as last written, not advanced): it shows while it waits.
-				$this->persist( $job, $token, $step_id, $job->cursor, $state, $job->progress, $this->redactor->redact( $e->getMessage() ), false );
+				// What it waits for on the job too (its cursor as last written, not advanced), in a few words: it shows
+				// while it waits, and the line above has the reason in full.
+				$this->persist( $job, $token, $step_id, $job->cursor, $state, $job->progress, $this->texts->fence_closed(), false );
 				$this->release( $job, $token );
 				return new TickResult( TickResult::WAITING, self::FENCE_WAIT_SECONDS, $job, $this->redactor->redact( $e->getMessage() ) );
 			} catch ( TransientFailure $e ) {
@@ -1204,6 +1205,7 @@ final class Runner {
 			// changed and before this cursor was written; nothing else is written after LockLost.
 			call_user_func( $this->on_persist, $job, $step, $cursor );
 		}
+		$this->keep_in_full( $job, $message );
 		try {
 			$outrun = $this->repository->save_progress( $job, $token, $step, $cursor, $percent, $message, $advanced, $site_state, $site_mark );
 		} catch ( StaleJob $e ) {
@@ -1213,6 +1215,23 @@ final class Runner {
 			// The only word the person who asked to cancel gets on why the restore finished all the same.
 			$this->logger_for( $job )->info( 'A cancel was requested while the site was being swapped; the swap was complete before it could act, so the restore goes on to its end', array( 'requested_at' => $outrun ) );
 		}
+	}
+
+	/**
+	 * Before a progress message that does not fit its column is stored, cut with a marker that says the job log has the
+	 * full text (JobStore::cut_message()), the full text goes to the job log, so that what the marker says is so: once,
+	 * not again while the column holds it cut the same way (a step that says the same each tick). Messages are written
+	 * to fit (StoredMessageLengthTest): this is for what was not foreseen (a translation, a text with a long value).
+	 *
+	 * @param Job    $job     Job, as last written.
+	 * @param string $message The message about to be stored.
+	 * @return void
+	 */
+	private function keep_in_full( Job $job, string $message ): void {
+		if ( JobStore::fits( $message ) || JobStore::cut_message( $message, $this->texts->cut_marker() ) === $job->progress_message ) {
+			return;
+		}
+		$this->logger_for( $job )->info( 'The job\'s message in full (its column holds it cut)', array( 'message' => $message ) );
 	}
 
 	/**
@@ -1248,6 +1267,10 @@ final class Runner {
 	 * @throws LockLost When the write refused.
 	 */
 	private function transition( Job $job, string $token, string $to, string $error, string $failure = '', string $retry_from = '', array $forget = array(), int $at = 0 ): void {
+		if ( in_array( $to, array( Job::CANCELLED, Job::UNDONE ), true ) && '' !== $error ) {
+			// Said as the job's progress message (JobStore::write_transition(), redacted there as here).
+			$this->keep_in_full( $job, $this->redactor->redact( $error ) );
+		}
 		try {
 			$this->repository->transition( $job, $to, $error, $token, $failure, $retry_from, $forget, $at );
 		} catch ( StaleJob $e ) {

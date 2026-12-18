@@ -10,6 +10,7 @@ namespace WPCheckpoint\Jobs;
 use WPCheckpoint\Archive\IndexLine;
 use WPCheckpoint\Archive\IndexLineError;
 use WPCheckpoint\Archive\Manifest;
+use WPCheckpoint\Files\NotHeldKinds;
 use WPCheckpoint\Files\ScanRoots;
 use WPCheckpoint\Restore\CannotStage;
 use WPCheckpoint\Restore\DirectoryProbe;
@@ -1486,7 +1487,7 @@ final class RestoreFilesPreflightStep implements Step {
 	 */
 	private function let_not_held( JobContext $context, array $groups, int $named, int $unnamed ): void {
 		$context->logger()->warning(
-			sprintf( 'Paths this site has that the backup does not hold are missing after the restore: all of them are of a kind a backup does not hold (links, FIFOs, sockets), and the restore option "%s" lets a restore nobody attends go on past those. They are moved aside with the directories the restore replaces; each one the backup names is listed below', RestoreJob::ACCEPT_NOT_HELD ),
+			sprintf( 'Paths the backup does not hold are missing after the restore, those it names that this site has and those it counts without a name they can be found by on this site (whether this site has those cannot be told): all of them are of a kind a backup does not hold (%1$s), and the restore option "%2$s" lets a restore nobody attends go on past those. They are moved aside with the directories the restore replaces; each one the backup names is listed below', NotHeldKinds::ENGLISH, RestoreJob::ACCEPT_NOT_HELD ),
 			array(
 				'count'   => $named,
 				'unnamed' => $unnamed,

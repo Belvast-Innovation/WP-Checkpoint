@@ -179,6 +179,8 @@ final class WebPathScanTest extends TestCase {
 		'src/Jobs/RunnerTexts.php:refused:__' => 'RunnerTexts( false ): the English text, __() is not called',
 		'src/Jobs/RunnerTexts.php:cli_only:__' => 'RunnerTexts( false ): the English text, __() is not called',
 		'src/Jobs/RunnerTexts.php:files_elsewhere:__' => 'RunnerTexts( false ): the English text, __() is not called',
+		'src/Jobs/RunnerTexts.php:cut_marker:__' => 'RunnerTexts( false ): the English text, __() is not called',
+		'src/Jobs/RunnerTexts.php:fence_closed:__' => 'RunnerTexts( false ): the English text, __() is not called',
 		// SwapHost's texts: English in a run without WordPress (SwapHost::without_wordpress()).
 		'src/Jobs/SwapHost.php:putting_back:__'                     => 'SwapHost::without_wordpress(): web, the English text',
 		'src/Jobs/SwapHost.php:as_before:__'                        => 'SwapHost::without_wordpress(): web, the English text',

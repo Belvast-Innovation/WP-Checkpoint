@@ -110,6 +110,25 @@ final class RunnerTexts {
 	}
 
 	/**
+	 * What a progress message cut to its column ends with (JobStore::cut_message(); JobStore::CUT_MARKER in English).
+	 *
+	 * @return string
+	 */
+	public function cut_marker(): string {
+		return $this->translate ? __( '… (the job log has the full text)', 'wp-checkpoint' ) : '… (the job log has the full text)';
+	}
+
+	/**
+	 * A restore that may not change the site now: the uninstall fence is closed or not there (FenceClosed, whose own
+	 * text the job log has in full).
+	 *
+	 * @return string
+	 */
+	public function fence_closed(): string {
+		return $this->translate ? __( 'The restore waits to change the site: WP Checkpoint is being uninstalled, or its tables are not up to date. The job log says more.', 'wp-checkpoint' ) : 'The restore waits to change the site: WP Checkpoint is being uninstalled, or its tables are not up to date. The job log says more.';
+	}
+
+	/**
 	 * Why a job whose table lacks columns, and that holds the site changed, is not failed.
 	 *
 	 * @return string

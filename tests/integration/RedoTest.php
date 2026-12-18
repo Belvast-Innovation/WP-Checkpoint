@@ -22,6 +22,7 @@ use WPCheckpoint\Support\Deleter;
 use WPCheckpoint\Support\Schema;
 use WPCheckpoint\Support\StoredNames;
 use WPCheckpoint\Support\Uninstaller;
+use WPCheckpoint\Tests\Fixtures\Jobs\JobLog;
 use WPCheckpoint\Tests\Fixtures\Restore\SwapTestCase;
 
 /**
@@ -869,7 +870,8 @@ final class RedoTest extends SwapTestCase {
 		$this->assertSame( Job::UNDONE, $done->status, $done->last_error );
 		$this->assertSame( $at, $done->finished_at, 'as of the undo' );
 		$this->assertSame( 0, $done->committed_at );
-		$this->assertStringContainsString( 'The redo was reversed: the site\'s check after it failed (the home page did not answer', $done->progress_message );
+		$this->assertStringContainsString( 'The redo was reversed: the site\'s check after it failed; the job log says which.', $done->progress_message );
+		$this->assertStringContainsString( 'the home page did not answer', JobLog::of( $done ), 'which: in the log' );
 		$this->assertSame( $before, $this->site(), 'as the undo left it' );
 		$this->assertSame( array(), $this->maintenance_files() );
 		$this->assertSame( '', $this->refusal( $done ), 'it can be redone again' );
@@ -920,8 +922,8 @@ final class RedoTest extends SwapTestCase {
 		$done = $this->jobs()->find( $job->id );
 		$this->assertSame( Job::UNDONE, $done->status );
 		$this->assertSame( $at, $done->finished_at, 'the time of the undo, not of this end' );
-		$this->assertStringContainsString( 'The redo did not go on', $done->progress_message );
-		$this->assertStringContainsString( 'swt_made', $done->progress_message );
+		$this->assertStringContainsString( 'The redo did not go on; the job log says why.', $done->progress_message );
+		$this->assertStringContainsString( 'swt_made', JobLog::of( $done ), 'why: in the log' );
 		$this->assertSame( array(), $this->maintenance_files() );
 		$wpdb->query( "DROP TABLE `{$wpdb->prefix}swt_made`" );
 		$this->claim( $done );
@@ -963,7 +965,8 @@ final class RedoTest extends SwapTestCase {
 		$this->assertSame( RunLoop::EXIT_CANCELLED, $this->loop_code( $this->jobs()->find( $job->id ) ) );
 		$done = $this->jobs()->find( $job->id );
 		$this->assertSame( Job::UNDONE, $done->status );
-		$this->assertStringContainsString( 'It was cancelled', $done->progress_message );
+		$this->assertStringContainsString( 'The redo did not go on; the job log says why.', $done->progress_message );
+		$this->assertSame( 1, substr_count( JobLog::of( $done ), 'It was cancelled' ), 'why: in the log' );
 		$this->assertNotContains( 'redo_checking', $this->seams, 'seen by the next run before anything else (a run that waits sees it too)' );
 		$this->assertSame( $before, $this->site() );
 
@@ -981,7 +984,8 @@ final class RedoTest extends SwapTestCase {
 		$this->assertSame( RunLoop::EXIT_CANCELLED, $this->loop_code( $this->jobs()->find( $job->id ) ) );
 		$done = $this->jobs()->find( $job->id );
 		$this->assertSame( Job::UNDONE, $done->status );
-		$this->assertStringContainsString( 'It was cancelled', $done->progress_message );
+		$this->assertStringContainsString( 'The redo did not go on; the job log says why.', $done->progress_message );
+		$this->assertSame( 2, substr_count( JobLog::of( $done ), 'It was cancelled' ), 'why: in the log, a line of this run\'s' );
 		$this->assertContains( 'redo_checking', $this->seams, 'the control: the run went as far as its checks' );
 		$this->assertNotContains( 'entered', $this->seams, 'and recorded no "enter"' );
 		$this->assertSame( $before, $this->site() );
@@ -1203,8 +1207,8 @@ final class RedoTest extends SwapTestCase {
 			$this->assertSame( Job::UNDONE, $done->status, $case );
 			$this->assertSame( $at, $done->finished_at, $case . ': as of the undo' );
 			$this->assertSame( 'redo_stopped', $done->cursor['phase'] ?? '', $case );
-			$this->assertStringContainsString( 'The redo did not go on', $done->progress_message, $case );
-			$this->assertStringContainsString( $said, $done->progress_message, $case );
+			$this->assertStringContainsString( 'The redo did not go on; the job log says why.', $done->progress_message, $case );
+			$this->assertStringContainsString( $said, JobLog::of( $done ), $case . ': why, in the log' );
 			$this->assertContains( 'redo_checking', $this->seams, $case . ': the control: the checks before the file held' );
 			$this->assertContains( 'maintenance', $this->seams, $case . ': the control: the file was up' );
 			$this->assertNotContains( 'redo_rechecked', $this->seams, $case );

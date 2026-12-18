@@ -10,6 +10,7 @@ use WPCheckpoint\Jobs\JobActions;
 use WPCheckpoint\Jobs\JobContext;
 use WPCheckpoint\Jobs\JobPresenter;
 use WPCheckpoint\Jobs\JobRepository;
+use WPCheckpoint\Jobs\JobStore;
 use WPCheckpoint\Jobs\JobTypes;
 use WPCheckpoint\Jobs\Loopback;
 use WPCheckpoint\Jobs\Residue;
@@ -374,6 +375,42 @@ final class AskStepTest extends WP_UnitTestCase {
 		$this->assertSame( TickResult::WAITING, $this->runner()->tick( $job->id, $this->now )->status );
 		$this->repo->reap();
 		$this->assertSame( Job::RUNNING, $this->repo->find( $job->id )->status, 'a wait right after a late answer is not a stall' );
+	}
+
+	/**
+	 * An answer that says something as the job's message (keep_unanswered()) writes it as every write of the column
+	 * does, fitted: a text longer than the column is stored cut with the marker, not refused with the whole statement
+	 * (wpdb refuses a value its column cannot take, and the answer would be refused on every pass).
+	 */
+	public function test_an_answer_with_a_message_longer_than_its_column_is_taken_and_stores_it_cut(): void {
+		$this->types->add(
+			new FixtureJobType(
+				'said',
+				array(
+					new ClosureStep(
+						'q',
+						static function ( JobContext $ctx ): StepResult {
+							return empty( $ctx->options()['answers']['go'] ) ? StepResult::ask( array(), array( array( 'id' => 'go', 'choices' => array( 'yes' ) ) ), 'go?' ) : StepResult::done();
+						}
+					),
+				)
+			)
+		);
+		foreach ( array( 'Short and whole.', 'Answered for you: ' . implode( ' ', array_fill( 0, 40, 'because' ) ) . '.' ) as $message ) {
+			$job = $this->repo->create( 'said' );
+			$this->assertSame( TickResult::PAUSED, $this->runner()->tick( $job->id, $this->now )->status );
+			$answered = $this->repo->answer( $this->repo->find( $job->id ), array( 'go' => 'yes' ), $message );
+			$stored   = $this->repo->find( $job->id );
+			$this->assertSame( array( 'go' => 'yes' ), $stored->options['answers'], 'taken' );
+			if ( JobStore::fits( $message ) ) {
+				$this->assertSame( $message, $stored->progress_message, 'the control: whole when it fits' );
+				continue;
+			}
+			$this->assertLessThanOrEqual( 191, mb_strlen( $stored->progress_message ) );
+			$this->assertStringStartsWith( 'Answered for you: because because', $stored->progress_message );
+			$this->assertStringEndsWith( JobStore::CUT_MARKER, $stored->progress_message );
+			$this->assertSame( $stored->progress_message, $answered->progress_message, 'what the answer returns is what was stored' );
+		}
 	}
 
 	public function test_storage_refusals_do_not_refresh_the_clock_of_a_waiting_job(): void {

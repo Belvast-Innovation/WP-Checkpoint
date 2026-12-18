@@ -3,8 +3,10 @@
 namespace WPCheckpoint\Tests\Integration;
 
 use WPCheckpoint\Archive\Manifest;
+use WPCheckpoint\Cli\JobCommand;
 use WPCheckpoint\Cli\RunLoop;
 use WPCheckpoint\Files\Exclusions;
+use WPCheckpoint\Files\NotHeldKinds;
 use WPCheckpoint\Files\ScanRoots;
 use WPCheckpoint\Jobs\ExportJob;
 use WPCheckpoint\Jobs\ExportPlan;
@@ -17,6 +19,7 @@ use WPCheckpoint\Jobs\QuestionText;
 use WPCheckpoint\Jobs\RestoreFilesPreflightStep;
 use WPCheckpoint\Jobs\RestoreJob;
 use WPCheckpoint\Jobs\RestorePreflightStep;
+use WPCheckpoint\Jobs\RestoreSummary;
 use WPCheckpoint\Jobs\RestoreVerifyStep;
 use WPCheckpoint\Jobs\StepResult;
 use WPCheckpoint\Jobs\SwapCheckStep;
@@ -1849,7 +1852,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$words = $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND );
 		$this->assertSame( self::MISSING, $words['listed'], 'as the terminal and the admin page show it' );
 		$this->assertStringContainsString( '3 files and directories this site has would be missing after the restore', $words['text'] );
-		$this->assertStringNotContainsString( 'without naming', $words['text'], 'the manifest names them all' );
+		$this->assertStringNotContainsString( 'may be missing', $words['text'], 'the manifest names them all' );
+		$this->assertStringContainsString( 'of a kind a backup does not hold (' . NotHeldKinds::text() . ')', $words['text'], 'the kinds as everywhere else' );
 		$this->assertStringContainsString( 'Of the 3 the backup names, the first are listed below', $words['text'], 'the control: listed, it says so' );
 		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed before the answer' );
 
@@ -1902,7 +1906,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		);
 		$this->assertSame( Job::FAILED, $job->status, 'nobody would answer' );
 		$this->assertSame( array(), $job->questions );
-		$this->assertStringContainsString( 'This restore runs unattended, and it came to a decision only a person can make: whether to go on although files and directories this site has would be missing after the restore', (string) $job->last_error );
+		$this->assertStringContainsString( 'This restore runs unattended, and it came to a decision only a person can make: whether to go on although files and directories would or may be missing after the restore', (string) $job->last_error );
 		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
 
 		// The control: the same backup, its manifest naming nothing it does not hold, goes on to the swap.
@@ -1941,14 +1945,15 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	}
 
 	/**
-	 * What the summary of a restore that let paths not held go says of them.
+	 * What the summary of a restore that let paths not held go says of the two the backup names, which this site had
+	 * (in the plural of two, not of the three let go).
 	 */
-	private const LET_GO = '3 files and directories this site had are missing after the restore: they are of a kind a backup does not hold (links, FIFOs, sockets), and the restore option accept_not_held let this restore go on without them; they were moved aside with the directories the restore replaced. The job log lists them one by one.';
+	private const LET_GO = '2 files and directories this site had are missing after the restore: they are of a kind a backup does not hold (' . NotHeldKinds::ENGLISH . '), and the restore option accept_not_held let this restore go on without them. They were moved aside with the directories the restore replaced; the job log lists them one by one.';
 
 	/**
-	 * What it says of the one the backup counts without naming it.
+	 * What it says of the one the backup counts without a name it can be found by here: not that this site had it.
 	 */
-	private const LET_GO_UNNAMED = 'The backup counts 1 of them without naming it, so the log cannot list it.';
+	private const LET_GO_UNNAMED = '1 more of a kind a backup does not hold (' . NotHeldKinds::ENGLISH . ') may be missing too: the backup counts it without a name it can be found by on this site, so whether this site had it cannot be told, and the job log cannot list it.';
 
 	/**
 	 * A backup naming two paths of a kind a backup does not hold, in two groups the restore replaces, and counting one
@@ -1969,7 +1974,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 
 	/**
 	 * A restore nobody attends, told to accept paths not held, run through the swap as "wp wpcheckpoint job run" runs
-	 * it (RunLoop): the summary is printed whole only there, by the run that ends the restore.
+	 * it (RunLoop).
 	 *
 	 * @param string $base Backup.
 	 * @return array{0: Job, 1: string} The job at its end, and what the run printed.
@@ -1986,22 +1991,67 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	}
 
 	/**
-	 * How things stand, pinned: the summary of a restore is stored cut to 191 characters (progress_message), so the
-	 * admin page and "job status" do not show its later sentences; only the run that ended the restore printed it whole.
-	 * When the summary is no longer stored as cut text, this test is to be turned around: what is shown then has the
-	 * sentence on paths not held.
+	 * The summary of a restore is said from what it recorded each time the job is shown (RestoreSummary), no longer
+	 * stored cut to 191 characters: the job's message is its headline, which the swap recorded; the admin page (and the
+	 * REST API it reads) and "job status" show it whole, the sentences on paths not held among them; the job log has it
+	 * once.
 	 */
-	public function test_the_stored_summary_of_a_restore_is_cut_to_191_characters_and_loses_the_sentence_on_paths_let_go(): void {
+	public function test_the_summary_of_a_restore_is_shown_whole_from_what_it_recorded_and_its_message_is_the_headline(): void {
 		list( $base )           = $this->not_held_backup();
 		list( $done, $printed ) = $this->let_go( $base );
-		$stored                 = (string) $done->progress_message;
-		// The control: the run printed the sentence, and what is stored is the start of the same summary.
-		$this->assertStringContainsString( self::LET_GO, $printed );
-		$this->assertStringContainsString( 'The restored site is in place', $stored );
-		$this->assertStringContainsString( $stored, $printed, 'what is stored is the summary, cut' );
-		$this->assertLessThanOrEqual( 191, mb_strlen( $stored, 'UTF-8' ) );
-		$this->assertStringNotContainsString( 'accept_not_held', $stored, 'the sentence is cut off' );
-		$this->assertStringNotContainsString( self::LET_GO_UNNAMED, $stored );
+		$this->assertSame( RestoreSummary::headline(), $done->progress_message, 'stored: the headline alone' );
+		$this->assertSame( $done->progress_message, $done->options['recorded'][ RestoreSummary::RECORD ] ?? null, 'recorded as what the message is' );
+
+		$shown = RestoreSummary::text( $done->options['recorded'] );
+		$this->assertGreaterThan( 191, mb_strlen( $shown, 'UTF-8' ), 'the control: longer than the column' );
+		foreach ( array( self::LET_GO, self::LET_GO_UNNAMED ) as $sentence ) {
+			$this->assertStringContainsString( $sentence, $printed, 'the run that ended it' );
+			$this->assertStringContainsString( $sentence, Plugin::instance()->job_presenter()->present( $done )['message'], 'the admin page' );
+			$this->assertStringContainsString( $sentence, JobCommand::status_layout( Plugin::instance()->job_presenter()->present( $done ), 'table' )['after']['message'] ?? '', 'job status, below its table' );
+		}
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		if ( is_multisite() ) {
+			grant_super_admin( get_current_user_id() );
+		}
+		$response = rest_do_request( new \WP_REST_Request( 'GET', '/wp-checkpoint/v1/jobs/' . $done->id ) );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertStringContainsString( self::LET_GO_UNNAMED, (string) ( $response->get_data()['job']['message'] ?? '' ), 'the REST API, which the page reads' );
+		$this->assertSame( RestoreSummary::headline() . ' (wp wpcheckpoint job status ' . $done->id . ' shows the full summary)', Plugin::instance()->job_presenter()->present( $done, false, true )['message'], 'a list: the first line' );
+
+		$log = self::log_of( $done );
+		$this->assertSame( 1, substr_count( $log, 'What the restore says at its end: ' ), 'in the job log once' );
+		$this->assertStringContainsString( self::LET_GO_UNNAMED, $log );
+	}
+
+	/**
+	 * After the restore's end, its message can change (an undo given up before it changed the site): the job is then
+	 * shown as stored, not with the summary of the restore it no longer is. And a job that ended before the summary was
+	 * recorded is shown as stored.
+	 */
+	public function test_a_restore_whose_message_changed_since_or_that_recorded_no_summary_is_shown_as_stored(): void {
+		global $wpdb;
+		list( $base ) = $this->not_held_backup();
+		list( $done ) = $this->let_go( $base );
+		$this->assertStringContainsString( self::LET_GO, Plugin::instance()->job_presenter()->present( $done )['message'], 'the control: shown whole' );
+		// The undo given up before it changed the site: JobRepository writes its own message (cancel_undo()).
+		$given = 'The undo was cancelled before it changed the site: the restored site stays.';
+		$wpdb->update( JobRepository::table(), array( 'progress_message' => $given ), array( 'id' => $done->id ) );
+		$changed = Plugin::instance()->jobs()->find( $done->id );
+		$this->assertSame( $given, Plugin::instance()->job_presenter()->present( $changed )['message'] );
+		$this->assertSame( $given, Plugin::instance()->job_presenter()->present( $changed, false, true )['message'] );
+		// From before the record: as stored, cut or not (nothing is guessed from the text).
+		$options = $done->options;
+		unset( $options['recorded'][ RestoreSummary::RECORD ] );
+		$old = 'The restored site is in place 2 files and directories this site had are missing after the restore: they are of a';
+		$wpdb->update(
+			JobRepository::table(),
+			array(
+				'progress_message' => $old,
+				'options_json'     => (string) wp_json_encode( $options ),
+			),
+			array( 'id' => $done->id )
+		);
+		$this->assertSame( $old, Plugin::instance()->job_presenter()->present( Plugin::instance()->jobs()->find( $done->id ) )['message'] );
 	}
 
 	/**
@@ -2015,8 +2065,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		// Not told to: it fails, and says which option would have let it go on, and for what only.
 		$refused = $this->restore( $base, self::unattended( false ) );
 		$this->assertSame( Job::FAILED, $refused->status, 'nobody would answer' );
-		$this->assertStringContainsString( 'whether to go on although files and directories this site has would be missing after the restore', (string) $refused->last_error );
-		$this->assertStringContainsString( 'The restore option "accept_not_held" lets a restore nobody attends go on only where all of them are of a kind a backup does not hold (links, FIFOs, sockets); it does not cover paths that could not be read or were left out', (string) $refused->last_error );
+		$this->assertStringContainsString( 'whether to go on although files and directories would or may be missing after the restore (this site has them, or the backup counts them without a name they can be found by on this site)', (string) $refused->last_error );
+		$this->assertStringContainsString( 'The restore option "accept_not_held" lets a restore nobody attends go on only where all of them are of a kind a backup does not hold (' . NotHeldKinds::ENGLISH . '); it does not cover paths that could not be read or were left out', (string) $refused->last_error );
 		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
 
 		list( $done, $printed ) = $this->let_go( $base );
@@ -2025,12 +2075,14 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			$this->assertArrayNotHasKey( $path, $after, 'missing after the restore' );
 		}
 		$this->assertSame( 'restored upload', $after['wp-content/uploads/2026/10/restored.txt'] ?? null, 'the backup is restored' );
-		// The whole summary, as the run that ended the restore printed it (what is stored of it is cut: see below).
+		// The whole summary, as the run that ended the restore printed it.
 		$this->assertStringContainsString( self::LET_GO, $printed );
 		$this->assertStringContainsString( self::LET_GO_UNNAMED, $printed );
 		$log = self::log_of( $done );
 		$this->assertStringContainsString( 'accept_not_held', $log );
 		$this->assertStringContainsString( 'lets a restore nobody attends go on past those', $log );
+		$this->assertStringContainsString( 'all of them are of a kind a backup does not hold (' . NotHeldKinds::ENGLISH . ')', $log, 'the kinds as everywhere else' );
+		$this->assertStringContainsString( 'those it counts without a name they can be found by on this site (whether this site has those cannot be told)', $log );
 		$this->assertSame( 2, substr_count( $log, 'Missing after the restore (of a kind a backup does not hold)' ), 'one line for each path the backup names' );
 		foreach ( array( 'live.txt', 'live-plugin' ) as $name ) {
 			$this->assertStringContainsString( $name, $log );
@@ -2049,12 +2101,14 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		// The control: it is counted, so a restore not told to fails.
 		$refused = $this->restore( $base, self::unattended( false ) );
 		$this->assertSame( Job::FAILED, $refused->status, 'nobody would answer' );
-		$this->assertStringContainsString( 'whether to go on although files and directories this site has would be missing after the restore', (string) $refused->last_error );
+		$this->assertStringContainsString( 'whether to go on although files and directories would or may be missing after the restore', (string) $refused->last_error );
 
 		list( $done, $printed ) = $this->let_go( $base );
 		$this->assertSame( 'restored upload', $this->archive_tree()['wp-content/uploads/2026/10/restored.txt'] ?? null, 'the backup is restored' );
-		$this->assertStringContainsString( '1 file or directory this site had is missing after the restore: it is of a kind a backup does not hold (a link, FIFO or socket), and the restore option accept_not_held let this restore go on without it; it was moved aside with the directory the restore replaced. The backup counts 1 of them without naming it, so the log cannot list it.', $printed );
-		$this->assertStringNotContainsString( 'The job log lists', $printed, 'it lists none' );
+		// Not "this site had": whether it had it cannot be told.
+		$this->assertStringContainsString( '1 file or directory of a kind a backup does not hold (' . NotHeldKinds::ENGLISH . ') may be missing after the restore: the backup counts it without a name it can be found by on this site, so whether this site had it cannot be told, and the job log cannot list it. The restore option accept_not_held let this restore go on without it.', $printed );
+		$this->assertStringNotContainsString( 'this site had is missing', $printed, 'none it names' );
+		$this->assertStringNotContainsString( 'the job log lists', $printed, 'it lists none' );
 		$log = self::log_of( $done );
 		$this->assertStringContainsString( 'lets a restore nobody attends go on past those', $log );
 		$this->assertSame( 0, substr_count( $log, 'Missing after the restore (of a kind a backup does not hold)' ) );
@@ -2101,7 +2155,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		foreach ( array( false, true ) as $accept ) {
 			$job = $this->restore( $base, self::unattended( $accept ) );
 			$this->assertSame( Job::FAILED, $job->status, ( $accept ? 'told to accept those not held' : 'not told' ) . ': ' . $job->step . ' ' . $job->last_error );
-			$this->assertStringContainsString( 'whether to go on although files and directories this site has would be missing after the restore', (string) $job->last_error );
+			$this->assertStringContainsString( 'whether to go on although files and directories would or may be missing after the restore', (string) $job->last_error );
 			$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
 		}
 	}
@@ -2145,7 +2199,10 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( 2, $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'], 'the two not named; the one named this site does not have' );
 		$words = $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND );
 		$this->assertSame( array(), $words['listed'] );
-		$this->assertStringContainsString( 'The backup counts 2 of them without naming them, so where they are cannot be told: they are counted as missing.', $words['text'] );
+		// None this site is known to have: not "this site has", whether it has them cannot be told.
+		$this->assertStringContainsString( '2 files and directories may be missing after the restore: the backup counts them without names they can be found by on this site, so whether this site has them cannot be told; they are counted as missing.', $words['text'] );
+		$this->assertStringNotContainsString( 'this site has would', $words['text'] );
+		$this->assertStringContainsString( 'When the backup was made they could not be read', $words['text'], 'in the plural of the count' );
 		$this->assertStringNotContainsString( 'listed below', $words['text'], 'nothing is listed: it does not say so' );
 		Plugin::instance()->job_actions()->cancel( $job->id );
 	}
