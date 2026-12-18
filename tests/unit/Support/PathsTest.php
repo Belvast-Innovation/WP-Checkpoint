@@ -260,6 +260,18 @@ final class PathsTest extends TestCase {
 		$this->assertFalse( Paths::positively_gone( $this->root . '/base/a', $listings ), 'a listing kept from before never makes a path that is there gone' );
 	}
 
+	public function test_positively_gone_with_a_limit_lists_no_directory_holding_more_and_tells_nothing_of_it(): void {
+		$held = count( array_diff( (array) scandir( $this->root . '/base' ), array( '.', '..' ) ) );
+		$this->assertGreaterThan( 1, $held, 'the control: the directory holds entries' );
+		$listings = array();
+		$this->assertTrue( Paths::positively_gone( $this->root . '/base/nothing-here', $listings, $held ), 'as many entries as the limit: listed, not there' );
+		$this->assertCount( $held, (array) reset( $listings ), 'listed whole' );
+		$listings = array();
+		$this->assertFalse( Paths::positively_gone( $this->root . '/base/nothing-here', $listings, $held - 1 ), 'one more than the limit: not listed, so not told' );
+		$this->assertSame( array( null ), array_values( $listings ), 'kept as a directory that cannot be listed' );
+		$this->assertTrue( Paths::positively_gone( $this->root . '/base/nothing-here' ), 'the control: without the limit, the same directory\'s listing answers' );
+	}
+
 	public function test_positively_gone_climbs_only_through_what_is_not_there(): void {
 		$this->assertTrue( Paths::positively_gone( $this->root . '/no-such/deeper/x' ), 'a whole missing tree: the nearest ancestor that exists lists without it' );
 		// ".." after what is not there: the file system resolves no such path (PathsDotsTest has the rest).

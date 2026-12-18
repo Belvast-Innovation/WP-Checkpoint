@@ -47,18 +47,25 @@ defined( 'ABSPATH' ) || exit;
  * 8. SwapStep (WP-CLI only): the restored directories and tables take
  *    the site's place, or the site is put back as it was.
  * No user interface starts this job yet (only tests and, later, the restore
- * wizard). Options: {base, exclude_tables, policy, unattended}; the backups
- * directory comes from the current storage directories, never from the
- * options. The policy says what to do with each kind of table another
- * installation in the same database may use (IncomingTables): "ask" (the
- * default), "restore" or "exclude"; and what to do with a content group whose
- * directory is not positively this site's (LinkedTargets): "swap" or
- * "exclude", asked when not said; and what to do with a restored site that
- * could not be checked after the swap (UNVERIFIED): "keep" or "undo", asked
- * when not said. A restore nobody attends ("unattended") is never asked, so
- * it must say all four; missing any
+ * wizard). Options: {base, exclude_tables, policy, unattended,
+ * accept_not_held}; the backups directory comes from the current storage
+ * directories, never from the options. The policy says what to do with each
+ * kind of table another installation in the same database may use
+ * (IncomingTables): "ask" (the default), "restore" or "exclude"; and what to
+ * do with a content group whose directory is not positively this site's
+ * (LinkedTargets): "swap" or "exclude", asked when not said; and what to do
+ * with a restored site that could not be checked after the swap (UNVERIFIED):
+ * "keep" or "undo", asked when not said. A restore nobody attends
+ * ("unattended") is never asked, so it must say all four; missing any
  * refuses it before anything of the backup is read (RestoreVerifyStep
  * validates the options first).
+ *
+ * ACCEPT_NOT_HELD (false by default) lets a restore nobody attends go on
+ * where the only paths this site would be missing after it are of a kind a
+ * backup does not hold (the manifest's files.not_held: links, FIFOs,
+ * sockets); RestoreFilesPreflightStep lists them in the job log. It does not
+ * let one go on past paths that could not be read (files.unread) or were left
+ * out (files.left_out), and an attended restore is asked as without it.
  */
 final class RestoreJob implements JobType {
 
@@ -82,6 +89,11 @@ final class RestoreJob implements JobType {
 	const UNVERIFIED = 'unverified';
 	const KEEP       = 'keep';
 	const UNDO       = 'undo';
+
+	/**
+	 * The option that lets a restore nobody attends go on past paths of a kind a backup does not hold (see above).
+	 */
+	const ACCEPT_NOT_HELD = 'accept_not_held';
 
 	/**
 	 * What the restore does with each kind of table another installation may use (the id of the question each is
@@ -192,7 +204,7 @@ final class RestoreJob implements JobType {
 	 * Validated options.
 	 *
 	 * @param array<string, mixed> $options Options.
-	 * @return array{base: string, exclude_tables: string[], policy: array<string, string>, unattended: bool}
+	 * @return array{base: string, exclude_tables: string[], policy: array<string, string>, unattended: bool, accept_not_held: bool}
 	 * @throws \InvalidArgumentException When they are not valid (the message names the option).
 	 */
 	public static function options( array $options ): array {
@@ -234,11 +246,16 @@ final class RestoreJob implements JobType {
 				}
 			}
 		}
+		$accept = $options[ self::ACCEPT_NOT_HELD ] ?? false;
+		if ( ! is_bool( $accept ) ) {
+			throw new \InvalidArgumentException( sprintf( 'The restore option "%s" must be true or false.', self::ACCEPT_NOT_HELD ) );
+		}
 		return array(
-			'base'           => $base,
-			'exclude_tables' => array_values( $exclude ),
-			'policy'         => $policy,
-			'unattended'     => $unattended,
+			'base'                => $base,
+			'exclude_tables'      => array_values( $exclude ),
+			'policy'              => $policy,
+			'unattended'          => $unattended,
+			self::ACCEPT_NOT_HELD => $accept,
 		);
 	}
 }

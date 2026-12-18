@@ -3,6 +3,7 @@
 namespace WPCheckpoint\Tests\Integration;
 
 use WPCheckpoint\Archive\Manifest;
+use WPCheckpoint\Cli\RunLoop;
 use WPCheckpoint\Files\Exclusions;
 use WPCheckpoint\Files\ScanRoots;
 use WPCheckpoint\Jobs\ExportJob;
@@ -14,6 +15,7 @@ use WPCheckpoint\Jobs\JobRepository;
 use WPCheckpoint\Jobs\PackStep;
 use WPCheckpoint\Jobs\QuestionText;
 use WPCheckpoint\Jobs\RestoreFilesPreflightStep;
+use WPCheckpoint\Jobs\RestoreJob;
 use WPCheckpoint\Jobs\RestorePreflightStep;
 use WPCheckpoint\Jobs\RestoreVerifyStep;
 use WPCheckpoint\Jobs\StepResult;
@@ -238,8 +240,10 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	 * @param callable|null           $site   function( array $site ): array.
 	 * @param array<string, int>|null $counts The manifest's count of each group's files (null: a manifest without).
 	 * @param array<string, string>   $states What the manifest says it knows of a group, where not "listed".
+	 * @param array<string, array>|null $lists The manifest's lists of entries not in the archive (RestoreTestCase::backup()'s
+	 *                                         "lists"; null: a manifest without them).
 	 */
-	private function made_backup( array $files, $site = null, $counts = null, array $states = array(), bool $canonical = false ): string {
+	private function made_backup( array $files, $site = null, $counts = null, array $states = array(), bool $canonical = false, $lists = null ): string {
 		global $wpdb;
 		$keep = $wpdb->prefix . 'swt_keep';
 		$new  = $wpdb->prefix . 'swt_new';
@@ -260,7 +264,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			) + ( null === $counts ? array() : array(
 				'counts' => $counts,
 				'states' => $states,
-			) ) + ( $canonical ? array( 'layout' => Manifest::LAYOUT_CANONICAL ) : array() )
+			) ) + ( $canonical ? array( 'layout' => Manifest::LAYOUT_CANONICAL ) : array() ) + ( null === $lists ? array() : array( 'lists' => $lists ) )
 		);
 		$wpdb->query( "DELETE FROM `{$keep}` WHERE id = 3" );
 		$wpdb->query( "UPDATE `{$keep}` SET v = 'live'" );
@@ -1431,6 +1435,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$words = $this->words( $job, RestoreFilesPreflightStep::EMPTY_KIND );
 		$this->assertSame( array( 'mu-plugins' ), $words['listed'] );
 		$this->assertStringContainsString( $says, $words['text'] );
+		// What replacing does, said in the question (the question about missing paths does not count this group).
+		$this->assertStringContainsString( 'Replace: put an empty directory in its place; what is there now is moved aside, and comes back only if the restore is undone.', $words['text'] );
 		$this->assertStringNotContainsString( 'absent' === $state ? 'did not find the directory empty' : 'did not have', $words['text'], 'and not the words of the other state' );
 		$this->assertSame( $before, self::tree( $this->dirs['mu-plugins'] ), 'nothing was changed before the answer' );
 		$done = $this->swapped( $this->answered( $job, array( RestoreFilesPreflightStep::EMPTY_KIND => 'keep' ) ) );
@@ -1617,25 +1623,31 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 
 	/**
 	 * A restore an earlier version left in the files preflight (its cursor without what this version counts) reads
-	 * the index again from its start, and so compares the counts.
+	 * the index again from its start, and so compares the counts, notes the entries of the content directory the
+	 * manifest's lists of paths not held are under, and judges those paths.
 	 *
-	 * @return array<string, array{0: string}>
+	 * @return array<string, array{0: string, 1: bool}>
 	 */
 	public function data_cursors_of_an_earlier_version(): array {
 		return array(
-			'in the index phase, without the counts by spelling' => array( 'spelled' ),
-			'past the index phase, without the comparison'       => array( 'counted' ),
+			'in the index phase, without the counts by spelling' => array( 'spelled', true ),
+			'past the index phase, without the comparison'       => array( 'counted', false ),
+			'in the index phase, without the entries noted'      => array( 'tops', true ),
+			'past the index phase, without the entries noted'    => array( 'tops', false ),
+			'at the questions, without the paths not held judged' => array( 'missing', false ),
 		);
 	}
 
 	/**
 	 * @dataProvider data_cursors_of_an_earlier_version
+	 *
+	 * @param string $key The key the earlier version's cursor does not have.
+	 * @param bool   $die Whether the run is stopped in the index phase (else at the questions of the space phase).
 	 */
-	public function test_a_cursor_an_earlier_version_wrote_reads_the_index_again_and_compares_the_counts( string $key ): void {
+	public function test_a_cursor_an_earlier_version_wrote_reads_the_index_again_and_compares_the_counts( string $key, bool $die ): void {
 		global $wpdb;
 		$files                       = self::backup_files();
 		$ended                       = 0;
-		$die                         = 'spelled' === $key;
 		$this->files_preflight_parts = array(
 			'at' => static function ( string $point ) use ( &$ended, $die ): void {
 				if ( 'entries' === $point && 1 === ++$ended && $die ) {
@@ -1783,6 +1795,497 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( Job::FAILED, $job->status, 'nobody would answer' );
 		$this->assertStringContainsString( 'whether to keep or replace the content directories the backup lists no file for while this site\'s hold files', (string) $job->last_error );
 		$this->assertSame( $before, self::tree( $content ) );
+	}
+
+	/**
+	 * What the restore would leave missing of the paths below: the ones this site has, in a directory the restore
+	 * replaces (in the manifest's order: unread, left out, not held).
+	 */
+	const MISSING = array( 'wp-content/uploads/live.txt', 'wp-content/languages/live.mo', 'wp-content/plugins/live-plugin/live.php' );
+
+	/**
+	 * The manifest's lists of entries not in a backup of backup_files(): MISSING, and one of each kind that is not
+	 * missing after the restore.
+	 *
+	 * @return array<string, array>
+	 */
+	private static function lists_with_missing(): array {
+		return array(
+			// Not missing: this site does not have it.
+			'unread'   => array( array( 'wp-content/uploads/live.txt', 'wp-content/uploads/never-there.txt' ) ),
+			// Not missing: the backup has nothing of the entry of the content directory it is, which the swap leaves as it is.
+			'left_out' => array( array( 'wp-content/languages/live.mo', 'wp-content/live-only.txt' ) ),
+			// Not missing: a drop-in, which the swap never replaces.
+			'not_held' => array( array( 'wp-content/object-cache.php', 'wp-content/plugins/live-plugin/live.php' ) ),
+		);
+	}
+
+	/**
+	 * A content directory as tree() gives it, keyed by archive path.
+	 *
+	 * @return array<string, string>
+	 */
+	private function archive_tree(): array {
+		$out = array();
+		foreach ( self::tree( $this->dirs['other-content'] ) as $relative => $content ) {
+			$out[ 'wp-content/' . str_replace( '\\', '/', (string) $relative ) ] = $content;
+		}
+		return $out;
+	}
+
+	public function test_files_this_site_has_that_the_backup_does_not_hold_are_asked_about_and_continue_restores_without_them(): void {
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, self::lists_with_missing() );
+		$tree  = $this->archive_tree();
+		foreach ( self::MISSING as $path ) {
+			$this->assertArrayHasKey( $path, $tree, 'the control: this site has it' );
+		}
+		$job = $this->restore( $base );
+		$this->assertSame( Job::PAUSED, $job->status, 'it asks: ' . $job->step . ' ' . $job->last_error );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ) );
+		$question = $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND );
+		$this->assertSame( count( self::MISSING ), $question['count'] );
+		$this->assertSame( array( 'continue', 'stop' ), $question['choices'] );
+		$words = $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND );
+		$this->assertSame( self::MISSING, $words['listed'], 'as the terminal and the admin page show it' );
+		$this->assertStringContainsString( '3 files and directories this site has would be missing after the restore', $words['text'] );
+		$this->assertStringNotContainsString( 'without naming', $words['text'], 'the manifest names them all' );
+		$this->assertStringContainsString( 'Of the 3 the backup names, the first are listed below', $words['text'], 'the control: listed, it says so' );
+		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed before the answer' );
+
+		$done  = $this->swapped( $this->answered( $job, array( RestoreFilesPreflightStep::MISSING_KIND => 'continue' ) ) );
+		$after = $this->archive_tree();
+		foreach ( self::MISSING as $path ) {
+			$this->assertArrayNotHasKey( $path, $after, 'missing after the restore, as it said' );
+		}
+		$this->assertSame( 'only the live site has this', $after['wp-content/live-only.txt'] ?? null, 'not counted, and still there' );
+		$this->assertSame( "<?php\n// live drop-in\n", $after['wp-content/object-cache.php'] ?? null, 'not counted, and still there' );
+		$this->assertSame( 'restored upload', $after['wp-content/uploads/2026/10/restored.txt'] ?? null, 'the backup is restored' );
+		$this->assertStringContainsString( 'Paths this site has that the backup does not hold are missing after the restore, as chosen', self::log_of( $done ) );
+	}
+
+	public function test_files_this_site_has_that_the_backup_does_not_hold_and_stop_stops_before_anything_changes(): void {
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, self::lists_with_missing() );
+		$tree  = $this->archive_tree();
+		$job   = $this->restore( $base );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), 'it asks: ' . $job->last_error );
+		$this->assertNotSame( array(), $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND )['listed'], 'the control: listed while its work file is there' );
+		// The question's work file no longer readable (another run, another storage directory): no list, and none promised.
+		file_put_contents( RestoreFiles::path( $this->work( $job ), RestoreFiles::MISSING_ASKED ), 'not what was written' );
+		$words = $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND );
+		$this->assertSame( array(), $words['listed'] );
+		$this->assertStringContainsString( '3 files and directories this site has would be missing after the restore', $words['text'] );
+		$this->assertStringNotContainsString( 'listed below', $words['text'] );
+		$stopped = $this->answered( $job, array( RestoreFilesPreflightStep::MISSING_KIND => 'stop' ) );
+		$this->assertSame( Job::FAILED, $stopped->status );
+		$this->assertStringContainsString( 'The restore was stopped because paths this site has would be missing after it: the backup does not hold them, and the restore replaces the directories they are in.', (string) $stopped->last_error );
+		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
+	}
+
+	public function test_an_unattended_restore_fails_where_files_this_site_has_would_be_missing_and_changes_nothing(): void {
+		$policy = array(
+			'uncertain_tables'        => 'exclude',
+			'shared_tables'           => 'exclude',
+			LinkedTargets::POLICY_KEY => 'swap',
+			'unverified'              => 'keep',
+		);
+		$files  = self::backup_files();
+		$base   = $this->made_backup( $files, null, self::counted( $files ), array(), true, self::lists_with_missing() );
+		$tree   = $this->archive_tree();
+		$job    = $this->restore(
+			$base,
+			array(
+				'unattended' => true,
+				'policy'     => $policy,
+			)
+		);
+		$this->assertSame( Job::FAILED, $job->status, 'nobody would answer' );
+		$this->assertSame( array(), $job->questions );
+		$this->assertStringContainsString( 'This restore runs unattended, and it came to a decision only a person can make: whether to go on although files and directories this site has would be missing after the restore', (string) $job->last_error );
+		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
+
+		// The control: the same backup, its manifest naming nothing it does not hold, goes on to the swap.
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, array() );
+		$whole = $this->restore(
+			$base,
+			array(
+				'unattended' => true,
+				'policy'     => $policy,
+			)
+		);
+		$this->assertSame( SwapStep::ID, $whole->step, 'it goes on: ' . $whole->status . ' ' . $whole->last_error );
+		$this->assertNotSame( Job::FAILED, $whole->status );
+		Plugin::instance()->job_actions()->cancel( $whole->id );
+	}
+
+	/**
+	 * The options of a restore nobody attends, with or without RestoreJob::ACCEPT_NOT_HELD.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private static function unattended( bool $accept ): array {
+		$options = array(
+			'unattended' => true,
+			'policy'     => array(
+				'uncertain_tables'        => 'exclude',
+				'shared_tables'           => 'exclude',
+				LinkedTargets::POLICY_KEY => 'swap',
+				'unverified'              => 'keep',
+			),
+		);
+		if ( $accept ) {
+			$options[ RestoreJob::ACCEPT_NOT_HELD ] = true;
+		}
+		return $options;
+	}
+
+	/**
+	 * What the summary of a restore that let paths not held go says of them.
+	 */
+	private const LET_GO = '3 files and directories this site had are missing after the restore: they are of a kind a backup does not hold (links, FIFOs, sockets), and the restore option accept_not_held let this restore go on without them; they were moved aside with the directories the restore replaced. The job log lists them one by one.';
+
+	/**
+	 * What it says of the one the backup counts without naming it.
+	 */
+	private const LET_GO_UNNAMED = 'The backup counts 1 of them without naming it, so the log cannot list it.';
+
+	/**
+	 * A backup naming two paths of a kind a backup does not hold, in two groups the restore replaces, and counting one
+	 * more without a name; this site has the two.
+	 *
+	 * @return array{0: string, 1: string[]} The backup, and the paths it names.
+	 */
+	private function not_held_backup(): array {
+		$files = self::backup_files();
+		$named = array( 'wp-content/uploads/live.txt', 'wp-content/plugins/live-plugin/live.php' );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, array( 'not_held' => array( $named, 1 ) ) );
+		$tree  = $this->archive_tree();
+		foreach ( $named as $path ) {
+			$this->assertArrayHasKey( $path, $tree, 'the control: this site has it' );
+		}
+		return array( $base, $named );
+	}
+
+	/**
+	 * A restore nobody attends, told to accept paths not held, run through the swap as "wp wpcheckpoint job run" runs
+	 * it (RunLoop): the summary is printed whole only there, by the run that ends the restore.
+	 *
+	 * @param string $base Backup.
+	 * @return array{0: Job, 1: string} The job at its end, and what the run printed.
+	 */
+	private function let_go( string $base ): array {
+		$job = $this->restore( $base, self::unattended( true ) );
+		$this->assertSame( array(), $job->questions, 'not asked: ' . $job->last_error );
+		$this->assertSame( SwapStep::ID, $job->step, 'the restore stands at the swap: ' . $job->status . ' ' . $job->last_error );
+		$lines = array();
+		$this->assertSame( RunLoop::EXIT_COMPLETED, $this->loop_code( $job, $lines ), implode( "\n", $lines ) );
+		$done = Plugin::instance()->jobs()->find( $job->id );
+		$this->assertSame( Job::COMPLETED, $done->status, (string) $done->last_error );
+		return array( $done, implode( "\n", $lines ) );
+	}
+
+	/**
+	 * How things stand, pinned: the summary of a restore is stored cut to 191 characters (progress_message), so the
+	 * admin page and "job status" do not show its later sentences; only the run that ended the restore printed it whole.
+	 * When the summary is no longer stored as cut text, this test is to be turned around: what is shown then has the
+	 * sentence on paths not held.
+	 */
+	public function test_the_stored_summary_of_a_restore_is_cut_to_191_characters_and_loses_the_sentence_on_paths_let_go(): void {
+		list( $base )           = $this->not_held_backup();
+		list( $done, $printed ) = $this->let_go( $base );
+		$stored                 = (string) $done->progress_message;
+		// The control: the run printed the sentence, and what is stored is the start of the same summary.
+		$this->assertStringContainsString( self::LET_GO, $printed );
+		$this->assertStringContainsString( 'The restored site is in place', $stored );
+		$this->assertStringContainsString( $stored, $printed, 'what is stored is the summary, cut' );
+		$this->assertLessThanOrEqual( 191, mb_strlen( $stored, 'UTF-8' ) );
+		$this->assertStringNotContainsString( 'accept_not_held', $stored, 'the sentence is cut off' );
+		$this->assertStringNotContainsString( self::LET_GO_UNNAMED, $stored );
+	}
+
+	/**
+	 * Paths this site has, all of a kind a backup does not hold (two named, in two groups the restore replaces, and
+	 * one more counted without a name): a restore nobody attends goes on past them only when told to, and lists them.
+	 */
+	public function test_an_unattended_restore_told_to_accept_paths_of_a_kind_a_backup_does_not_hold_goes_on_and_lists_them(): void {
+		list( $base, $named ) = $this->not_held_backup();
+		$tree                 = $this->archive_tree();
+
+		// Not told to: it fails, and says which option would have let it go on, and for what only.
+		$refused = $this->restore( $base, self::unattended( false ) );
+		$this->assertSame( Job::FAILED, $refused->status, 'nobody would answer' );
+		$this->assertStringContainsString( 'whether to go on although files and directories this site has would be missing after the restore', (string) $refused->last_error );
+		$this->assertStringContainsString( 'The restore option "accept_not_held" lets a restore nobody attends go on only where all of them are of a kind a backup does not hold (links, FIFOs, sockets); it does not cover paths that could not be read or were left out', (string) $refused->last_error );
+		$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
+
+		list( $done, $printed ) = $this->let_go( $base );
+		$after                  = $this->archive_tree();
+		foreach ( $named as $path ) {
+			$this->assertArrayNotHasKey( $path, $after, 'missing after the restore' );
+		}
+		$this->assertSame( 'restored upload', $after['wp-content/uploads/2026/10/restored.txt'] ?? null, 'the backup is restored' );
+		// The whole summary, as the run that ended the restore printed it (what is stored of it is cut: see below).
+		$this->assertStringContainsString( self::LET_GO, $printed );
+		$this->assertStringContainsString( self::LET_GO_UNNAMED, $printed );
+		$log = self::log_of( $done );
+		$this->assertStringContainsString( 'accept_not_held', $log );
+		$this->assertStringContainsString( 'lets a restore nobody attends go on past those', $log );
+		$this->assertSame( 2, substr_count( $log, 'Missing after the restore (of a kind a backup does not hold)' ), 'one line for each path the backup names' );
+		foreach ( array( 'live.txt', 'live-plugin' ) as $name ) {
+			$this->assertStringContainsString( $name, $log );
+		}
+	}
+
+	/**
+	 * A backup that only counts a path of a kind it does not hold, naming none: no path is listed as missing (the
+	 * restore writes no list of them), and a restore nobody attends, told to, goes on all the same and says the log
+	 * cannot list it.
+	 */
+	public function test_an_unattended_restore_told_to_accept_paths_not_held_goes_on_when_the_backup_names_none_of_them(): void {
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, array( 'not_held' => array( array(), 1 ) ) );
+
+		// The control: it is counted, so a restore not told to fails.
+		$refused = $this->restore( $base, self::unattended( false ) );
+		$this->assertSame( Job::FAILED, $refused->status, 'nobody would answer' );
+		$this->assertStringContainsString( 'whether to go on although files and directories this site has would be missing after the restore', (string) $refused->last_error );
+
+		list( $done, $printed ) = $this->let_go( $base );
+		$this->assertSame( 'restored upload', $this->archive_tree()['wp-content/uploads/2026/10/restored.txt'] ?? null, 'the backup is restored' );
+		$this->assertStringContainsString( '1 file or directory this site had is missing after the restore: it is of a kind a backup does not hold (a link, FIFO or socket), and the restore option accept_not_held let this restore go on without it; it was moved aside with the directory the restore replaced. The backup counts 1 of them without naming it, so the log cannot list it.', $printed );
+		$this->assertStringNotContainsString( 'The job log lists', $printed, 'it lists none' );
+		$log = self::log_of( $done );
+		$this->assertStringContainsString( 'lets a restore nobody attends go on past those', $log );
+		$this->assertSame( 0, substr_count( $log, 'Missing after the restore (of a kind a backup does not hold)' ) );
+	}
+
+	/**
+	 * Lists other than files.not_held, alone or with it: the option does not let a restore nobody attends go on past them.
+	 *
+	 * @return array<string, array{0: array<string, array>}>
+	 */
+	public function data_lists_the_option_does_not_cover(): array {
+		$held = array( 'wp-content/plugins/live-plugin/live.php' );
+		return array(
+			'could not be read'                     => array( array( 'unread' => array( array( 'wp-content/uploads/live.txt' ) ) ) ),
+			'left out'                              => array( array( 'left_out' => array( array( 'wp-content/uploads/live.txt' ) ) ) ),
+			'could not be read, with one not held'  => array(
+				array(
+					'unread'   => array( array( 'wp-content/uploads/live.txt' ) ),
+					'not_held' => array( $held ),
+				),
+			),
+			'left out, with one not held'           => array(
+				array(
+					'left_out' => array( array( 'wp-content/uploads/live.txt' ) ),
+					'not_held' => array( $held ),
+				),
+			),
+			'one not read counted without its name' => array(
+				array(
+					'unread'   => array( array(), 1 ),
+					'not_held' => array( $held ),
+				),
+			),
+		);
+	}
+
+	/**
+	 * @dataProvider data_lists_the_option_does_not_cover
+	 */
+	public function test_an_unattended_restore_fails_past_paths_not_read_or_left_out_whether_or_not_told_to_accept_those_not_held( array $lists ): void {
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+		$tree  = $this->archive_tree();
+		foreach ( array( false, true ) as $accept ) {
+			$job = $this->restore( $base, self::unattended( $accept ) );
+			$this->assertSame( Job::FAILED, $job->status, ( $accept ? 'told to accept those not held' : 'not told' ) . ': ' . $job->step . ' ' . $job->last_error );
+			$this->assertStringContainsString( 'whether to go on although files and directories this site has would be missing after the restore', (string) $job->last_error );
+			$this->assertSame( $tree, $this->archive_tree(), 'nothing of the site was changed' );
+		}
+	}
+
+	/**
+	 * A restore somebody attends is asked as without the option.
+	 */
+	public function test_an_attended_restore_told_to_accept_paths_not_held_is_asked_as_without(): void {
+		$files = self::backup_files();
+		$lists = array( 'not_held' => array( array( 'wp-content/plugins/live-plugin/live.php' ) ) );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+		$job   = $this->restore( $base, array( RestoreJob::ACCEPT_NOT_HELD => true ) );
+		$this->assertSame( Job::PAUSED, $job->status, 'it asks: ' . $job->step . ' ' . $job->last_error );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ) );
+		$this->assertSame( 1, $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'] );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
+	public function test_a_backup_whose_manifest_does_not_say_what_it_left_out_is_not_asked_about(): void {
+		$files = self::backup_files();
+		// Written before the lists were: whether it lacks anything is not known, and nothing is asked.
+		$base = $this->made_backup( $files, null, self::counted( $files ), array(), true );
+		$job  = $this->restore( $base );
+		$this->assertSame( array(), $job->questions, 'not asked: ' . $job->last_error );
+		$this->assertSame( SwapStep::ID, $job->step );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+
+		$base = $this->made_backup( $files, null, self::counted( $files ), array(), true, self::lists_with_missing() );
+		$job  = $this->restore( $base );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), 'the control: a manifest that names them is asked about' );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
+	public function test_paths_the_manifest_counts_without_naming_them_are_counted_as_missing(): void {
+		$files = self::backup_files();
+		// Past the manifest's limit of named paths: where the two more are cannot be told, so they count.
+		$lists = array( 'unread' => array( array( 'wp-content/uploads/never-there.txt' ), 2 ) );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+		$job   = $this->restore( $base );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
+		$this->assertSame( 2, $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'], 'the two not named; the one named this site does not have' );
+		$words = $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND );
+		$this->assertSame( array(), $words['listed'] );
+		$this->assertStringContainsString( 'The backup counts 2 of them without naming them, so where they are cannot be told: they are counted as missing.', $words['text'] );
+		$this->assertStringNotContainsString( 'listed below', $words['text'], 'nothing is listed: it does not say so' );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
+	public function test_a_unit_of_the_missing_phase_that_dies_after_writing_is_replayed_from_the_committed_length(): void {
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, self::lists_with_missing() );
+		$clean = $this->restore( $base );
+		$id    = (string) $this->question( $clean, RestoreFilesPreflightStep::MISSING_KIND )['id'];
+		Plugin::instance()->job_actions()->cancel( $clean->id );
+		$died                        = 0;
+		$this->files_preflight_parts = array(
+			'missing_page' => 1, // A unit for each path: the phase goes on across units.
+			'at'           => static function ( string $point ) use ( &$died ): void {
+				if ( 'missing_appended' === $point && 3 === ++$died ) {
+					throw new \RuntimeException( 'simulated: the run is killed here' );
+				}
+			},
+		);
+		$job = $this->restore( $base );
+		$this->assertSame( Job::FAILED, $job->status );
+		$this->assertStringContainsString( 'simulated', (string) $job->last_error, 'the control: killed after a unit\'s paths were written' );
+		$file = RestoreFiles::path( $this->work( $job ), RestoreFiles::MISSING );
+		$this->assertCount( 2, array_filter( explode( "\n", (string) file_get_contents( $file ) ) ), 'the control: the units that ran wrote their paths' );
+		file_put_contents( $file, '{"p":"torn', FILE_APPEND ); // A write the death tore.
+		Plugin::instance()->job_actions()->retry( $job->id );
+		$job = $this->drive( Plugin::instance()->jobs()->find( $job->id ) );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
+		$this->assertSame( $id, (string) $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['id'], 'the same question as a run that did not die' );
+		$listed = array();
+		foreach ( array_filter( explode( "\n", (string) file_get_contents( $file ) ) ) as $line ) {
+			$listed[] = (string) json_decode( $line, true )['p'];
+		}
+		$this->assertSame( self::MISSING, $listed, 'each path once: what the dead units wrote was cut back' );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
+	public function test_a_name_the_backup_shows_in_place_of_one_it_cannot_hold_counts_although_that_spelling_is_not_found(): void {
+		$uploads = $this->dirs['uploads'];
+		file_put_contents( $uploads . "/report\n.pdf", 'a control character in its name' );
+		file_put_contents( $uploads . "/caf\xE9.txt", 'a name that is not UTF-8' );
+		$this->assertFileDoesNotExist( $uploads . '/report?.pdf', 'the control: the name as shown is not there' );
+		$files = self::backup_files();
+		// As the export lists them (FileScanner::shown()), and one this site positively does not have.
+		$shown = array( 'wp-content/uploads/report?.pdf', "wp-content/uploads/caf\u{FFFD}.txt" );
+		$lists = array(
+			'left_out' => array( array_merge( $shown, array( 'wp-content/uploads/never-there.txt' ) ) ),
+			// The other lists name entries as they are: a "?" there is the name's own, and a name this site lacks.
+			'unread'   => array( array( 'wp-content/uploads/really?.txt' ) ),
+		);
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+		$job   = $this->restore( $base );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
+		$this->assertSame( 2, $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'], 'the two shown names; not the one this site does not have' );
+		$this->assertSame( $shown, $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND )['listed'] );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
+	public function test_a_path_not_found_in_a_directory_too_large_to_list_counts_as_one_whose_absence_cannot_be_told(): void {
+		$big = $this->dirs['uploads'] . '/big';
+		mkdir( $big );
+		for ( $i = 0; $i < 5; $i++ ) {
+			file_put_contents( $big . '/f' . $i . '.txt', (string) $i );
+		}
+		$files = self::backup_files();
+		$lists = array( 'unread' => array( array( 'wp-content/uploads/big/purged.txt' ) ) );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, $lists );
+
+		$this->files_preflight_parts = array( 'listing_entries' => 4 );
+		$job                         = $this->restore( $base );
+		$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), 'more entries than are listed: not told gone, so counted: ' . $job->last_error );
+		$this->assertSame( array( 'wp-content/uploads/big/purged.txt' ), $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND )['listed'] );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+
+		$this->files_preflight_parts = array( 'listing_entries' => 5 );
+		$job                         = $this->restore( $base );
+		$this->assertSame( array(), $job->questions, 'the control: listed whole, it is positively gone: ' . $job->last_error );
+		Plugin::instance()->job_actions()->cancel( $job->id );
+	}
+
+	public function test_a_unit_of_the_missing_phase_ends_once_it_has_read_as_many_entries_of_directories_as_it_may(): void {
+		file_put_contents( $this->dirs['uploads'] . '/second.txt', 'a second entry of the uploads directory' );
+		$files = self::backup_files();
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array(), true, self::lists_with_missing() );
+		$units = function ( array $more ) use ( $base ): array {
+			$count                       = 0;
+			$this->files_preflight_parts = $more + array(
+				'at' => static function ( string $point ) use ( &$count ): void {
+					if ( 'missing_appended' === $point ) {
+						++$count;
+					}
+				},
+			);
+			$job = $this->restore( $base );
+			$this->assertSame( array( RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
+			$asked = (int) $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'];
+			Plugin::instance()->job_actions()->cancel( $job->id );
+			return array( $count, $asked );
+		};
+		$this->assertSame( array( 1, count( self::MISSING ) ), $units( array() ), 'the control: six paths are one unit' );
+		// The second path is not there: its directory is listed, and the unit ends after it; the same paths count.
+		$this->assertSame( array( 2, count( self::MISSING ) ), $units( array( 'missing_unit_entries' => 1 ) ) );
+		// Its directory has more entries than are listed: given up, it counts as what was read of it, and the unit ends
+		// after it all the same (the path, not told gone, counts too).
+		$this->assertGreaterThan( 1, count( (array) scandir( $this->dirs['uploads'] ) ) - 2, 'the control: more entries than one' );
+		$this->assertSame(
+			array( 2, count( self::MISSING ) + 1 ),
+			$units(
+				array(
+					'listing_entries'      => 1,
+					'missing_unit_entries' => 2,
+				)
+			)
+		);
+	}
+
+	public function test_files_in_a_group_kept_as_it_is_are_not_counted_as_missing(): void {
+		$files = self::backup_files();
+		unset( $files['wp-content/mu-plugins/restored-mu.php'] );
+		$lists = array( 'unread' => array( array( 'wp-content/mu-plugins/live-mu.php', 'wp-content/uploads/live.txt' ) ) );
+		$base  = $this->made_backup( $files, null, self::counted( $files ), array( 'mu-plugins' => 'unread' ), true, $lists );
+		$mu    = self::tree( $this->dirs['mu-plugins'] );
+		$this->assertArrayHasKey( 'live-mu.php', $mu, 'the control: this site has it' );
+		$job = $this->restore( $base );
+		$this->assertSame( array( RestoreFilesPreflightStep::EMPTY_KIND, RestoreFilesPreflightStep::MISSING_KIND ), self::asked( $job ), (string) $job->last_error );
+		// Whatever becomes of the must-use plugins is the other question's: kept, they lose nothing.
+		$this->assertSame( 1, $this->question( $job, RestoreFilesPreflightStep::MISSING_KIND )['count'] );
+		$this->assertSame( array( 'wp-content/uploads/live.txt' ), $this->words( $job, RestoreFilesPreflightStep::MISSING_KIND )['listed'] );
+		$done = $this->swapped(
+			$this->answered(
+				$job,
+				array(
+					RestoreFilesPreflightStep::EMPTY_KIND   => 'keep',
+					RestoreFilesPreflightStep::MISSING_KIND => 'continue',
+				)
+			)
+		);
+		$this->assertSame( $mu, self::tree( $this->dirs['mu-plugins'] ), 'kept as it is' );
+		$this->assertArrayNotHasKey( 'wp-content/uploads/live.txt', $this->archive_tree(), 'missing, as counted' );
+		$this->assertStringContainsString( 'as you chose: mu-plugins', (string) $done->progress_message );
 	}
 
 	public function test_a_group_the_backup_and_the_site_both_have_nothing_in_is_not_asked_about(): void {

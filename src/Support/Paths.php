@@ -160,11 +160,20 @@ final class Paths {
 	 * mounted right now (an automount, another mount namespace) looks
 	 * like a directory without that entry.
 	 *
-	 * @param string                                 $path     Path.
-	 * @param array<string, array<int, string>|null> $listings Listings by directory (null: not listable), reused across calls.
+	 * A caller that must bound what one call costs gives $max_entries: a directory with more entries than that is
+	 * not listed whole (it is read no further) and counts as one that cannot be listed, which says nothing. The two are
+	 * the same in $listings (null): a cache filled with a limit is not to be used for calls without one; with a limit a
+	 * directory that is not there is not kept in it. $read adds up what the call cost: one for each directory looked at
+	 * that was not in $listings, and the entries read of it ("." and ".." too); nothing for one taken from $listings.
+	 * That is what a caller bounds by.
+	 *
+	 * @param string                                 $path        Path.
+	 * @param array<string, array<int, string>|null> $listings    Listings by directory (null: not listable), reused across calls.
+	 * @param int                                    $max_entries At most this many entries listed of a directory (0: no limit).
+	 * @param int                                    $read        What the call cost: looks and entries read (added to).
 	 * @return bool
 	 */
-	public static function positively_gone( string $path, array &$listings = array() ): bool {
+	public static function positively_gone( string $path, array &$listings = array(), int $max_entries = 0, int &$read = 0 ): bool {
 		$path     = rtrim( self::normalize( $path ), '/' );
 		$drive    = self::is_windows() && 1 === preg_match( '#^[A-Za-z]:/#', $path );
 		$absolute = '' !== $path && ( '/' === $path[0] || $drive );
@@ -181,11 +190,23 @@ final class Paths {
 		$child  = $path;
 		$parent = self::parent_of( $child );
 		while ( null !== $parent ) {
-			if ( ! array_key_exists( $parent, $listings ) ) {
-				$entries             = @scandir( $parent ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
-				$listings[ $parent ] = is_array( $entries ) ? array_map( 'strtolower', $entries ) : null;
+			if ( array_key_exists( $parent, $listings ) ) {
+				$listed = $listings[ $parent ];
+			} else {
+				++$read; // The look itself, whatever it finds.
+				if ( $max_entries > 0 ) {
+					$entries = self::listing_of_at_most( $parent, $max_entries, $read );
+				} else {
+					$entries = @scandir( $parent ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
+					$read   += is_array( $entries ) ? count( $entries ) : 0;
+				}
+				$listed = is_array( $entries ) ? array_map( 'strtolower', $entries ) : null;
+				// With a limit, a directory that is not there is not kept: climbing past it costs its look, counted in
+				// $read, and nothing that stays (a path of many missing levels would keep a key for each).
+				if ( $max_entries <= 0 || null !== $listed || false !== @lstat( $parent ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
+					$listings[ $parent ] = $listed;
+				}
 			}
-			$listed = $listings[ $parent ];
 			if ( null !== $listed ) {
 				return ! in_array( strtolower( basename( $child ) ), $listed, true );
 			}
@@ -196,6 +217,36 @@ final class Paths {
 			$parent = self::parent_of( $child );
 		}
 		return false;
+	}
+
+	/**
+	 * The names in a directory when there are at most $max of them (besides "." and ".."); false when it cannot be read
+	 * or holds more, which is not read further.
+	 *
+	 * @param string $dir  Directory.
+	 * @param int    $max  At most this many names.
+	 * @param int    $read Entries read (added to; "." and ".." included).
+	 * @return array<int, string>|false
+	 */
+	private static function listing_of_at_most( string $dir, int $max, int &$read ) {
+		$handle = @opendir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
+		if ( false === $handle ) {
+			return false;
+		}
+		$names = array();
+		while ( false !== ( $name = readdir( $handle ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition,WordPress.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition -- the idiom of readdir().
+			++$read;
+			if ( '.' === $name || '..' === $name ) {
+				continue;
+			}
+			if ( count( $names ) >= $max ) {
+				closedir( $handle );
+				return false;
+			}
+			$names[] = $name;
+		}
+		closedir( $handle );
+		return $names;
 	}
 
 	/**

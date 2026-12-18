@@ -35,7 +35,9 @@ final class PositivelyGoneUsageTest extends TestCase {
 		'src/Jobs/PackStep.php'           => array( 1, 0 ),
 		'src/Jobs/PreviousAttempt.php'    => array( 1, 0 ),
 		'src/Jobs/Residue.php'            => array( 1, 0 ),
-		'src/Jobs/RestoreFilesPreflightStep.php' => array( 1, 0 ),
+		// A path the backup does not hold, in a directory the restore replaces, is asked about unless it is positively
+		// gone from this site (nothing of it is lost then): "not told" counts it, the direction that asks.
+		'src/Jobs/RestoreFilesPreflightStep.php' => array( 2, 0 ),
 		'src/Jobs/SwapCheckStep.php'      => array( 3, 0 ),
 		'src/Jobs/SwapStep.php'           => array( 1, 0 ),
 		'src/Jobs/Undo.php'               => array( 1, 0 ),

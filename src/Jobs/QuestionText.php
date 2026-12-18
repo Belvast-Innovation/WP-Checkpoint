@@ -109,6 +109,10 @@ final class QuestionText {
 				$shown  = self::empty_groups( $id, $work );
 				$listed = array_slice( array_filter( (array) ( $shown['groups'] ?? array() ), 'is_string' ), 0, self::MAX_LISTED );
 			}
+			if ( RestoreFilesPreflightStep::MISSING_KIND === $kind && '' !== $work ) {
+				$shown  = self::missing( $id, $work );
+				$listed = (array) ( $shown['listed'] ?? array() );
+			}
 			$carry = null;
 			if ( SwapStep::CARRY_KIND === $kind || SwapStep::REDO_CARRY_KIND === $kind ) {
 				$carry = self::carry_file( $work, SwapStep::CARRY_KIND === $kind ? RestoreFiles::CARRY_BACK : RestoreFiles::REDO_CARRY );
@@ -397,6 +401,49 @@ final class QuestionText {
 	}
 
 	/**
+	 * What the question about paths this site would be missing after the restore was asked about
+	 * (RestoreFiles::MISSING_ASKED): how many paths the manifest does not name, and the first of the paths listed in
+	 * RestoreFiles::MISSING that are in the groups it counts; empty when the file is gone or is another question's.
+	 *
+	 * @param string $id   The question's id.
+	 * @param string $work Work directory.
+	 * @return array{unnamed?: int, listed?: string[]}
+	 */
+	private static function missing( string $id, string $work ): array {
+		try {
+			$file = ExportPlan::exists( $work, RestoreFiles::MISSING_ASKED ) ? ExportPlan::read( $work, RestoreFiles::MISSING_ASKED ) : array();
+		} catch ( \RuntimeException $e ) {
+			return array();
+		}
+		if ( ! is_string( $file['id'] ?? null ) || ! hash_equals( $file['id'], $id ) || ! is_array( $file['groups'] ?? null ) ) {
+			return array();
+		}
+		$groups = array_flip( array_filter( $file['groups'], 'is_string' ) );
+		$listed = array();
+		$handle = @fopen( RestoreFiles::path( $work, RestoreFiles::MISSING ), 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- a work file; a warning would put its path into the error log.
+		if ( false !== $handle ) {
+			// The file holds the paths of every group the restore stages; the question counts those of the groups it
+			// replaces. At most as many lines as the manifest's lists hold (Manifest::MAX_UNREAD_PATHS each).
+			for ( $found = 0; $found < self::MAX_LISTED; ) {
+				$text = fgets( $handle, 65536 );
+				if ( false === $text ) {
+					break;
+				}
+				$data = json_decode( $text, true );
+				if ( is_array( $data ) && is_string( $data['p'] ?? null ) && is_string( $data['g'] ?? null ) && isset( $groups[ $data['g'] ] ) ) {
+					$listed[] = $data['p'];
+					++$found;
+				}
+			}
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- as above.
+		}
+		return array(
+			'unnamed' => (int) ( $file['unnamed'] ?? 0 ),
+			'listed'  => $listed,
+		);
+	}
+
+	/**
 	 * Bytes from hex as the work file holds them, or false when it is not hex.
 	 *
 	 * @param mixed $hex Hex.
@@ -492,6 +539,46 @@ final class QuestionText {
 				),
 				$count
 			);
+		}
+		if ( RestoreFilesPreflightStep::MISSING_KIND === $kind ) {
+			$text = sprintf(
+				/* translators: %d: number of files and directories */
+				_n(
+					'%d file or directory this site has would be missing after the restore: the backup does not hold it, and the restore replaces the content directory it is in. When the backup was made it could not be read, it was left out, or it is of a kind a backup does not hold (a link, a FIFO, a socket). Continue: restore the backup; the directory it is in is moved aside with it, and comes back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
+					'%d files and directories this site has would be missing after the restore: the backup does not hold them, and the restore replaces the content directories they are in. When the backup was made they could not be read, they were left out, or they are of a kind a backup does not hold (links, FIFOs, sockets). Continue: restore the backup; the directories they are in are moved aside with them, and come back only if the restore is undone. Stop: end the restore; nothing of the site was changed.',
+					$count,
+					'wp-checkpoint'
+				),
+				$count
+			);
+			$unnamed = (int) ( $tables['unnamed'] ?? 0 );
+			$named   = $count - $unnamed;
+			if ( array() !== (array) ( $tables['listed'] ?? array() ) ) {
+				// Said only over a list (none when the work file is gone, another question's, or in another storage directory).
+				$text .= ' ' . sprintf(
+					/* translators: %d: number of files and directories */
+					_n(
+						'The %d the backup names is listed below.',
+						'Of the %d the backup names, the first are listed below; all of them are in the job\'s work files.',
+						$named,
+						'wp-checkpoint'
+					),
+					$named
+				);
+			}
+			if ( $unnamed > 0 ) {
+				$text .= ' ' . sprintf(
+					/* translators: %d: number of files and directories */
+					_n(
+						'The backup counts %d of them without naming it, so where it is cannot be told: it is counted as missing.',
+						'The backup counts %d of them without naming them, so where they are cannot be told: they are counted as missing.',
+						$unnamed,
+						'wp-checkpoint'
+					),
+					$unnamed
+				);
+			}
+			return $text;
 		}
 		if ( RestoreFilesPreflightStep::EMPTY_KIND === $kind ) {
 			$lost = (int) ( $tables['unmapped'] ?? 0 );
