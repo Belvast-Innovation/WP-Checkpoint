@@ -121,9 +121,13 @@ final class RestoreSummaryTest extends TestCase {
 		$undone         = self::restore( $facts );
 		$undone->status = Job::UNDONE;
 		$this->assertNull( RestoreSummary::for_job( $undone ) );
-		$export       = self::restore( $facts );
-		$export->type = 'export';
-		$this->assertNull( RestoreSummary::for_job( $export ) );
+		$other       = self::restore( $facts );
+		$other->type = 'restore_swap_test';
+		$this->assertNotNull( RestoreSummary::for_job( $other ), 'the record says it, not the type\'s id (the tests\' restores have types of their own)' );
+		$export          = self::restore( $facts );
+		$export->type    = 'export';
+		$export->options = array( 'recorded' => array( 'collations_mapped' => 2 ) );
+		$this->assertNull( RestoreSummary::for_job( $export ), 'no record of a summary' );
 		$unread          = self::restore( $facts );
 		$unread->options = array();
 		$this->assertNull( RestoreSummary::for_job( $unread ), 'options that could not be read' );

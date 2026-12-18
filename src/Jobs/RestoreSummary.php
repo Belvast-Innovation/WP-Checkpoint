@@ -152,15 +152,17 @@ final class RestoreSummary {
 	}
 
 	/**
-	 * The summary of a job, when it is a restore that completed and its message is still the headline its swap
-	 * recorded (RECORD); null otherwise, and the job is shown as stored: one that ended before the record was written,
-	 * one whose message changed since (an undo given up after it, say), one whose options cannot be read.
+	 * The summary of a job, when it completed and its message is still the headline its swap recorded (RECORD); null
+	 * otherwise, and the job is shown as stored: one that ended before the record was written, one whose message
+	 * changed since (an undo given up after it, say), one whose options cannot be read. The record is what says it is a
+	 * restore's: only SwapStep::completed() writes it (a type's id would not: a restore's steps can run under another
+	 * type's, as the tests' do).
 	 *
 	 * @param Job $job Job.
 	 * @return string|null
 	 */
 	public static function for_job( Job $job ): ?string {
-		if ( RestoreJob::ID !== $job->type || Job::COMPLETED !== $job->status ) {
+		if ( Job::COMPLETED !== $job->status ) {
 			return null;
 		}
 		$recorded = $job->options['recorded'] ?? null;

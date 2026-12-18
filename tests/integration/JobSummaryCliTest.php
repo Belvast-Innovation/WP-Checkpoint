@@ -139,7 +139,8 @@ final class JobSummaryCliTest extends WP_UnitTestCase {
 
 		list( $status, $out, $err ) = $this->wp( 'wpcheckpoint', 'job', 'status', (string) $id );
 		$this->assertSame( 0, $status, "stdout: {$out}\nstderr: {$err}" );
-		$this->assertMatchesRegularExpression( '/\|\s*message\s*\|\s*\(below the table\)\s*\|/', $out, 'the table says it follows' );
+		// Not a terminal: WP-CLI writes the table as tab-separated lines.
+		$this->assertMatchesRegularExpression( '/^\|?\s*message\s*[|\t]\s*\(below the table\)\s*\|?$/m', $out, 'the table says it follows' );
 		$this->assertStringContainsString( "message:\n  " . implode( "\n  ", explode( "\n", $summary ) ), $out, 'whole, a line for each thing it says' );
 		$this->assertStringContainsString( '2 files and directories this site had are missing after the restore', $out );
 		$this->assertStringContainsString( '1 more of a kind a backup does not hold', $out );

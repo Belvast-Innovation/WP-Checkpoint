@@ -397,6 +397,14 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 	}
 
 	/**
+	 * What the job says as it is shown (JobPresenter::present()): a restore's summary whole, said from what it
+	 * recorded (the stored message holds only its headline: RestoreSummary).
+	 */
+	private static function said( Job $job ): string {
+		return (string) Plugin::instance()->job_presenter()->present( $job, false )['message'];
+	}
+
+	/**
 	 * The job's log.
 	 */
 	private static function log_of( Job $job ): string {
@@ -456,8 +464,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$job = $this->restore( $base );
 		$this->assertSame( array(), $job->questions );
 		$done = $this->swapped( $job );
-		$this->assertStringContainsString( 'only what the backup holds was replaced', (string) $done->progress_message );
-		$this->assertStringNotContainsString( 'Not restored', (string) $done->progress_message );
+		$this->assertStringContainsString( 'only what the backup holds was replaced', self::said( $done ) );
+		$this->assertStringNotContainsString( 'Not restored', self::said( $done ) );
 		$this->assertSame( array(), RestoreFilesPreflightStep::staging( $this->work( $done ) )['kept'] );
 	}
 
@@ -653,8 +661,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$done = $this->swapped( $job );
 		$this->assertSame( $before, self::tree( $content . '/my-mu' ), 'the directory is as it was: not replaced by an empty one' );
 		$this->assertFileDoesNotExist( $this->dirs['uploads'] . '/after-export-uploads.txt', 'the control: the other groups were restored' );
-		$this->assertStringContainsString( 'Not restored, and left as they were, as you chose: mu-plugins', (string) $done->progress_message );
-		$this->assertStringContainsString( '1 path of the backup was not restored', (string) $done->progress_message );
+		$this->assertStringContainsString( 'Not restored, and left as they were, as you chose: mu-plugins', self::said( $done ) );
+		$this->assertStringContainsString( '1 path of the backup was not restored', self::said( $done ) );
 	}
 
 	public function test_must_use_plugins_from_a_name_of_their_own_into_the_default_layout_are_asked_about(): void {
@@ -677,7 +685,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$done = $this->swapped( $this->answered( $job, array( RestoreFilesPreflightStep::EMPTY_KIND => 'keep' ) ) );
 		$this->assertSame( $before, self::tree( $content . '/mu-plugins' ), 'the directory is as it was' );
 		$this->assertFileExists( $content . '/my-mu/live-mu.php', 'the backup\'s files are where the backup has them' );
-		$this->assertStringContainsString( 'Not restored, and left as they were, as you chose: mu-plugins', (string) $done->progress_message );
+		$this->assertStringContainsString( 'Not restored, and left as they were, as you chose: mu-plugins', self::said( $done ) );
 	}
 
 	public function test_plugins_under_a_name_of_their_own_are_asked_about_and_stop_stops_before_anything_changes(): void {
@@ -718,7 +726,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			)
 		);
 		$this->assertSame( $mine, self::tree( $content . '/my-plugins' ), 'the plugins directory is as it was' );
-		$this->assertStringContainsString( 'as you chose: plugins', (string) $done->progress_message );
+		$this->assertStringContainsString( 'as you chose: plugins', self::said( $done ) );
 	}
 
 	public function test_plugins_from_a_name_of_their_own_into_the_default_layout_are_replaced_only_when_told(): void {
@@ -740,7 +748,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertFileDoesNotExist( $content . '/plugins/live-plugin/live.php' );
 		$this->assertFileDoesNotExist( $content . '/plugins/after-export-plugins.txt' );
 		$this->assertFileExists( $content . '/my-plugins/live-plugin/live.php', 'the backup\'s plugins are where the backup has them' );
-		$this->assertStringNotContainsString( 'Not restored', (string) $done->progress_message );
+		$this->assertStringNotContainsString( 'Not restored', self::said( $done ) );
 		$this->assertStringContainsString( 'replaced by an empty one, as chosen', self::log_of( $done ) );
 	}
 
@@ -777,7 +785,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( self::NAMED, RestoreFilesPreflightStep::staging( $this->work( $job ) )['kept'] );
 		$done = $this->swapped( $job );
 		$this->assertSame( $before, array_intersect_key( self::tree( $new ), $before ), 'no group was replaced by an empty directory' );
-		$this->assertStringContainsString( 'as you chose: plugins, themes, uploads, mu-plugins', (string) $done->progress_message );
+		$this->assertStringContainsString( 'as you chose: plugins, themes, uploads, mu-plugins', self::said( $done ) );
 	}
 
 	public function test_a_backup_whose_manifest_names_its_content_directory_is_read_under_that_name(): void {
@@ -807,7 +815,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		foreach ( self::NAMED as $group ) {
 			$this->assertFileDoesNotExist( $this->dirs[ $group ] . '/after-export-' . $group . '.txt' );
 		}
-		$this->assertStringNotContainsString( 'Not restored', (string) $done->progress_message );
+		$this->assertStringNotContainsString( 'Not restored', self::said( $done ) );
 		$this->assertStringContainsString( 'under another name', self::log_of( $done ) );
 	}
 
@@ -1001,7 +1009,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( array( 'mu-plugins' ), $this->words( $again, RestoreFilesPreflightStep::EMPTY_KIND )['listed'] );
 		$done = $this->swapped( $this->answered( $again, array( RestoreFilesPreflightStep::EMPTY_KIND => 'keep' ) ) );
 		$this->assertFileExists( $this->dirs['mu-plugins'] . '/late.php' );
-		$this->assertStringContainsString( 'as you chose: mu-plugins', (string) $done->progress_message );
+		$this->assertStringContainsString( 'as you chose: mu-plugins', self::said( $done ) );
 	}
 
 	public function test_a_group_without_files_whose_directory_cannot_be_listed_by_the_final_check_is_not_swapped(): void {
@@ -1278,7 +1286,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( $declared, $spelled, 'the control: the counts are the paths\'' );
 		$done = $this->swapped( $job );
 		$this->assertFileExists( $this->dirs['mu-plugins'] . '/restored-mu.php' );
-		$this->assertStringNotContainsString( 'Restored empty', (string) $done->progress_message );
+		$this->assertStringNotContainsString( 'Restored empty', self::said( $done ) );
 	}
 
 	/**
@@ -1380,8 +1388,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( array(), $staging['unasked'], 'not a group the final check looks at again' );
 		$done = $this->swapped( $job );
 		$this->assertSame( array(), self::tree( $this->dirs['mu-plugins'] ), 'as the backup has it: empty' );
-		$this->assertStringContainsString( 'Restored empty, as in the backup, whose site had them empty: mu-plugins (what they held before was replaced).', (string) $done->progress_message );
-		$this->assertStringNotContainsString( 'Not restored', (string) $done->progress_message );
+		$this->assertStringContainsString( 'Restored empty, as in the backup, whose site had them empty: mu-plugins (what they held before was replaced).', self::said( $done ) );
+		$this->assertStringNotContainsString( 'Not restored', self::said( $done ) );
 		$this->assertStringContainsString( 'the backup\'s manifest counts no file for it', self::log_of( $done ) );
 	}
 
@@ -1402,8 +1410,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( array( 'mu-plugins' ), $staging['kept'] );
 		$done = $this->swapped( $job );
 		$this->assertSame( $before, self::tree( $this->dirs['mu-plugins'] ), 'the directory is as it was' );
-		$this->assertStringContainsString( 'as you chose: mu-plugins', (string) $done->progress_message );
-		$this->assertStringNotContainsString( 'Restored empty', (string) $done->progress_message );
+		$this->assertStringContainsString( 'as you chose: mu-plugins', self::said( $done ) );
+		$this->assertStringNotContainsString( 'Restored empty', self::said( $done ) );
 	}
 
 	/**
@@ -1444,8 +1452,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( $before, self::tree( $this->dirs['mu-plugins'] ), 'nothing was changed before the answer' );
 		$done = $this->swapped( $this->answered( $job, array( RestoreFilesPreflightStep::EMPTY_KIND => 'keep' ) ) );
 		$this->assertSame( $before, self::tree( $this->dirs['mu-plugins'] ), 'kept' );
-		$this->assertStringContainsString( 'as you chose: mu-plugins', (string) $done->progress_message );
-		$this->assertStringNotContainsString( 'Restored empty', (string) $done->progress_message );
+		$this->assertStringContainsString( 'as you chose: mu-plugins', self::said( $done ) );
+		$this->assertStringNotContainsString( 'Restored empty', self::said( $done ) );
 
 		// Unattended, nobody would answer: it fails, and nothing is changed.
 		$after = self::tree( $this->dirs['other-content'] );
@@ -1568,7 +1576,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( array(), $job->questions, 'not asked about: ' . $job->last_error );
 		$done = $this->swapped( $job );
 		$this->assertSame( array(), self::tree( $mu ), 'as the backup has it: empty' );
-		$this->assertStringContainsString( 'Restored empty, as in the backup, whose site had them empty: mu-plugins (what they held before was replaced).', (string) $done->progress_message );
+		$this->assertStringContainsString( 'Restored empty, as in the backup, whose site had them empty: mu-plugins (what they held before was replaced).', self::said( $done ) );
 	}
 
 	/**
@@ -1583,8 +1591,8 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertSame( array(), $job->questions, 'not asked about: ' . $job->last_error );
 		$done = $this->swapped( $job );
 		$this->assertFileDoesNotExist( $this->dirs['plugins'] . '/live-plugin/live.php', 'what it held was replaced' );
-		$this->assertStringContainsString( 'The plugins directory holds WP Checkpoint only: the backup, whose site had no plugin in it, has no file for it (what it held before was replaced).', (string) $done->progress_message );
-		$this->assertStringNotContainsString( 'Restored empty', (string) $done->progress_message );
+		$this->assertStringContainsString( 'The plugins directory holds WP Checkpoint only: the backup, whose site had no plugin in it, has no file for it (what it held before was replaced).', self::said( $done ) );
+		$this->assertStringNotContainsString( 'Restored empty', self::said( $done ) );
 	}
 
 	public function test_a_group_the_manifest_counts_no_file_for_is_swapped_whatever_its_directory_holds_by_the_final_check(): void {
@@ -1598,7 +1606,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$done = $this->swapped( $job );
 		$this->assertFileDoesNotExist( $this->dirs['mu-plugins'] . '/late.php', 'the backup has the group empty' );
 		// Its directory held nothing when the files preflight looked: nothing was replaced that the restore could name.
-		$this->assertStringNotContainsString( 'Restored empty', (string) $done->progress_message );
+		$this->assertStringNotContainsString( 'Restored empty', self::said( $done ) );
 	}
 
 	/**
@@ -1752,7 +1760,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 			)
 		);
 		$this->assertSame( $before, self::tree( $this->sandbox . '/files' ), 'the uploads are as they were' );
-		$this->assertStringContainsString( 'as you chose: uploads', (string) $done->progress_message );
+		$this->assertStringContainsString( 'as you chose: uploads', self::said( $done ) );
 	}
 
 	public function test_an_unattended_restore_fails_on_either_question_and_changes_nothing(): void {
@@ -2342,7 +2350,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		);
 		$this->assertSame( $mu, self::tree( $this->dirs['mu-plugins'] ), 'kept as it is' );
 		$this->assertArrayNotHasKey( 'wp-content/uploads/live.txt', $this->archive_tree(), 'missing, as counted' );
-		$this->assertStringContainsString( 'as you chose: mu-plugins', (string) $done->progress_message );
+		$this->assertStringContainsString( 'as you chose: mu-plugins', self::said( $done ) );
 	}
 
 	public function test_a_group_the_backup_and_the_site_both_have_nothing_in_is_not_asked_about(): void {
@@ -2421,7 +2429,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		$this->assertNotContains( 'mu-plugins', $staging['staged'] );
 		$done = $this->swapped( $job );
 		$this->assertSame( $before, self::tree( $this->dirs['mu-plugins'] ) );
-		$this->assertStringContainsString( 'as you chose: mu-plugins', (string) $done->progress_message );
+		$this->assertStringContainsString( 'as you chose: mu-plugins', self::said( $done ) );
 	}
 
 	/**
@@ -2464,7 +2472,7 @@ final class RestoreGroupGuardTest extends SwapTestCase {
 		clearstatcache( true );
 		$this->assertTrue( is_link( $content . '/mu-link' ), 'the link is a link still' );
 		$this->assertSame( $before, self::tree( $this->sandbox . '/shared/mu' ), 'the directory it leads to is as it was' );
-		$this->assertStringContainsString( 'as you chose: mu-plugins', (string) $done->progress_message );
+		$this->assertStringContainsString( 'as you chose: mu-plugins', self::said( $done ) );
 	}
 
 	/**

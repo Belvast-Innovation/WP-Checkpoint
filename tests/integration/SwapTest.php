@@ -298,7 +298,7 @@ final class SwapTest extends SwapTestCase {
 		$result = $this->cli_tick( $job );
 		$this->assertSame( 1, $judged, 'the control: the file was found, and its job queued again after that' );
 		$this->assertSame( TickResult::WAITING, $result->status );
-		$this->assertStringContainsString( sprintf( 'The maintenance file of restore job %1$d is in the WordPress directory', $earlier->id ), $result->message );
+		$this->assertStringContainsString( sprintf( 'The maintenance file of restore job %d, which has not ended, is in the WordPress directory', $earlier->id ), $result->message );
 		$this->assertSame( $file, $this->maintenance_files(), 'checked again right before it goes: it stays' );
 		$this->assertSame( Job::SITE_UNTOUCHED, Plugin::instance()->jobs()->find( $job->id )->site_state );
 	}
