@@ -648,7 +648,7 @@ final class JobCommand {
 		$statuses = isset( $assoc_args['status'] ) ? array_map( 'trim', explode( ',', (string) $assoc_args['status'] ) ) : array();
 		$rows     = array();
 		foreach ( $this->actions->list_jobs( $statuses, isset( $assoc_args['limit'] ) ? (int) $assoc_args['limit'] : 50 ) as $job ) {
-			$rows[] = $this->presenter->present( $job, false );
+			$rows[] = $this->presenter->present( $job, false, true ); // A restore's summary as its first line (job status has it whole).
 		}
 		\WP_CLI\Utils\format_items( isset( $assoc_args['format'] ) ? (string) $assoc_args['format'] : 'table', $rows, array( 'id', 'type', 'status', 'step', 'progress', 'message', 'attempts', 'updated_at' ) );
 		$two = $this->actions->holding_warning();

@@ -16,6 +16,7 @@ use WPCheckpoint\Restore\RestoreFiles;
 use WPCheckpoint\Restore\SelfCheck;
 use WPCheckpoint\Support\StoredNames;
 use WPCheckpoint\Support\Schema;
+use WPCheckpoint\Tests\Fixtures\Jobs\JobLog;
 use WPCheckpoint\Tests\Fixtures\Restore\SwapTestCase;
 use WPCheckpoint\Tests\Fixtures\Sandbox;
 
@@ -709,8 +710,9 @@ final class UndoTest extends SwapTestCase {
 		$this->assertSame( 'the home page did not answer as a WordPress site', \WPCheckpoint\Jobs\ExportPlan::read( $this->work( $asked ), RestoreFiles::AFTER_UNDO )['found'] );
 		$done = Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::AFTER_UNDO_QUESTION => RestoreJob::KEEP ) );
 		$this->assertSame( Job::UNDONE, $done->status, 'kept at the answer' );
-		$this->assertStringContainsString( 'the site\'s check then failed: the home page did not answer as a WordPress site', $done->progress_message );
+		$this->assertStringContainsString( 'the site\'s check then failed; the job log says what.', $done->progress_message );
 		$this->assertStringContainsString( 'did not pass its check; it is let out all the same', Plugin::instance()->job_presenter()->log_tail( $done ) );
+		$this->assertStringContainsString( 'the home page did not answer as a WordPress site', Plugin::instance()->job_presenter()->log_tail( $done ), 'what: in the log' );
 		$this->assertSame( $before, $this->site(), 'the site as it was before the restore, its maintenance file down' );
 		$wpdb->query( 'COMMIT' );
 		$this->assertNull( $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM ' . SelfCheck::table( $wpdb->base_prefix ) . ' WHERE option_name = %s', StoredNames::SELF_CHECK ) ), 'the self-check row is gone' );
@@ -751,7 +753,8 @@ final class UndoTest extends SwapTestCase {
 		$this->assertSame( SwapStep::CHECK_WAITS, $waits, 'checked again after each wait' );
 		$this->assertStringContainsString( 'the home page did not answer', \WPCheckpoint\Jobs\ExportPlan::read( $this->work( $done ), RestoreFiles::AFTER_UNDO )['found'] );
 		$kept = Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::AFTER_UNDO_QUESTION => RestoreJob::KEEP ) );
-		$this->assertStringContainsString( 'the site could not be checked: the home page did not answer', $kept->progress_message );
+		$this->assertStringContainsString( 'the site could not be checked; the job log says why.', $kept->progress_message );
+		$this->assertStringContainsString( 'the home page did not answer', JobLog::of( $kept ), 'why: in the log' );
 	}
 
 	public function test_the_exit_code_of_an_undo_says_whether_the_site_as_put_back_passed_its_check(): void {
@@ -775,10 +778,13 @@ final class UndoTest extends SwapTestCase {
 			$this->assertSame( Job::UNDONE, $done->status, $verdict . ': undone all the same' );
 			$said  = array(
 				'passed'  => 'The restore was undone: the site is as it was before it.',
-				'failed'  => 'the site\'s check then failed: the home page did not answer',
-				'unknown' => 'the site could not be checked: the home page did not answer',
+				'failed'  => 'the site\'s check then failed; the job log says what.',
+				'unknown' => 'the site could not be checked; the job log says why.',
 			);
 			$this->assertStringContainsString( $said[ $verdict ], $done->progress_message, $verdict );
+			if ( 'passed' !== $verdict ) {
+				$this->assertStringContainsString( 'the home page did not answer', JobLog::of( $done ), $verdict . ': in the log' );
+			}
 			$codes[ $verdict ] = $code;
 			$this->assertNotEmpty( $lines, $verdict . ': the loop printed its ticks' );
 		}

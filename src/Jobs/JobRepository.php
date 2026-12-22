@@ -1702,6 +1702,17 @@ final class JobRepository implements RunnerRepository {
 	 * @return string
 	 */
 	public static function unreadable_text( array $columns ): string {
+		return self::unreadable_parts( $columns ) . ' cannot be read (the job row was changed or damaged)';
+	}
+
+	/**
+	 * The parts of a job's row that cannot be read, in words ("its options and its questions"): at most the three
+	 * columns Job::$unreadable_columns names.
+	 *
+	 * @param string[] $columns Job::$unreadable_columns.
+	 * @return string
+	 */
+	public static function unreadable_parts( array $columns ): string {
 		$what = array(
 			'cursor_json'    => 'its position (cursor)',
 			'options_json'   => 'its options',
@@ -1711,7 +1722,7 @@ final class JobRepository implements RunnerRepository {
 		foreach ( $columns as $column ) {
 			$said[] = $what[ $column ] ?? $column;
 		}
-		return implode( ' and ', $said ) . ' cannot be read (the job row was changed or damaged)';
+		return implode( ' and ', $said );
 	}
 
 	/**
@@ -1769,9 +1780,10 @@ final class JobRepository implements RunnerRepository {
 	 * Record why a job that holds the site changed is not run (it is not failed: Runner), as its progress message, when
 	 * that is not already what it says: one statement, on a row that holds the site, has not ended and no live run
 	 * holds. True when it was written, that is, when the reason changed: the caller then writes it to the job's log
-	 * once, not on every tick. Compared as the column holds it (fit_message(): its first 191 characters), so reasons
-	 * are told apart by their start, which names what is wrong. The progress time and the update time are left as they
-	 * are (the stall and retention rules read them).
+	 * once, not on every tick. The message fits the column whole (RunnerTexts::held_unreadable_head(),
+	 * held_columns_head(): written without a run, a cut one would send the reader to a log line that may not be
+	 * there), and names what is wrong, so that another reason is another message. The progress time and the update
+	 * time are left as they are (the stall and retention rules read them).
 	 *
 	 * @param Job    $job     Job, as read.
 	 * @param string $message Why (redacted).
@@ -2124,16 +2136,16 @@ final class JobRepository implements RunnerRepository {
 	}
 
 	/**
-	 * A progress message the column takes: at most 191 characters (varchar(191)), without what its character set
-	 * cannot store. wpdb refuses a whole statement with a value that does not fit, which would stop the run as
-	 * a refused write every time the same message came.
+	 * A progress message the column takes: at most 191 characters (varchar(191)), cut with the translated marker
+	 * (JobStore::cut_message()), without what its character set cannot store. wpdb refuses a whole statement with a
+	 * value that does not fit, which would stop the run as a refused write every time the same message came.
 	 *
 	 * @param string $message Message.
 	 * @return string
 	 */
 	private static function fit_message( string $message ): string {
 		global $wpdb;
-		$message = JobStore::cut_message( $message );
+		$message = JobStore::cut_message( $message, ( new RunnerTexts() )->cut_marker() );
 		$stored  = $wpdb->strip_invalid_text_for_column( self::table(), 'progress_message', $message );
 		return is_string( $stored ) ? $stored : '';
 	}
@@ -2324,8 +2336,11 @@ final class JobRepository implements RunnerRepository {
 		if ( ! is_string( $json ) ) {
 			throw new \InvalidArgumentException( 'Answers cannot be encoded.' );
 		}
-		$now  = $this->now();
-		$said = null === $message ? '' : $wpdb->prepare( ', progress_message = %s', (string) $message );
+		$now = $this->now();
+		// Fitted as every other write of the column (a text that does not fit would have the whole statement refused),
+		// and the job returned says what is stored.
+		$message = null === $message ? null : self::fit_message( (string) $message );
+		$said    = null === $message ? '' : $wpdb->prepare( ', progress_message = %s', $message );
 		// Swapped back in at this answer: a cancel request left on the row from before (a take-over's rollback, say)
 		// would give the redo up at its first write (save_progress()); the cancel that counts is one asked from here on.
 		// At these questions no cancel is ever recorded (JobActions::cancel(): given up at once, or refused).
@@ -2721,6 +2736,23 @@ final class JobRepository implements RunnerRepository {
 	}
 
 	/**
+	 * What a restore says when keep_unanswered() answered its question "keep" (SwapStep::UNVERIFIED_QUESTION or
+	 * SwapStep::CARRY_QUESTION): short enough for the column whole, whatever the job's id.
+	 *
+	 * @param string $question The question answered.
+	 * @param int    $id       Job id.
+	 * @return string
+	 */
+	public static function unanswered_text( string $question, int $id ): string {
+		if ( SwapStep::CARRY_QUESTION === $question ) {
+			/* translators: %d: job id */
+			return sprintf( __( 'No answer by the deadline: the undo was given up and the restored site kept. Finish with wp wpcheckpoint job run %d.', 'wp-checkpoint' ), $id );
+		}
+		/* translators: %d: job id */
+		return sprintf( __( 'No answer within 7 days: the restored site, which could not be checked, was kept. Finish with wp wpcheckpoint job run %d.', 'wp-checkpoint' ), $id );
+	}
+
+	/**
 	 * Answer "keep" for a restore that holds the site and was not answered whether to keep its restored site, which
 	 * could not be checked, or whether to put the site back without carrying this plugin's own state back on an undo
 	 * (SwapStep::CARRY_QUESTION: the undo is given up, the restored site stays); its progress message says how its
@@ -2730,18 +2762,17 @@ final class JobRepository implements RunnerRepository {
 	 * @return void
 	 */
 	private function keep_unanswered( Job $job ): void {
+		// What it says is written without a run, so with no job log to hold more: unanswered_text() fits the column
+		// whole (StoredMessageLengthTest).
 		$asked = array_column( $job->questions, 'id' );
 		if ( in_array( SwapStep::UNVERIFIED_QUESTION, $asked, true ) ) {
 			$question = SwapStep::UNVERIFIED_QUESTION;
-			/* translators: %d: job id */
-			$message = sprintf( __( 'No answer within 7 days: the restored site, which could not be checked, was kept. Run wp wpcheckpoint job run %d to finish the restore.', 'wp-checkpoint' ), $job->id );
 		} elseif ( in_array( SwapStep::CARRY_QUESTION, $asked, true ) ) {
 			$question = SwapStep::CARRY_QUESTION;
-			/* translators: %d: job id */
-			$message = sprintf( __( 'No answer by the deadline: the undo is given up and the restored site kept. Run wp wpcheckpoint job run %d to finish.', 'wp-checkpoint' ), $job->id );
 		} else {
 			return;
 		}
+		$message = self::unanswered_text( $question, $job->id );
 		try {
 			$this->answer( $job, array( $question => RestoreJob::KEEP ), $message );
 		} catch ( \RuntimeException | \LogicException $e ) {

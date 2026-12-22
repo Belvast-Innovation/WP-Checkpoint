@@ -989,15 +989,38 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		}
 		if ( Maintenance::OTHER === $state ) {
 			$context->logger()->info( 'Another maintenance file is in place; the swap waits for it to go' );
-			return StepResult::wait( 60, $cursor, self::other_file( $left ) );
+			return self::waits_for_file( $context, $cursor, self::other_file( $left ), self::other_file_detail( $left ) );
 		}
 		if ( Maintenance::BARE === $state ) {
 			// This plugin's code with no data file of its form: it names no restore (this one's would, from its first
 			// write on), so it is not this restore's to take over or to take down.
 			$context->logger()->info( 'A maintenance file of this plugin\'s without its data file is in place; the swap waits for it to go' );
-			return StepResult::wait( 60, $cursor, __( 'A maintenance file of WP Checkpoint is in the WordPress directory (.maintenance) without the data file that names its restore (.wpcheckpoint-maintenance.php is missing or was changed); the swap waits until it is gone. If wp wpcheckpoint job list shows no restore that holds this site, remove .maintenance.', 'wp-checkpoint' ) );
+			return self::waits_for_file(
+				$context,
+				$cursor,
+				__( 'A WP Checkpoint maintenance file without its data file is in the WordPress directory; the swap waits until it is gone.', 'wp-checkpoint' ),
+				'The data file that names its restore (.wpcheckpoint-maintenance.php) is missing or was changed. If wp wpcheckpoint job list shows no restore that holds this site, remove .maintenance from the WordPress directory.'
+			);
 		}
 		return null;
+	}
+
+	/**
+	 * Wait for a maintenance file that is not this restore's to go: the job's message says what it waits for in a few
+	 * words, and the job log what to do about it, once each time the reason changes (when the message stored is not
+	 * already this one).
+	 *
+	 * @param JobContext           $context Context.
+	 * @param array<string, mixed> $cursor  Cursor.
+	 * @param string               $head    The job's message.
+	 * @param string               $detail  What the job log says of it.
+	 * @return StepResult
+	 */
+	private static function waits_for_file( JobContext $context, array $cursor, string $head, string $detail ): StepResult {
+		if ( $context->job()->progress_message !== $head ) {
+			$context->logger()->info( 'What the swap waits for: ' . $detail );
+		}
+		return StepResult::wait( 60, $cursor, $head );
 	}
 
 	/**
@@ -1023,17 +1046,37 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	private static function other_file( ?array $left ): string {
 		$outcome = null === $left ? '' : $left['outcome'];
 		if ( JobActions::LEFT_NO_JOB === $outcome ) {
-			return __( 'A maintenance file of a WP Checkpoint restore that no job here recorded is in the WordPress directory (.maintenance; it may have been copied from another site); the swap waits until it is gone. If wp wpcheckpoint job list shows no restore that holds this site, remove that file.', 'wp-checkpoint' );
+			return __( 'A maintenance file of a WP Checkpoint restore no job here recorded is in the WordPress directory; the swap waits until it is gone.', 'wp-checkpoint' );
 		}
 		if ( JobActions::LEFT_NOT_ENDED === $outcome ) {
 			/* translators: %d: job id. */
-			return sprintf( __( 'The maintenance file of restore job %1$d is in the WordPress directory (.maintenance), and that job has not ended, still holds the site, or is being run; the swap waits until it is gone. wp wpcheckpoint job status %1$d says what to do.', 'wp-checkpoint' ), $left['id'] );
+			return sprintf( __( 'The maintenance file of restore job %d, which has not ended, is in the WordPress directory; the swap waits until it is gone.', 'wp-checkpoint' ), $left['id'] );
 		}
 		if ( JobActions::LEFT_STAYS === $outcome ) {
 			/* translators: %d: job id. */
-			return sprintf( __( 'The maintenance file left by restore job %d, which has ended, could not be taken down from the WordPress directory (.maintenance); the swap tries again.', 'wp-checkpoint' ), $left['id'] );
+			return sprintf( __( 'The maintenance file left by restore job %d, which has ended, could not be taken down; the swap tries again.', 'wp-checkpoint' ), $left['id'] );
 		}
-		return __( 'Another maintenance file is in the WordPress directory (.maintenance: an update in progress, or one left by an update that stopped); the swap waits until it is gone. If nothing is being updated, remove that file.', 'wp-checkpoint' );
+		return __( 'Another maintenance file is in the WordPress directory (an update, or one that stopped); the swap waits until it is gone.', 'wp-checkpoint' );
+	}
+
+	/**
+	 * What the job log says of the maintenance file the swap waits for (other_file()): where it is, and what to do.
+	 *
+	 * @param array{outcome: string, id: int}|null $left What release_left() found (null: not asked).
+	 * @return string
+	 */
+	private static function other_file_detail( ?array $left ): string {
+		$outcome = null === $left ? '' : $left['outcome'];
+		if ( JobActions::LEFT_NO_JOB === $outcome ) {
+			return 'The maintenance file (.maintenance in the WordPress directory) may have been copied from another site. If wp wpcheckpoint job list shows no restore that holds this site, remove that file.';
+		}
+		if ( JobActions::LEFT_NOT_ENDED === $outcome ) {
+			return sprintf( 'Restore job %1$d, whose maintenance file (.maintenance in the WordPress directory) this is, has not ended, still holds the site, or is being run. wp wpcheckpoint job status %1$d says what to do.', $left['id'] );
+		}
+		if ( JobActions::LEFT_STAYS === $outcome ) {
+			return sprintf( 'The maintenance file restore job %d left (.maintenance in the WordPress directory) could not be taken down; it is tried again each time.', $left['id'] );
+		}
+		return 'Another maintenance file is in the WordPress directory (.maintenance): an update in progress, or one left by an update that stopped. If nothing is being updated, remove that file.';
 	}
 
 	/**
@@ -2283,8 +2326,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 						'wait'  => $wait,
 					)
 				);
-				/* translators: 1: what was found, 2: seconds, 3: this try, 4: the most tries */
-				throw new SwapPause( StepResult::wait( $wait, $cursor, sprintf( __( 'The site could not be checked yet after the undo (%1$s); it is checked again in %2$d seconds (try %3$d of %4$d).', 'wp-checkpoint' ), $text, $wait, $tries, self::CHECK_TRIES ) ) );
+				// What was found is in the line above, each try; the message has the few words that fit.
+				/* translators: 1: seconds, 2: this try, 3: the most tries */
+				throw new SwapPause( StepResult::wait( $wait, $cursor, sprintf( __( 'The site could not be checked yet after the undo; it is checked again in %1$d seconds (try %2$d of %3$d). The job log says why.', 'wp-checkpoint' ), $wait, $tries, self::CHECK_TRIES ) ) );
 			}
 			unset( $cursor['tries'] );
 			$cursor['after_undo']       = $found['verdict'];
@@ -2573,28 +2617,24 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		// what the check of the site as put back found is said with it. One whose cursor could not be read keeps its
 		// restored copy.
 		$context->logger()->info( 'The site was put back as asked (wp wpcheckpoint job put-back); the restore is cancelled', array( 'restored copy' => ! empty( $cursor['keep_work'] ) ? 'kept' : 'removed' ) );
+		self::log_found( $context, $cursor, $found );
 		if ( ! empty( $cursor['keep_work'] ) ) {
 			$days = (int) ( JobRepository::WORK_RETENTION_SECONDS / 86400 );
 			if ( '' !== $found ) {
 				return Cancelled::by_put_back(
 					sprintf(
-						/* translators: 1: what the check found, 2: days the restored copy is kept */
-						SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The site was put back and the restore cancelled, but its check then failed: %1$s. Restored copy kept %2$d days.', 'wp-checkpoint' ) : __( 'The site was put back and the restore cancelled, but it could not be checked: %1$s. Restored copy kept %2$d days.', 'wp-checkpoint' ),
-						$found,
+						/* translators: %d: days the restored copy is kept */
+						SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The site was put back and the restore cancelled, but its check then failed; the job log says what. Restored copy kept %d days.', 'wp-checkpoint' ) : __( 'The site was put back and the restore cancelled, but it could not be checked; the job log says why. Restored copy kept %d days.', 'wp-checkpoint' ),
 						$days
 					)
 				);
 			}
 			/* translators: %d: days the restored copy is kept */
-			return Cancelled::by_put_back( sprintf( __( 'The site was put back as it was before the restore, and the restore cancelled. Whether it was a redo could not be told, so its restored copy is kept for %d days.', 'wp-checkpoint' ), $days ) );
+			return Cancelled::by_put_back( sprintf( __( 'The site was put back and the restore cancelled. Whether it was a redo could not be told: its restored copy is kept %d days.', 'wp-checkpoint' ), $days ) );
 		}
 		if ( '' !== $found ) {
 			return Cancelled::by_put_back(
-				sprintf(
-					/* translators: %s: what the check found */
-					SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The site was put back and the restore cancelled, but the site\'s check then failed: %s.', 'wp-checkpoint' ) : __( 'The site was put back and the restore cancelled, but the site could not be checked: %s.', 'wp-checkpoint' ),
-					$found
-				)
+				SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The site was put back and the restore cancelled, but the site\'s check then failed; the job log says what.', 'wp-checkpoint' ) : __( 'The site was put back and the restore cancelled, but the site could not be checked; the job log says why.', 'wp-checkpoint' )
 			);
 		}
 		return Cancelled::by_put_back( __( 'The site was put back as it was before the restore, and the restore cancelled.', 'wp-checkpoint' ) );
@@ -2617,14 +2657,14 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		// a retry from the final check would also fail (the copy is no longer what the import left).
 		// The message stays short (the job's progress message holds it); the reason is in the log (reverse()).
 		$context->logger()->info( 'The restore was undone', array( 'reason' => $text ) );
+		self::log_found( $context, $cursor, $found );
 		$days = (int) ( JobRepository::WORK_RETENTION_SECONDS / 86400 );
 		if ( self::putting_back( $cursor ) ) {
 			if ( '' !== $found ) {
 				return new Undone(
 					sprintf(
-						/* translators: 1: what the check found, 2: days the restored copy is kept */
-						SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The site was put back, but its check then failed: %1$s. Restored copy kept %2$d days.', 'wp-checkpoint' ) : __( 'The site was put back, but it could not be checked: %1$s. Restored copy kept %2$d days.', 'wp-checkpoint' ),
-						$found,
+						/* translators: %d: days the restored copy is kept */
+						SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The site was put back, but its check then failed; the job log says what. Restored copy kept %d days.', 'wp-checkpoint' ) : __( 'The site was put back, but it could not be checked; the job log says why. Restored copy kept %d days.', 'wp-checkpoint' ),
 						$days
 					)
 				);
@@ -2633,6 +2673,25 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			return new Undone( sprintf( __( 'The site was put back as it was before the restore. The restored copy is kept for %d days.', 'wp-checkpoint' ), $days ) );
 		}
 		return new Undone( self::undone_text( $cursor ) );
+	}
+
+	/**
+	 * What the check of the site as put back found, in the job log next to the end that says "the job log says what"
+	 * (check_undone() wrote it when it found it, which may be far above the log's tail); nothing when it passed.
+	 *
+	 * @param JobContext           $context Context.
+	 * @param array<string, mixed> $cursor  The last cursor (after_undo).
+	 * @param string               $found   after_undo_text().
+	 * @return void
+	 */
+	private static function log_found( JobContext $context, array $cursor, string $found ): void {
+		if ( '' === $found ) {
+			return;
+		}
+		$context->logger()->warning(
+			SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? 'The check of the site as put back failed' : 'The site as put back could not be checked',
+			array( 'found' => $found )
+		);
 	}
 
 	/**
@@ -2653,14 +2712,13 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * @return string
 	 */
 	public static function undone_text( array $cursor ): string {
-		$days  = (int) ( JobRepository::WORK_RETENTION_SECONDS / 86400 );
-		$found = self::after_undo_text( $cursor );
-		if ( '' !== $found ) {
-			// Said where the job's end is read (the progress message holds 191 characters: the log has the rest).
+		$days = (int) ( JobRepository::WORK_RETENTION_SECONDS / 86400 );
+		if ( '' !== self::after_undo_text( $cursor ) ) {
+			// What was found is in the job log (check_undone() wrote it when it found it); this text is written also
+			// without a run (JobRepository::settle_undone()), so it fits the column whole.
 			return sprintf(
-				/* translators: 1: what the check found, 2: days the restored copy is kept */
-				SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The restore was undone, but the site\'s check then failed: %1$s. Restored copy kept %2$d days.', 'wp-checkpoint' ) : __( 'The restore was undone, but the site could not be checked: %1$s. Restored copy kept %2$d days.', 'wp-checkpoint' ),
-				$found,
+				/* translators: %d: days the restored copy is kept */
+				SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The restore was undone, but the site\'s check then failed; the job log says what. Restored copy kept %d days.', 'wp-checkpoint' ) : __( 'The restore was undone, but the site could not be checked; the job log says why. Restored copy kept %d days.', 'wp-checkpoint' ),
 				$days
 			);
 		}
@@ -2686,13 +2744,10 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			// (never cancelled: that would reclaim the copy, the only one of what was written on the restored site).
 			$context->logger()->warning( 'The redo was put back as asked (wp wpcheckpoint job put-back): the site is as the undo left it' );
 			$found = self::after_undo_text( $cursor );
+			self::log_found( $context, $cursor, $found );
 			if ( '' !== $found ) {
 				return Undone::back(
-					sprintf(
-						/* translators: %s: what the check found */
-						SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The redo was put back as the undo left it, but the site\'s check then failed: %s.', 'wp-checkpoint' ) : __( 'The redo was put back as the undo left it, but the site could not be checked: %s.', 'wp-checkpoint' ),
-						$found
-					),
+					SiteCheck::FAILED === ( $cursor['after_undo'] ?? '' ) ? __( 'The redo was put back as the undo left it, but the site\'s check then failed; the job log says what.', 'wp-checkpoint' ) : __( 'The redo was put back as the undo left it, but the site could not be checked; the job log says why.', 'wp-checkpoint' ),
 					$at
 				);
 			}
@@ -2701,17 +2756,15 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		if ( self::REVERSED === $why ) {
 			$what = isset( self::CHECKS[ $check ] ) ? self::CHECKS[ $check ] : self::CHECKS['unknown'];
 			$context->logger()->warning( 'The redo was swapped back out: a check of the site after it found it broken', array( 'check' => $what ) );
-			/* translators: %s: what the check found */
-			return Undone::back( sprintf( __( 'The redo was reversed: the site\'s check after it failed (%s). The site is as the undo left it.', 'wp-checkpoint' ), $what ), $at );
+			return Undone::back( __( 'The redo was reversed: the site\'s check after it failed; the job log says which. The site is as the undo left it.', 'wp-checkpoint' ), $at );
 		}
 		if ( self::UNDONE === $why ) {
 			$context->logger()->warning( 'The redo was swapped back out: the site could not be checked after it, and the restore\'s policy is to undo' );
-			return Undone::back( __( 'The redo was reversed: the site could not be checked after it, and the restore\'s policy is to undo. The site is as the undo left it.', 'wp-checkpoint' ), $at );
+			return Undone::back( __( 'The redo was reversed: the site could not be checked after it, and the policy is to undo. The site is as the undo left it.', 'wp-checkpoint' ), $at );
 		}
 		$text = self::REASONS[ $reason ] ?? $reason;
 		$context->logger()->warning( 'The redo stopped and was rolled back', array( 'reason' => $text ) );
-		/* translators: %s: why it stopped */
-		return Undone::back( sprintf( __( 'The redo stopped and was rolled back: %s The site is as the undo left it.', 'wp-checkpoint' ), $text ), $at );
+		return Undone::back( __( 'The redo stopped and was rolled back; the job log says why. The site is as the undo left it.', 'wp-checkpoint' ), $at );
 	}
 
 	/**
@@ -2803,6 +2856,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		$at     = (int) ( $cursor['undone_at'] ?? 0 );
 		if ( RestoreJob::KEEP === $answer ) {
 			$context->logger()->warning( 'The site as put back by the undo was kept, as chosen' );
+			self::log_found( $context, $cursor, self::after_undo_text( $cursor ) );
 			throw Undone::back( self::undone_text( $cursor ), $at );
 		}
 		if ( self::REDO !== $answer ) {
@@ -2917,8 +2971,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	private function give_up_redo( JobContext $context, array $cursor, string $why ): Undone {
 		$this->cli_only( 'give_up_redo' );
 		$context->logger()->warning( 'The redo was given up before it changed the site', array( 'reason' => $why ) );
-		/* translators: %s: why */
-		return Undone::back( sprintf( __( 'The redo did not go on: %s The site stays as the undo left it.', 'wp-checkpoint' ), $why ), self::redo_at( $cursor ) );
+		return Undone::back( __( 'The redo did not go on; the job log says why. The site stays as the undo left it.', 'wp-checkpoint' ), self::redo_at( $cursor ) );
 	}
 
 	/**
@@ -3190,8 +3243,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 									'wait'  => $wait,
 								)
 							);
-							/* translators: 1: what was found, 2: seconds, 3: this try, 4: the most tries */
-							return StepResult::wait( $wait, $cursor, sprintf( __( 'The restored site could not be checked yet (%1$s); it is checked again in %2$d seconds (try %3$d of %4$d).', 'wp-checkpoint' ), $text, $wait, $tries, self::CHECK_TRIES ) );
+							// What was found is in the line above, each try; the message has the few words that fit.
+							/* translators: 1: seconds, 2: this try, 3: the most tries */
+							return StepResult::wait( $wait, $cursor, sprintf( __( 'The restored site could not be checked yet; it is checked again in %1$d seconds (try %2$d of %3$d). The job log says why.', 'wp-checkpoint' ), $wait, $tries, self::CHECK_TRIES ) );
 						}
 						unset( $cursor['tries'], $cursor['unsure'] );
 						$cursor['verdict'] = $found['verdict'];
@@ -3268,7 +3322,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 						// counted against it and the answer is read again on the next tick.
 						$left = $this->release_left( $context );
 						if ( JobActions::LEFT_GONE !== $left['outcome'] ) {
-							return StepResult::wait( 60, $cursor, self::other_file( $left ) );
+							return self::waits_for_file( $context, $cursor, self::other_file( $left ), self::other_file_detail( $left ) );
 						}
 					}
 					if ( RestoreJob::UNDO === $choice ) {
@@ -4399,85 +4453,24 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	}
 
 	/**
-	 * The swap's last word, on every way it ends with the restored site in place: what the restore's collation check
-	 * recorded on the job (JobContext::record()), when it recorded a count above zero and it can be read; nothing is
-	 * said otherwise. A swap that put the site back does not come here.
+	 * The swap's last word, on every way it ends with the restored site in place: the restore's summary
+	 * (RestoreSummary, from what its steps recorded on the job), written to the job log in full; the job's message
+	 * holds only its headline, recorded as RestoreSummary::RECORD, which is what has every view of the job show the
+	 * whole summary in its own words. A swap that put the site back does not come here.
+	 *
+	 * Each step writes once, and a run that dies between them leaves a state the replay of this tick mends: the log
+	 * line written, nothing recorded (the replay logs it again, and records); recorded, the message not yet the
+	 * headline (shown as stored until the replay stores it).
 	 *
 	 * @param JobContext $context Context.
 	 * @return StepResult
 	 */
 	private function completed( JobContext $context ): StepResult {
-		$text     = __( 'The restored site is in place', 'wp-checkpoint' );
-		$recorded = $context->options()['recorded']['collations_mapped'] ?? null;
-		if ( is_int( $recorded ) && $recorded > 0 ) {
-			$text .= ' ' . sprintf(
-				/* translators: %d: how many collations */
-				_n( '%d collation the backup uses was written under a name this server knows; the job log says which.', '%d collations the backup uses were written under names this server knows; the job log says which.', $recorded, 'wp-checkpoint' ),
-				$recorded
-			);
-		}
-		// What the files preflight decided or was told (RestoreFilesPreflightStep's records): said only when read
-		// back as recorded, in the fixed words below (the groups are named by their fixed names).
-		$kept = $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_KEPT ] ?? null;
-		$kept = is_string( $kept ) && '' !== $kept ? array_values( array_intersect( StagingLayout::GROUPS, explode( ',', $kept ) ) ) : array();
-		if ( array() !== $kept ) {
-			$text .= ' ' . sprintf(
-				/* translators: %s: names of content directories, comma-separated */
-				__( 'Not restored, and left as they were, as you chose: %s (the backup lists no file for them).', 'wp-checkpoint' ),
-				implode( ', ', $kept )
-			);
-		}
-		$emptied = $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_EMPTIED ] ?? null;
-		$emptied = is_string( $emptied ) && '' !== $emptied ? array_values( array_intersect( StagingLayout::GROUPS, explode( ',', $emptied ) ) ) : array();
-		// The plugins directory is never empty after a restore: this plugin's own copy is staged into it.
-		$others = array_values( array_diff( $emptied, array( 'plugins' ) ) );
-		if ( array() !== $others ) {
-			$text .= ' ' . sprintf(
-				/* translators: %s: names of content directories, comma-separated */
-				__( 'Restored empty, as in the backup, whose site had them empty: %s (what they held before was replaced).', 'wp-checkpoint' ),
-				implode( ', ', $others )
-			);
-		}
-		if ( in_array( 'plugins', $emptied, true ) ) {
-			$text .= ' ' . __( 'The plugins directory holds WP Checkpoint only: the backup, whose site had no plugin in it, has no file for it (what it held before was replaced).', 'wp-checkpoint' );
-		}
-		$skipped = $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_SKIPPED ] ?? null;
-		if ( is_int( $skipped ) && $skipped > 0 ) {
-			$text .= ' ' . sprintf(
-				/* translators: %d: number of paths */
-				_n( '%d path of the backup was not restored: it belongs to none of this site\'s content directories; the job log says which.', '%d paths of the backup were not restored: they belong to none of this site\'s content directories; the job log names the first.', $skipped, 'wp-checkpoint' ),
-				$skipped
-			);
-		}
-		if ( 1 === ( $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_OTHER ] ?? null ) ) {
-			$text .= ' ' . __( 'In the content directory itself, only what the backup holds was replaced: files and directories there that the backup does not have are as they were.', 'wp-checkpoint' );
-		}
-		$let_go = $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_NOT_HELD ] ?? null;
-		if ( is_int( $let_go ) && $let_go > 0 ) {
-			$text .= ' ' . sprintf(
-				/* translators: %d: number of files and directories */
-				_n(
-					'%d file or directory this site had is missing after the restore: it is of a kind a backup does not hold (a link, FIFO or socket), and the restore option accept_not_held let this restore go on without it; it was moved aside with the directory the restore replaced.',
-					'%d files and directories this site had are missing after the restore: they are of a kind a backup does not hold (links, FIFOs, sockets), and the restore option accept_not_held let this restore go on without them; they were moved aside with the directories the restore replaced.',
-					$let_go,
-					'wp-checkpoint'
-				),
-				$let_go
-			);
-			$unnamed = $context->options()['recorded'][ RestoreFilesPreflightStep::RECORD_NOT_HELD_UNNAMED ] ?? null;
-			// The log lists the ones the backup names: none, when it only counts them.
-			if ( ! is_int( $unnamed ) || $unnamed < $let_go ) {
-				$text .= ' ' . _n( 'The job log lists it.', 'The job log lists them one by one.', $let_go, 'wp-checkpoint' );
-			}
-			if ( is_int( $unnamed ) && $unnamed > 0 ) {
-				$text .= ' ' . sprintf(
-					/* translators: %d: number of files and directories */
-					_n( 'The backup counts %d of them without naming it, so the log cannot list it.', 'The backup counts %d of them without naming them, so the log cannot list them.', $unnamed, 'wp-checkpoint' ),
-					$unnamed
-				);
-			}
-		}
-		return StepResult::done( $text );
+		$recorded = $context->options()['recorded'] ?? null;
+		$context->logger()->info( 'What the restore says at its end: ' . RestoreSummary::text( is_array( $recorded ) ? $recorded : array() ) );
+		$headline = RestoreSummary::headline();
+		$context->record( RestoreSummary::RECORD, $headline );
+		return StepResult::done( $headline );
 	}
 
 	/**

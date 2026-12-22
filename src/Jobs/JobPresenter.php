@@ -433,9 +433,11 @@ final class JobPresenter {
 	 *
 	 * @param Job  $job      Job.
 	 * @param bool $with_log Include the log tail.
+	 * @param bool $listed   For a list of jobs (wp wpcheckpoint job list): a restore's summary as its first line and
+	 *                       where to see the rest (RestoreSummary::listed()), not whole.
 	 * @return array<string, mixed>
 	 */
-	public function present( Job $job, bool $with_log = true ): array {
+	public function present( Job $job, bool $with_log = true, bool $listed = false ): array {
 		$extra                = '' !== $job->storage_path ? array( '{storage}' => $job->storage_path ) : array();
 		$type                 = $this->types->get( $job->type );
 		$data                 = array(
@@ -446,7 +448,7 @@ final class JobPresenter {
 			'step'         => $job->step,
 			'step_label'   => $this->clean( self::step_label( $job->step ), $extra ),
 			'progress'     => $job->progress,
-			'message'      => '' === $job->progress_message && Job::QUEUED === $job->status ? __( 'Starting…', 'wp-checkpoint' ) : $this->clean( $job->progress_message, $extra ),
+			'message'      => $this->clean( self::message( $job, $listed ), $extra ),
 			'status_text'  => self::status_text( $job ),
 			'awaiting'     => $job->awaiting_answer(),
 			'attempts'     => $job->attempts,
@@ -474,6 +476,25 @@ final class JobPresenter {
 			$data['log_tail'] = $this->log_tail( $job );
 		}
 		return $data;
+	}
+
+	/**
+	 * A job's message, before clean(): "Starting…" for a queued job that has none yet; a restore's summary, said from
+	 * what it recorded (RestoreSummary::for_job(); as a list shows it when $listed); otherwise the message as stored.
+	 *
+	 * @param Job  $job    Job.
+	 * @param bool $listed For a list of jobs.
+	 * @return string
+	 */
+	public static function message( Job $job, bool $listed = false ): string {
+		if ( '' === $job->progress_message && Job::QUEUED === $job->status ) {
+			return __( 'Starting…', 'wp-checkpoint' );
+		}
+		$summary = RestoreSummary::for_job( $job );
+		if ( null === $summary ) {
+			return $job->progress_message;
+		}
+		return $listed ? RestoreSummary::listed( $job->id, $summary ) : $summary;
 	}
 
 	/**

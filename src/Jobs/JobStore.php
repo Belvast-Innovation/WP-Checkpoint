@@ -135,21 +135,51 @@ final class JobStore {
 	}
 
 	/**
-	 * A progress message cut to the 191 characters of its column (varchar(191)), at a word's end: a path, a host or a
-	 * secret cut in two would no longer be recognised by the masks the text passes through on its way out, and its
-	 * first part would show. What the column's character set cannot store is the caller's (wpdb strips it in
-	 * WordPress: JobRepository::fit_message()).
+	 * How many characters a progress message's column holds (varchar(191)).
+	 */
+	const MESSAGE_CHARS = 191;
+
+	/**
+	 * What a progress message that was cut ends with, in English (a run made without WordPress; in WordPress,
+	 * RunnerTexts::cut_marker() translates it). The runner writes the full text to the job log before it stores a
+	 * message that does not fit (Runner::keep_in_full()), so that what it says is so.
+	 */
+	const CUT_MARKER = '… (the job log has the full text)';
+
+	/**
+	 * Whether a progress message fits its column as it is (cut_message() leaves it whole).
 	 *
 	 * @param string $message Message.
+	 * @return bool
+	 */
+	public static function fits( string $message ): bool {
+		return mb_strlen( Utf8::scrub( $message ), 'UTF-8' ) <= self::MESSAGE_CHARS;
+	}
+
+	/**
+	 * A progress message cut to the 191 characters of its column (varchar(191)), at a word's end, with $marker after
+	 * it: a path, a host or a secret cut in two would no longer be recognised by the masks the text passes through on
+	 * its way out, and its first part would show. A message with no word's end early enough keeps nothing of itself,
+	 * only the marker (never part of a run without spaces, which may be such a path). What the column's character set
+	 * cannot store is the caller's (wpdb strips it in WordPress: JobRepository::fit_message()).
+	 *
+	 * @param string $message Message.
+	 * @param string $marker  What a cut message ends with (CUT_MARKER when it would not fit itself).
 	 * @return string
 	 */
-	public static function cut_message( string $message ): string {
+	public static function cut_message( string $message, string $marker = self::CUT_MARKER ): string {
 		$message = Utf8::scrub( $message );
-		if ( mb_strlen( $message, 'UTF-8' ) > 191 ) {
-			$cut     = preg_replace( '/\s+\S*\z/u', '', mb_substr( $message, 0, 192, 'UTF-8' ) );
-			$message = is_string( $cut ) && mb_strlen( $cut, 'UTF-8' ) <= 191 ? rtrim( $cut ) : '';
+		if ( mb_strlen( $message, 'UTF-8' ) <= self::MESSAGE_CHARS ) {
+			return $message;
 		}
-		return $message;
+		$marker = Utf8::scrub( $marker );
+		if ( '' === trim( $marker ) || mb_strlen( $marker, 'UTF-8' ) > self::MESSAGE_CHARS / 2 ) {
+			$marker = self::CUT_MARKER;
+		}
+		$room = self::MESSAGE_CHARS - mb_strlen( $marker, 'UTF-8' );
+		$cut  = preg_replace( '/\s+\S*\z/u', '', mb_substr( $message, 0, $room + 1, 'UTF-8' ) );
+		$cut  = is_string( $cut ) && mb_strlen( $cut, 'UTF-8' ) <= $room ? rtrim( $cut ) : '';
+		return '' === $cut ? ltrim( $marker ) : $cut . $marker;
 	}
 
 	/**

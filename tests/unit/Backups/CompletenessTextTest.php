@@ -4,6 +4,7 @@ namespace WPCheckpoint\Tests\Unit\Backups;
 
 use WPCheckpoint\Archive\Completeness;
 use WPCheckpoint\Backups\CompletenessText;
+use WPCheckpoint\Files\NotHeldKinds;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase;
 
 /**
@@ -66,7 +67,11 @@ final class CompletenessTextTest extends TestCase {
 			),
 			'entries the format does not hold are no reason'
 		);
-		$this->assertStringStartsWith( '7 links or special files', CompletenessText::not_held( 7 ) );
+		$this->assertStringStartsWith( '7 entries are not in the backup', CompletenessText::not_held( 7 ) );
+		// The kinds as the restore's question and summary say them (NotHeldKinds), device files among them.
+		$this->assertStringContainsString( '(' . NotHeldKinds::text() . ')', CompletenessText::not_held( 7 ) );
+		$this->assertStringContainsString( 'device files', NotHeldKinds::text() );
+		$this->assertStringStartsWith( '1 entry is not in the backup', CompletenessText::not_held( 1 ) );
 		$this->assertSame( '', CompletenessText::not_held( 0 ) );
 	}
 }

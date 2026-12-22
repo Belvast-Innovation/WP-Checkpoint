@@ -74,7 +74,7 @@ final class MaintenanceReadersTest extends TestCase {
 		'src/Jobs/SwapStep.php'       => array(
 			array(
 				'object' => 2,
-				'name'   => 7,
+				'name'   => 6,
 				'asked'  => 24,
 			),
 			array(

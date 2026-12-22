@@ -13,6 +13,7 @@ use WPCheckpoint\Support\Deleter;
 use WPCheckpoint\Support\Schema;
 use WPCheckpoint\Support\Uninstaller;
 use WPCheckpoint\Support\UninstallSetting;
+use WPCheckpoint\Tests\Fixtures\Jobs\JobLog;
 use WPCheckpoint\Tests\Fixtures\Restore\SwapTestCase;
 use WPCheckpoint\Tests\Fixtures\Sandbox;
 
@@ -234,7 +235,8 @@ final class UninstallFenceTest extends SwapTestCase {
 			$this->assertSame( Job::SITE_UNTOUCHED, $now->site_state, $how . ': not entered' );
 			$this->assertNotSame( 'enter', $now->cursor['phase'] ?? '', $how . ': the cursor is the one last written, not the refused one' );
 			$this->assertSame( 0, (int) ( $now->cursor['__runner']['retries'] ?? 0 ), $how . ': not counted as a try' );
-			$this->assertStringContainsString( 'the restore does not start changing the site', (string) $now->progress_message, $how . ': the reason on the job while it waits' );
+			$this->assertSame( 'The restore waits for an uninstall here or on a site sharing this database, or for its tables to be updated. The job log says why.', (string) $now->progress_message, $how . ': what it waits for on the job, in a few words' );
+			$this->assertStringContainsString( 'closed' === $how ? 'WP Checkpoint is being uninstalled on this site' : 'The uninstall fence is not there', JobLog::of( $now ), $how . ': the reason in full in the log' );
 			$this->assertFalse( Maintenance::held_in( $this->abspath ), $how . ': no maintenance file' );
 			$this->assertSame( $before, $this->site(), $how . ': the site is untouched' );
 		}

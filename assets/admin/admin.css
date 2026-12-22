@@ -12,6 +12,7 @@
 .wpcheckpoint-job[data-state="decision"] .wpcheckpoint-job-status { color: #2271b1; font-weight: 600; }
 .wpcheckpoint-job[data-state="failed"] .wpcheckpoint-job-status { color: #d63638; font-weight: 600; }
 .wpcheckpoint-job-bar { width: 100%; max-width: 480px; }
+.wpcheckpoint-job-line [data-field="message"] { white-space: pre-line; } /* A restore's summary has a line for each thing it says. */
 .wpcheckpoint-job-log { max-height: 12em; overflow: auto; background: #f6f7f7; padding: 6px; white-space: pre-wrap; }
 .wpcheckpoint-job-notice { color: #50575e; }
 .wpcheckpoint-job-held { white-space: pre-line; overflow-wrap: anywhere; }
