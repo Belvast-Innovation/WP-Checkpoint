@@ -896,7 +896,8 @@ final class IntegrationScriptTest extends TestCase {
 		$this->assertStringStartsWith( 'junit-0123456-', self::log_of( $this->run_script( $junit, array(), false, $script ) ) );
 
 		// No commit that can be read: said as that, never another's.
-		foreach ( array( "ref: refs/heads/not-there\n", "gitdir: /somewhere/else\n", "0123456\n", "ref: refs/heads/../../HEAD\n" ) as $head ) {
+		file_put_contents( $git . '/stray', $other . "\n" ); // A commit's name in a file that is no branch.
+		foreach ( array( "ref: refs/heads/not-there\n", "gitdir: /somewhere/else\n", "0123456\n", "ref: refs/heads/../../stray\n", "ref: stray\n" . $sha . "\n" ) as $head ) {
 			file_put_contents( $git . '/HEAD', $head );
 			$this->assertMatchesRegularExpression( '/\Ajunit-nocommit-\d{8}T\d{6}Z\.xml\z/', self::log_of( $this->run_script( $junit, array(), false, $script ) ), $head );
 		}

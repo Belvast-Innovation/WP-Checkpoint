@@ -108,8 +108,8 @@ if [ -z "$STAMP" ]; then
 			REF=${COMMIT#ref: }
 			COMMIT=""
 			case "$REF" in
-				"" | *[!A-Za-z0-9/._-]* | *..*) ;;
-				*)
+				*[!A-Za-z0-9/._-]* | *..*) ;;
+				refs/?*)
 					COMMIT=$(sed -n 1p "$PLUGIN/.git/$REF" 2>/dev/null)
 					[ -n "$COMMIT" ] || COMMIT=$(sed -n "s|^\([0-9a-f]*\) $REF\$|\1|p" "$PLUGIN/.git/packed-refs" 2>/dev/null | sed -n 1p)
 					;;
