@@ -116,23 +116,27 @@ final class FullRunScriptTest extends TestCase {
 		$this->assertSame( 0, $run['code'], $run['stdout'] . $run['stderr'] );
 		$stamp = $sha . '-' . self::TIME;
 		$start = 'tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c ';
-		$end   = 'WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh ';
+		// The stamp is handed to bin/test-integration.sh, which puts it in the name of the log: junit-<step>-<stamp>.xml.
+		$end = 'WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress WPCHECKPOINT_TEST_STAMP=' . $stamp . ' sh bin/test-integration.sh ';
 		$this->assertSame(
 			array(
-				$start . self::OLD . $end . '--log-junit junit-single-' . $stamp . '.xml',
-				$start . 'WP_TESTS_MULTISITE=1 ' . self::OLD . $end . '--log-junit junit-ms-' . $stamp . '.xml',
-				$start . 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 ' . self::OLD . $end . '--group wp-cli --log-junit junit-cli-2.12.0-' . $stamp . '.xml',
-				$start . 'WPCHECKPOINT_TEST_WP_CLI=3.0.1 ' . self::OLD . $end . '--group wp-cli --log-junit junit-cli-3.0.1-' . $stamp . '.xml',
+				$start . self::OLD . $end . '--log-junit junit-single.xml',
+				$start . 'WP_TESTS_MULTISITE=1 ' . self::OLD . $end . '--log-junit junit-ms.xml',
+				$start . 'WPCHECKPOINT_TEST_WP_CLI=2.12.0 ' . self::OLD . $end . '--group wp-cli --log-junit junit-cli-2.12.0.xml',
+				$start . 'WPCHECKPOINT_TEST_WP_CLI=3.0.1 ' . self::OLD . $end . '--group wp-cli --log-junit junit-cli-3.0.1.xml',
 			),
 			$this->asked()
 		);
 		$this->assertSame( "2.7.1\n2.12.0\n3.0.1\n", file_get_contents( $this->sandbox . '/pinned' ), 'the phars the steps name, fetched first' );
 		$first = strtok( $run['stdout'], "\n" );
 		$this->assertSame( 'Older WP-CLI handed to every step: 2.7.1, and the test of the refusal must run (WPCHECKPOINT_TEST_NEEDS_OLD_WP_CLI=1).', $first );
+		$summary = "Summary of the run " . $stamp . ":\n  single: passed\n  ms: passed\n  cli-2.12.0: passed\n  cli-3.0.1: passed\nEvery step passed (4 of 4).\n";
 		$this->assertSame(
-			$first . "\nhead " . $sha . "; steps: single ms cli-2.12.0 cli-3.0.1\nsingle status=0\nms status=0\ncli-2.12.0 status=0\ncli-3.0.1 status=0\nall done\n",
+			$first . "\nhead " . $sha . "; steps: single ms cli-2.12.0 cli-3.0.1\nsingle status=0\nms status=0\ncli-2.12.0 status=0\ncli-3.0.1 status=0\n" . $summary,
 			file_get_contents( $this->out . '/full-run-' . $stamp . '.txt' )
 		);
+		$this->assertStringEndsWith( $summary, $run['stdout'], 'the summary is the last thing said' );
+		$this->assertStringNotContainsString( 'WORKING TREE', $run['stdout'], 'nothing is said of a tree that is the commit' );
 	}
 
 	public function test_the_older_wp_cli_is_left_out_only_by_the_switch_and_the_first_line_says_so(): void {
@@ -184,12 +188,8 @@ final class FullRunScriptTest extends TestCase {
 		$this->assertSame( 0, $this->run_script( array( 'single' ), '' )['code'] );
 		$this->assertCount( 3, preg_grep( '/\Asingle-' . $sha . '-\d{8}T\d{6}Z\.txt\z/', $this->names() ) );
 
-		// Tracked files changed since the commit: said in the names.
-		file_put_contents( $this->repo . '/tracked.txt', "changed\n" );
-		$dirty = $this->run_script( array( 'single' ), '20010101T000003Z' );
-		$this->assertSame( 0, $dirty['code'], $dirty['stderr'] );
-		$this->assertContains( 'single-' . $sha . '-dirty-20010101T000003Z.txt', $this->names(), 'tracked files that differ from the commit are said in the name' );
 		// Another commit: its SHA in the names.
+		file_put_contents( $this->repo . '/tracked.txt', "changed\n" );
 		$this->git( 'commit -q -a -m next' );
 		$next = $this->git( 'rev-parse --short HEAD' );
 		$this->assertNotSame( $sha, $next, 'the control' );
@@ -197,12 +197,76 @@ final class FullRunScriptTest extends TestCase {
 		$this->assertContains( 'single-' . $next . '-20010101T000003Z.txt', $this->names() );
 	}
 
-	public function test_a_step_that_fails_is_said_and_the_others_still_run(): void {
-		file_put_contents( $this->sandbox . '/plan', "0\n70\n0\n1\n" );
-		$run = $this->run_script();
-		$this->assertSame( 1, $run['code'] );
-		$this->assertCount( 4, $this->asked() );
-		$this->assertStringContainsString( "single status=0\nms status=70\ncli-2.12.0 status=0\ncli-3.0.1 status=1\nall done\n", $run['stdout'] );
+	public function test_a_working_tree_that_is_not_the_commit_is_said_in_the_names_and_loudly_at_the_start_and_the_end(): void {
+		$sha  = $this->git( 'rev-parse --short HEAD' );
+		$loud = 'THE WORKING TREE IS NOT THE COMMIT ' . $sha . ' (-dirty in every name): what ran is not that commit, and this run is NOT evidence of what the commit does.';
+		$time = 0;
+		foreach ( array(
+			'a tracked file changed'  => 'tracked.txt',
+			'a file that is not tracked' => 'new.txt',
+		) as $case => $file ) {
+			file_put_contents( $this->repo . '/' . $file, "changed\n" );
+			$stamp = $sha . '-dirty-2001010' . ( ++$time ) . 'T000000Z';
+			$run   = $this->run_script( array( 'single', 'ms' ), substr( $stamp, -16 ) );
+			$this->assertSame( 0, $run['code'], $case . ': it runs all the same: ' . $run['stderr'] );
+			$this->assertSame( array( 'full-run-' . $stamp . '.txt', 'ms-' . $stamp . '.txt', 'single-' . $stamp . '.txt' ), array_values( (array) preg_grep( '/' . preg_quote( $stamp, '/' ) . '/', $this->names() ) ), $case );
+			$this->assertStringContainsString( 'WPCHECKPOINT_TEST_STAMP=' . $stamp . ' ', implode( "\n", $this->asked() ), $case . ': and in the name of each log' );
+			foreach ( array( 'the output' => $run['stdout'], 'the status file' => (string) file_get_contents( $this->out . '/full-run-' . $stamp . '.txt' ) ) as $where => $said ) {
+				$lines = explode( "\n", rtrim( $said, "\n" ) );
+				$this->assertContains( $loud, array_slice( $lines, 0, 3 ), $case . ', ' . $where . ': at the start, a line of its own' );
+				$this->assertLessThan( strpos( $said, 'single status=' ), strpos( $said, $loud ), $case . ', ' . $where . ': before any step' );
+				$this->assertSame( $loud, $lines[ count( $lines ) - 1 ], $case . ', ' . $where . ': and the last line' );
+				$this->assertSame( 2, substr_count( $said, $loud ), $case . ', ' . $where );
+			}
+			$this->git( 'add ' . $file );
+			$this->git( 'commit -q -m ' . $file );
+			$sha  = $this->git( 'rev-parse --short HEAD' );
+			$loud = 'THE WORKING TREE IS NOT THE COMMIT ' . $sha . ' (-dirty in every name): what ran is not that commit, and this run is NOT evidence of what the commit does.';
+		}
+		// A file git ignores is not a difference.
+		file_put_contents( $this->repo . '/.gitignore', "/ignored.txt\n" );
+		$this->git( 'add .gitignore' );
+		$this->git( 'commit -q -m ignore' );
+		file_put_contents( $this->repo . '/ignored.txt', "anything\n" );
+		$run = $this->run_script( array( 'single' ), '20010109T000000Z' );
+		$this->assertSame( 0, $run['code'] );
+		$this->assertStringNotContainsString( 'WORKING TREE', $run['stdout'] );
+		$this->assertContains( 'single-' . $this->git( 'rev-parse --short HEAD' ) . '-20010109T000000Z.txt', $this->names() );
+	}
+
+	public function test_a_step_that_fails_fails_the_run_and_the_summary_says_each_steps_result(): void {
+		$sha = $this->git( 'rev-parse --short HEAD' );
+		// Each place a failure can be in: the first step, one in the middle, the last, every one, and none.
+		foreach ( array(
+			array( array( 9, 0, 0, 0 ), 1 ),
+			array( array( 0, 70, 0, 0 ), 1 ),
+			array( array( 0, 0, 0, 1 ), 1 ),
+			array( array( 0, 70, 0, 1 ), 1 ),
+			array( array( 2, 2, 2, 2 ), 1 ),
+			array( array( 0, 0, 0, 0 ), 0 ),
+		) as $at => $case ) {
+			list( $plan, $code ) = $case;
+			$calls               = count( $this->asked() );
+			file_put_contents( $this->sandbox . '/plan', str_repeat( "0\n", $calls ) . implode( "\n", $plan ) . "\n" );
+			$stamp = $sha . '-2001010' . ( $at + 1 ) . 'T000000Z';
+			$run   = $this->run_script( array(), substr( $stamp, -16 ) );
+			$this->assertSame( $code, $run['code'], implode( ' ', $plan ) );
+			$this->assertCount( $calls + 4, $this->asked(), implode( ' ', $plan ) . ': a failure does not stop the steps after it' );
+			$steps   = array( 'single', 'ms', 'cli-2.12.0', 'cli-3.0.1' );
+			$summary = 'Summary of the run ' . $stamp . ":\n";
+			$failed  = array();
+			foreach ( $steps as $i => $step ) {
+				if ( 0 === $plan[ $i ] ) {
+					$summary .= '  ' . $step . ": passed\n";
+				} else {
+					$summary .= '  ' . $step . ': FAILED (status ' . $plan[ $i ] . '; ' . $step . '-' . $stamp . ".txt)\n";
+					$failed[] = $step;
+				}
+			}
+			$summary .= array() === $failed ? "Every step passed (4 of 4).\n" : 'THE RUN FAILED: ' . count( $failed ) . ' of 4 steps failed (' . implode( ' ', $failed ) . ").\n";
+			$this->assertStringEndsWith( $summary, $run['stdout'], implode( ' ', $plan ) );
+			$this->assertStringEndsWith( $summary, (string) file_get_contents( $this->out . '/full-run-' . $stamp . '.txt' ), implode( ' ', $plan ) . ': in the status file as well' );
+		}
 	}
 
 	public function test_what_is_neither_a_step_nor_the_switch_is_refused_before_anything_runs(): void {

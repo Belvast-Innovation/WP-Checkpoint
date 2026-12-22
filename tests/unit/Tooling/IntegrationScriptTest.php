@@ -148,7 +148,7 @@ final class IntegrationScriptTest extends TestCase {
 
 	public function test_the_suite_runs_from_a_directory_of_its_own_with_the_configuration_in_full(): void {
 		$plugin = (string) realpath( dirname( __DIR__, 3 ) );
-		$run    = $this->run_script( array( '--log-junit', 'build/junit-integration.xml', '--filter', "a b'c \"d\"", '--log-junit=build/second.xml', '--log-junit=/abs/third.xml', '--testdox-text=build/dox.txt', '--group', 'tests', 'tests/integration', 'no/such/path', '--bootstrap=tests/bootstrap.php', '--whitelist', 'build/not-there' ) );
+		$run    = $this->run_script( array( '--log-junit', 'build/junit-integration.xml', '--filter', "a b'c \"d\"", '--log-junit=build/second.xml', '--log-junit=/abs/third.xml', '--testdox-text=build/dox.txt', '--group', 'tests', 'tests/integration', 'no/such/path', '--bootstrap=tests/bootstrap.php', '--whitelist', 'build/not-there' ), array( 'WPCHECKPOINT_TEST_STAMP' => 'abc1234-20010101T000000Z' ) );
 		$this->assertSame( 0, $run['code'], $run['stderr'] );
 		$cwd = (string) $run['call']['cwd']; // Gone by now: not resolved.
 		$this->assertSame( 'cwd', basename( $cwd ), 'a working directory made for the run' );
@@ -158,9 +158,9 @@ final class IntegrationScriptTest extends TestCase {
 		$this->assertSame( $run['call']['tmpdir'], $run['call']['run_tmp'], 'named for the leftover check' );
 		$this->assertSame( 'integration', $run['call']['suite'] );
 		$this->assertSame(
-			array( '-c', ExpectedPath::slashed( $plugin, 'phpunit.xml.dist' ), '--testsuite', 'integration', '--log-junit', ExpectedPath::slashed( $this->sandbox, 'output/build/junit-integration.xml' ), '--filter', "a b'c \"d\"", '--log-junit=' . ExpectedPath::slashed( $this->sandbox, 'output/build/second.xml' ), '--log-junit=/abs/third.xml', '--testdox-text=' . ExpectedPath::slashed( $this->sandbox, 'output/build/dox.txt' ), '--group', 'tests', ExpectedPath::slashed( $plugin, 'tests/integration' ), 'no/such/path', '--bootstrap=' . ExpectedPath::slashed( $plugin, 'tests/bootstrap.php' ), '--whitelist', ExpectedPath::slashed( $plugin, 'build/not-there' ) ),
+			array( '-c', ExpectedPath::slashed( $plugin, 'phpunit.xml.dist' ), '--testsuite', 'integration', '--log-junit', ExpectedPath::slashed( $this->sandbox, 'output/build/junit-integration-abc1234-20010101T000000Z.xml' ), '--filter', "a b'c \"d\"", '--log-junit=' . ExpectedPath::slashed( $this->sandbox, 'output/build/second-abc1234-20010101T000000Z.xml' ), '--log-junit=/abs/third.xml', '--testdox-text=' . ExpectedPath::slashed( $this->sandbox, 'output/build/dox-abc1234-20010101T000000Z.txt' ), '--group', 'tests', ExpectedPath::slashed( $plugin, 'tests/integration' ), 'no/such/path', '--bootstrap=' . ExpectedPath::slashed( $plugin, 'tests/bootstrap.php' ), '--whitelist', ExpectedPath::slashed( $plugin, 'build/not-there' ) ),
 			$run['call']['argv'],
-			'the configuration in full; output paths from the test output directory, inputs and an existing test path from the plugin\'s directory; option values (a group named like a directory) and the rest as given'
+			'the configuration in full; output paths from the test output directory with the run\'s stamp in their names (an absolute one as named), inputs and an existing test path from the plugin\'s directory; option values (a group named like a directory) and the rest as given'
 		);
 		$this->assertSame( array(), $this->work_dirs(), 'the empty directory is removed after the run' );
 		$this->assertMatchesRegularExpression( '/The plugin directory holds [0-9]+ entries; a restore takes at most [0-9]+ in its copy of the running plugin\./', $run['stderr'], 'the plugin directory\'s entries counted before the run' );
@@ -861,6 +861,72 @@ final class IntegrationScriptTest extends TestCase {
 
 		$run = $this->run_script( array(), array( 'FAKE_LEAVE' => '1', 'FAKE_EXIT' => '2' ) );
 		$this->assertSame( 2, $run['code'], 'a failing suite keeps its own status' );
+	}
+
+	/**
+	 * The log PHPUnit was told to write, for a run asked for `--log-junit junit.xml`.
+	 *
+	 * @param array{code: int, stderr: string, call: array<string, mixed>} $run The run.
+	 */
+	private static function log_of( array $run ): string {
+		$argv = (array) $run['call']['argv'];
+		return basename( (string) $argv[ (int) array_search( '--log-junit', $argv, true ) + 1 ] );
+	}
+
+	public function test_a_relative_output_carries_the_commit_checked_out_and_the_moment_and_none_is_written_over(): void {
+		$script = $this->plugin_copy();
+		$git    = $this->sandbox . '/plugin/.git';
+		$sha    = '0123456789abcdef0123456789abcdef01234567';
+		$other  = 'fedcba9876543210fedcba9876543210fedcba98';
+		mkdir( $git . '/refs/heads/wip', 0755, true );
+		$junit = array( '--log-junit', 'junit.xml' );
+
+		// A commit checked out by itself; a branch, its commit in a file of its own or among the packed ones.
+		file_put_contents( $git . '/HEAD', $sha . "\n" );
+		$run = $this->run_script( $junit, array(), false, $script );
+		$this->assertSame( 0, $run['code'], $run['stderr'] );
+		$this->assertMatchesRegularExpression( '/\Ajunit-0123456-\d{8}T\d{6}Z\.xml\z/', self::log_of( $run ) );
+		$this->assertStringContainsString( 'Result files of this run: ' . substr( self::log_of( $run ), 6, -4 ) . ' in their names', $run['stderr'], 'said as the run starts' );
+		$this->assertLessThan( 120, abs( time() - (int) \DateTime::createFromFormat( 'Ymd\THis\Z', substr( self::log_of( $run ), 14, -4 ), new \DateTimeZone( 'UTC' ) )->getTimestamp() ), 'the moment is this one, in UTC' );
+		file_put_contents( $git . '/HEAD', "ref: refs/heads/wip/some-branch\n" );
+		file_put_contents( $git . '/refs/heads/wip/some-branch', $other . "\n" );
+		$this->assertStringStartsWith( 'junit-fedcba9-', self::log_of( $this->run_script( $junit, array(), false, $script ) ) );
+		file_put_contents( $git . '/HEAD', "ref: refs/heads/packed\n" );
+		file_put_contents( $git . '/packed-refs', "# pack-refs with: peeled fully-peeled sorted\n" . $other . " refs/heads/packed-other\n" . $sha . " refs/heads/packed\n" );
+		$this->assertStringStartsWith( 'junit-0123456-', self::log_of( $this->run_script( $junit, array(), false, $script ) ) );
+
+		// No commit that can be read: said as that, never another's.
+		foreach ( array( "ref: refs/heads/not-there\n", "gitdir: /somewhere/else\n", "0123456\n", "ref: refs/heads/../../HEAD\n" ) as $head ) {
+			file_put_contents( $git . '/HEAD', $head );
+			$this->assertMatchesRegularExpression( '/\Ajunit-nocommit-\d{8}T\d{6}Z\.xml\z/', self::log_of( $this->run_script( $junit, array(), false, $script ) ), $head );
+		}
+
+		// The caller's stamp is the one used; a name without an extension gets it at its end.
+		$given = array( 'WPCHECKPOINT_TEST_STAMP' => 'abc1234-dirty-20010101T000000Z' );
+		$run   = $this->run_script( array( '--log-junit', 'junit.xml', '--coverage-html', 'report.d/coverage' ), $given, false, $script );
+		$this->assertSame( 'junit-abc1234-dirty-20010101T000000Z.xml', self::log_of( $run ) );
+		$this->assertContains( ExpectedPath::slashed( $this->sandbox, 'output/report.d/coverage-abc1234-dirty-20010101T000000Z' ), $run['call']['argv'] );
+
+		// A name that is there already: the run does not start, and the file is as it was.
+		file_put_contents( $this->sandbox . '/output/junit-abc1234-dirty-20010101T000000Z.xml', 'an earlier result' );
+		$process = proc_open( array( 'sh', $script, '--log-junit=junit.xml' ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes, $this->sandbox, array( 'PATH' => (string) getenv( 'PATH' ), 'TMPDIR' => $this->sandbox . '/tmp', 'WPCHECKPOINT_TEST_PHPUNIT' => $this->sandbox . '/phpunit', 'FAKE_RECORD' => $this->sandbox . '/refused.json', 'WPCHECKPOINT_TEST_LOCK' => $this->sandbox . '/run.lock', 'WPCHECKPOINT_TEST_OUTPUT_DIR' => $this->sandbox . '/output' ) + $given );
+		stream_get_contents( $pipes[1] );
+		$stderr = (string) stream_get_contents( $pipes[2] );
+		$this->assertSame( 1, proc_close( $process ), $stderr );
+		$this->assertStringContainsString( 'junit-abc1234-dirty-20010101T000000Z.xml is there already; nothing is written over, and the run does not start.', $stderr );
+		$this->assertFileDoesNotExist( $this->sandbox . '/refused.json', 'PHPUnit was not called' );
+		$this->assertSame( 'an earlier result', file_get_contents( $this->sandbox . '/output/junit-abc1234-dirty-20010101T000000Z.xml' ) );
+		$this->assertSame( array(), $this->work_dirs(), 'and it cleans up' );
+
+		// What is not a stamp is not put in a name.
+		foreach ( array( 'abc1234', '../x-20010101T000000Z', 'abc1234-20010101T000000', "abc1234-20010101T000000Z\nabc1234-20010101T000000Z" ) as $bad ) {
+			$process = proc_open( array( 'sh', $script, '--log-junit=other.xml' ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes, $this->sandbox, array( 'PATH' => (string) getenv( 'PATH' ), 'TMPDIR' => $this->sandbox . '/tmp', 'WPCHECKPOINT_TEST_PHPUNIT' => $this->sandbox . '/phpunit', 'FAKE_RECORD' => $this->sandbox . '/refused.json', 'WPCHECKPOINT_TEST_LOCK' => $this->sandbox . '/run.lock', 'WPCHECKPOINT_TEST_OUTPUT_DIR' => $this->sandbox . '/output', 'WPCHECKPOINT_TEST_STAMP' => $bad ) );
+			stream_get_contents( $pipes[1] );
+			$stderr = (string) stream_get_contents( $pipes[2] );
+			$this->assertSame( 1, proc_close( $process ), $bad );
+			$this->assertStringContainsString( 'is not one (<commit>[-dirty]-<YYYYMMDD>T<HHMMSS>Z); the run does not start.', $stderr, $bad );
+			$this->assertFileDoesNotExist( $this->sandbox . '/refused.json', 'PHPUnit was not called' );
+		}
 	}
 
 	/**

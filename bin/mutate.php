@@ -15,11 +15,15 @@
  * The command runs from the repository's top directory with MUTATION set to the mutation's name. Its outputs go to the
  * test output directory, outside the repository (whose entries a restore copies): WPCHECKPOINT_TEST_OUTPUT, by default
  * wp-checkpoint-test-output beside the repository, which .wp-env.json maps into the test containers (made when it is
- * not there). {junit} is junit-mut-<name>.xml there, as an absolute path (a command run here); {junit_name} is that name
- * alone, for a command that runs the integration suite in wp-env, whose bin/test-integration.sh puts a relative output in
- * the same directory as the containers see it. Without "command", the integration suite is run through wp-env
- * (bin/wp-env-run.sh, which tries again when wp-env did not start) with "filter" (a PHPUnit --filter), the ports from
- * WP_ENV_PORT and WP_ENV_TESTS_PORT. Names after the spec run only those mutations.
+ * not there). No run writes over another's: every file carries the run's stamp, "<short SHA>-<YYYYMMDD>T<HHMMSS>Z" (the
+ * commit the mutations are measured against and the moment the tool started, UTC; said as it starts), and a mutation
+ * whose log is there already is not run. {junit} is junit-mut-<name>-<stamp>.xml there, as an absolute path (a command
+ * run here). For a command that runs the integration suite in wp-env, whose bin/test-integration.sh puts a relative
+ * output in the same directory as the containers see it and the stamp it is handed in the name: {junit_name} is
+ * junit-mut-<name>.xml and {stamp} the stamp, to be handed as WPCHECKPOINT_TEST_STAMP={stamp}. Without "command", the
+ * integration suite is run that way through wp-env (bin/wp-env-run.sh, which tries again when wp-env did not start)
+ * with "filter" (a PHPUnit --filter), the ports from WP_ENV_PORT and WP_ENV_TESTS_PORT. Names after the spec run only
+ * those mutations. (WPCHECKPOINT_MUTATE_TIME names the moment, for this tool's own test.)
  *
  * Refuses to start unless the working tree is clean (git status --porcelain prints nothing): commit the code first, so
  * that what each mutation is measured against is a commit, and so that nothing but the mutation is ever written. A
@@ -27,8 +31,8 @@
  * from git, which would throw away whatever the file held that was not committed. A mutation whose text is not found
  * exactly once, or whose file does not pass php -l, is not run. The tree must be clean again at the end.
  *
- * The command's standard output and standard error are kept apart in mutate-<name>.stdout.txt and
- * mutate-<name>.stderr.txt in the test output directory; for every result but caught (no log, survived) its exit status and both outputs,
+ * The command's standard output and standard error are kept apart in mutate-<name>-<stamp>.stdout.txt and
+ * mutate-<name>-<stamp>.stderr.txt in the test output directory; for every result but caught (no log, survived) its exit status and both outputs,
  * whole, are printed right after it ran, so that no result is left without its cause.
  *
  * Exit status: 0 when every mutation was caught (a failure or error in the log); 1 when one survived, was not run, or
@@ -180,7 +184,7 @@ $command = isset( $spec['command'] ) ? (string) $spec['command'] : sprintf(
 	"WP_ENV_PORT=%s WP_ENV_TESTS_PORT=%s bin/wp-env-run.sh tests-cli --env-cwd=wp-content/plugins/wp-checkpoint sh -c %s",
 	escapeshellarg( (string) ( getenv( 'WP_ENV_PORT' ) ?: '8888' ) ),
 	escapeshellarg( (string) ( getenv( 'WP_ENV_TESTS_PORT' ) ?: '8889' ) ),
-	escapeshellarg( 'WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --log-junit {junit_name} --filter ' . escapeshellarg( (string) ( $spec['filter'] ?? '' ) ) )
+	escapeshellarg( 'WPCHECKPOINT_TEST_STAMP={stamp} WPCHECKPOINT_TEST_LOOPBACK_HOST=http://tests-wordpress sh bin/test-integration.sh --log-junit {junit_name} --filter ' . escapeshellarg( (string) ( $spec['filter'] ?? '' ) ) )
 );
 if ( false === strpos( $command, '{junit}' ) && false === strpos( $command, '{junit_name}' ) ) {
 	wcpm_stop( 'The command must write a JUnit log where {junit} (or {junit_name}) says.', 2 );
@@ -190,6 +194,15 @@ if ( ! is_dir( $output ) && ! mkdir( $output, 0755, true ) && ! is_dir( $output 
 	wcpm_stop( 'The test output directory ' . $output . ' could not be made.', 2 );
 }
 $output = (string) realpath( $output );
+if ( false !== strpos( $command, '{junit_name}' ) && false === strpos( $command, '{stamp}' ) ) {
+	wcpm_stop( 'A command that names its log by {junit_name} must hand bin/test-integration.sh the run\'s stamp, WPCHECKPOINT_TEST_STAMP={stamp}: the log is looked for under the name with it.', 2 );
+}
+list( $commit, $status ) = wcpm_run( 'git rev-parse --short HEAD' );
+$stamp                   = trim( $commit ) . '-' . (string) ( getenv( 'WPCHECKPOINT_MUTATE_TIME' ) ?: gmdate( 'Ymd\THis\Z' ) );
+if ( 0 !== $status || 1 !== preg_match( '/\A[0-9a-f]{4,64}-[0-9]{8}T[0-9]{6}Z\z/', $stamp ) ) {
+	wcpm_stop( 'The stamp of this run\'s result files could not be made (the commit checked out and the moment): ' . $stamp, 2 );
+}
+wcpm_say( 'Result files of this run: ' . $stamp . ' in their names, in ' . $output . '.' );
 
 // The one file mutated at a time, and its content before: written back on any way out (an exit, a fatal error, a
 // signal where pcntl is there).
@@ -252,14 +265,20 @@ foreach ( $spec['mutations'] as $mutation ) {
 			}
 		}
 		$junit_name = 'junit-mut-' . $name . '.xml';
-		$junit      = $output . '/' . $junit_name;
-		if ( is_file( $junit ) ) {
-			file_put_contents( $junit, '' ); // An earlier run's log is not this one's result.
+		$junit      = $output . '/junit-mut-' . $name . '-' . $stamp . '.xml';
+		$out        = $output . '/mutate-' . $name . '-' . $stamp . '.stdout.txt';
+		$err        = $output . '/mutate-' . $name . '-' . $stamp . '.stderr.txt';
+		foreach ( array( $junit, $out, $err ) as $taken ) {
+			clearstatcache( true, $taken );
+			if ( file_exists( $taken ) ) {
+				// An earlier run's file is not this one's result, and is not written over (a name given twice in one spec).
+				$results[ $name ] = 'not run: ' . $taken . ' is there already';
+				$worst            = max( $worst, 1 );
+				continue 2;
+			}
 		}
 		wcpm_say( '== ' . $name . ' (' . (string) $mutation['file'] . ')' );
-		$out        = $output . '/mutate-' . $name . '.stdout.txt';
-		$err        = $output . '/mutate-' . $name . '.stderr.txt';
-		$run_status = wcpm_run_apart( 'MUTATION=' . escapeshellarg( $name ) . ' ' . str_replace( array( '{junit_name}', '{junit}' ), array( $junit_name, $junit ), $command ), $out, $err );
+		$run_status = wcpm_run_apart( 'MUTATION=' . escapeshellarg( $name ) . ' ' . str_replace( array( '{junit_name}', '{junit}', '{stamp}' ), array( $junit_name, $junit, $stamp ), $command ), $out, $err );
 		$failures   = null === $run_status ? null : wcpm_failures( $junit );
 		$kept       = '; its output is printed above and kept in ' . $out . ' and ' . $err;
 		if ( null === $run_status ) {
