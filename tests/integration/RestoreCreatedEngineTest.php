@@ -33,14 +33,14 @@ final class RestoreCreatedEngineTest extends RestoreTestCase {
 	 *
 	 * @param string|null $default The session's default engine; null to leave the server's.
 	 */
-	private function restore_with_default( $default ): Job {
+	private function restore_with_default( $default, string $options = ') DEFAULT' ): Job {
 		$table = $this->table;
 		$base  = $this->backup(
 			array_merge( self::site_tables(), array( $table ) ),
-			function ( string $name, array $chunks ) use ( $table ): array {
+			function ( string $name, array $chunks ) use ( $table, $options ): array {
 				if ( $name === $table ) {
 					$before    = $chunks[0];
-					$chunks[0] = str_replace( ') ENGINE=MyISAM DEFAULT', ') DEFAULT', $before );
+					$chunks[0] = str_replace( ') ENGINE=MyISAM DEFAULT', $options, $before );
 					$this->assertNotSame( $before, $chunks[0], 'the control: the statement named its engine and no longer does' );
 				}
 				return $chunks;
@@ -71,6 +71,16 @@ final class RestoreCreatedEngineTest extends RestoreTestCase {
 		$this->assertStringContainsString( 'the database server created the table with the engine mrg_myisam', (string) $job->last_error );
 		$this->assertStringContainsString( $this->table, (string) $job->last_error );
 		$this->assertSame( array( array( '1', 'a' ), array( '2', 'b' ) ), $wpdb->get_results( "SELECT * FROM `{$this->table}` ORDER BY id", ARRAY_N ), 'the live table is as it was' );
+	}
+
+	public function test_a_versioned_comment_is_resolved_for_this_server_by_the_preflight_and_by_the_import(): void {
+		global $wpdb;
+		// One comment every supported server runs, one none does. Both steps read the statement: with no server to
+		// resolve them for, either would refuse it.
+		$job = $this->restore_with_default( null, ') ENGINE=MyISAM /*!40101 COMMENT=\'from a comment\' */ /*!999999 COMMENT=\'never\' */ DEFAULT' );
+		$this->assertSame( Job::COMPLETED, $job->status, (string) $job->last_error );
+		$temporary = $this->temporary_names( $job )[ $this->table ];
+		$this->assertSame( 'from a comment', $wpdb->get_var( $wpdb->prepare( 'SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $temporary ) ) );
 	}
 
 	public function test_the_same_backup_is_imported_where_the_default_is_an_engine_of_the_list(): void {
