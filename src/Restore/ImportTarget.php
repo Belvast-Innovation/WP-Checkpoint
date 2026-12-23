@@ -17,7 +17,8 @@ defined( 'ABSPATH' ) || exit;
  * table named in the backup (TablePlan::reference()), and, once the
  * table's CREATE TABLE has been read, the columns every INSERT must list;
  * and the collations to write under another name, when this server does
- * not know those of the backup (the restore's collation check).
+ * not know those of the backup (the restore's collation check); and which
+ * server the statements are for.
  */
 final class ImportTarget {
 
@@ -78,6 +79,14 @@ final class ImportTarget {
 	public $collations;
 
 	/**
+	 * The database server the statements are for (CreateTable resolves versioned comments by it); null when not
+	 * known, and a CREATE TABLE with a versioned comment is then refused.
+	 *
+	 * @var ServerKind|null
+	 */
+	public $server;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param string                $table      Name in the backup.
@@ -88,8 +97,10 @@ final class ImportTarget {
 	 * @param callable              $reference  What a foreign key references instead of a table named in the backup.
 	 * @param string[]|null         $columns    Columns every INSERT must list.
 	 * @param array<string, string> $collations Collation name in the backup => the name to write instead.
+	 * @param ServerKind|null       $server     The database server the statements are for.
 	 */
-	public function __construct( string $table, string $temporary, string $final_name, int $number, ConstraintNames $names, callable $reference, $columns = null, array $collations = array() ) {
+	public function __construct( string $table, string $temporary, string $final_name, int $number, ConstraintNames $names, callable $reference, $columns = null, array $collations = array(), $server = null ) {
+		$this->server     = $server;
 		$this->table      = $table;
 		$this->temporary  = $temporary;
 		$this->final_name = $final_name;

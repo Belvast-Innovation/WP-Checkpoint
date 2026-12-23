@@ -305,7 +305,7 @@ final class ChunkReader {
 		if ( 'CREATE' === $head ) {
 			$tokens = SqlLexer::tokens( $buffer, 0, $this->eof );
 			$this->single_byte_view( $tokens );
-			$create = CreateTable::read( $buffer, $tokens, $this->target->table );
+			$create = CreateTable::read( $buffer, $tokens, $this->target->table, $this->target->server );
 			$sql    = $create->rewrite( $this->target->temporary, $this->target->final_name, $this->target->number, $this->target->names, $this->target->reference, $this->target->collations );
 
 			$statement              = new Statement( Statement::CREATE, $sql['sql'], $tokens[ count( $tokens ) - 1 ][2] );

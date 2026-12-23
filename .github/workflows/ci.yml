@@ -640,6 +640,7 @@ jobs:
       - run: php tests/Fixtures/Jobs/fence-matrix.php 127.0.0.1 33306 root password
       - run: php tests/Fixtures/Jobs/job-fence-matrix.php 127.0.0.1 33306 root password
       - run: php tests/Fixtures/Restore/collation-matrix.php 127.0.0.1 33306 root password --check
+      - run: php tests/Fixtures/Restore/versioned-comments.php 127.0.0.1 33306 root password
 
   plugin-check:
     name: Plugin Check

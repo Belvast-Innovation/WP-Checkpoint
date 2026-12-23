@@ -30,8 +30,10 @@ defined( 'ABSPATH' ) || exit;
  *   comment to the end of the line; "--" followed by anything else is two
  *   minus signs;
  * - "/*" starts a comment to the next "*" "/"; "/*!" followed by a version
- *   (and MariaDB's "/*M!") is a versioned comment whose content the server
- *   executes, so its content is read as SQL here too.
+ *   (and MariaDB's "/*M!") is a versioned comment whose content a server
+ *   executes or skips by its own kind and version, so its content is read
+ *   as SQL here and its markers are tokens: the caller decides what to make
+ *   of it (CreateTable resolves each one before it judges the statement).
  *
  * Bytes are read one by one, which agrees with the server in UTF-8 and
  * latin1, where no byte of a multibyte character is a quote, a backslash,
@@ -284,7 +286,8 @@ final class SqlLexer {
 			}
 			throw new NeedMoreBytes();
 		}
-		return ord( $buffer[ $pos + 2 ] ) <= 0x20; // A space or a control character, as MySQL's lexer has it.
+		$after = ord( $buffer[ $pos + 2 ] );
+		return $after <= 0x20 || 0x7F === $after; // A space or a control character (DEL is one), as MySQL's lexer has it.
 	}
 
 	/**
