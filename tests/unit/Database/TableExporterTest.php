@@ -642,6 +642,83 @@ final class TableExporterTest extends TestCase {
 	}
 
 	/**
+	 * What SHOW COLUMNS writes in Extra, as observed on MySQL 5.7, 8.0, 8.4 and MariaDB 10.6 to 12
+	 * (tests/Fixtures/Database/column-kinds.php compares the same on the real servers).
+	 *
+	 * @return array<string, array{0: string, 1: bool}>
+	 */
+	public function extras(): array {
+		return array(
+			'nothing'                                  => array( '', false ),
+			'auto_increment'                           => array( 'auto_increment', false ),
+			'a default that is an expression'          => array( 'DEFAULT_GENERATED', false ),
+			'the same, with on update'                 => array( 'DEFAULT_GENERATED on update CURRENT_TIMESTAMP', false ),
+			'on update (MySQL 5.7)'                    => array( 'on update CURRENT_TIMESTAMP', false ),
+			'on update (MariaDB)'                      => array( 'on update current_timestamp()', false ),
+			'invisible'                                => array( 'INVISIBLE', false ),
+			'a default that is an expression, hidden'  => array( 'DEFAULT_GENERATED INVISIBLE', false ),
+			'virtual'                                  => array( 'VIRTUAL GENERATED', true ),
+			'stored'                                   => array( 'STORED GENERATED', true ),
+			'stored, lower case'                       => array( 'stored generated', true ),
+			'stored and invisible'                     => array( 'STORED GENERATED INVISIBLE', true ),
+			'persistent (older MariaDB)'               => array( 'PERSISTENT', true ),
+			'virtual alone (older MariaDB)'            => array( 'VIRTUAL', true ),
+		);
+	}
+
+	/**
+	 * @dataProvider extras
+	 */
+	public function test_a_column_is_generated_only_when_it_is_computed_from_others( string $extra, bool $generated ): void {
+		$this->assertSame( $generated, TableExporter::is_generated( $extra ) );
+	}
+
+	public function test_a_column_whose_default_is_an_expression_is_exported(): void {
+		$db = new FakeConnection();
+		$db->add_table(
+			'wp_log',
+			array( array( 'id', 'int' ), array( 'created', 'timestamp', 'DEFAULT_GENERATED' ), array( 'changed', 'datetime', 'DEFAULT_GENERATED on update CURRENT_TIMESTAMP' ), array( 'twice', 'int', 'STORED GENERATED' ) ),
+			array( 'id', 'created' ),
+			array( array( '1', '2020-01-02 03:04:05', '2021-01-02 03:04:05', '2' ), array( '2', '2020-02-02 03:04:05', null, '4' ) )
+		);
+		list( $state ) = $this->run_all( new TableExporter( $db, $this->dir ), 'wp_log' );
+		$this->assertSame( 2, $state['rows'] );
+		$sql = $this->chunk( 'wp_log', 1 );
+		$this->assertStringContainsString( "INSERT INTO `wp_log` (`id`, `created`, `changed`) VALUES (1,'2020-01-02 03:04:05','2021-01-02 03:04:05'),(2,'2020-02-02 03:04:05',NULL);", $sql, 'the rows keep their own times; the generated column (the control) is left out' );
+		$this->assertStringContainsString( ' ORDER BY `id`, `created`', implode( "\n", $db->log ), 'and the primary key such a column is part of is still the key the table is read by' );
+		$this->assertStringNotContainsString( ' OFFSET ', implode( "\n", $db->log ) );
+	}
+
+	public function test_bit_columns_are_exported_as_the_numbers_their_bits_make(): void {
+		$db = new FakeConnection();
+		// The fake holds a BIT value as the server does, as bytes, and answers "col+0" with their number; a
+		// column read by its name alone comes back as those bytes (what a driver that converts nothing returns).
+		$db->add_table(
+			'wp_flags',
+			array( array( 'id', 'int' ), array( 'on', 'bit(1)' ), array( 'mask', 'bit(8)' ), array( 'wide', 'bit(64)' ), array( 'raw', 'binary(1)' ) ),
+			array( 'id' ),
+			array(
+				array( '1', "\x00", "\x41", "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF", "\x00" ),
+				array( '2', "\x01", "\x30", "\x00\x00\x00\x00\x00\x00\x00\x30", "\x30" ),
+				array( '3', null, null, null, null ),
+			)
+		);
+		list( $state ) = $this->run_all( new TableExporter( $db, $this->dir ), 'wp_flags' );
+		$this->assertSame( 3, $state['rows'] );
+		$this->assertStringContainsString( "INSERT INTO `wp_flags` (`id`, `on`, `mask`, `wide`, `raw`) VALUES (1,0,65,18446744073709551615,X'00'),(2,1,48,48,X'30'),(3,NULL,NULL,NULL,NULL);", $this->chunk( 'wp_flags', 1 ), 'a false flag is 0, not the byte of the character "0"; the binary column (the control) is still bytes' );
+		$this->assertStringContainsString( 'SELECT `id`, (`on`+0), (`mask`+0), (`wide`+0), `raw` FROM `wp_flags`', implode( "\n", $db->log ) );
+	}
+
+	public function test_a_table_whose_primary_key_has_a_bit_column_is_read_without_a_key(): void {
+		$db = new FakeConnection();
+		$db->add_table( 'wp_bk', array( array( 'b', 'bit(8)' ), array( 'v', 'varchar(5)' ) ), array( 'b' ), array( array( "\x02", 'two' ), array( "\x01", 'one' ) ) );
+		$exporter = new TableExporter( $db, $this->dir );
+		$this->assertSame( array(), $exporter->describe( 'wp_bk' )['pk'] );
+		$db->add_table( 'wp_ik', array( array( 'b', 'int' ), array( 'f', 'bit(1)' ) ), array( 'b' ), array() );
+		$this->assertSame( array( 'b' ), $exporter->describe( 'wp_ik' )['pk'], 'the control: a BIT column outside the key changes nothing about the key' );
+	}
+
+	/**
 	 * MAX_ROW_BYTES must be reachable under the baseline: one unit may add
 	 * at most 32 MB, and the largest legal row is held while it is
 	 * fetched, escaped and written. A quoted row and a hex row (a binary
