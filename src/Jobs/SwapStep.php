@@ -11,6 +11,7 @@ use WPCheckpoint\Database\SqlWriter;
 use WPCheckpoint\Database\WpdbConnection;
 use WPCheckpoint\Files\ScanRoots;
 use WPCheckpoint\Restore\DeadlineQueries;
+use WPCheckpoint\Restore\EarlierRename;
 use WPCheckpoint\Restore\ImportSession;
 use WPCheckpoint\Restore\IncomingTables;
 use WPCheckpoint\Restore\Ledger;
@@ -1747,6 +1748,15 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			$context->logger()->info( 'Nothing of the restored site was swapped in: the object cache is not flushed' );
 		} else {
 			$this->flush( $context );
+		}
+		// Listed once more, right before it is recorded: every table is where it was before the swap, by a listing made
+		// now and not by what this run remembers of its own renames. Otherwise nothing is recorded: the next run puts
+		// back what it finds.
+		$now = $this->there( $db, $entries['tables'] );
+		foreach ( $entries['tables'] as $entry ) {
+			if ( array() !== SwapRules::table_back( $entry, $now, $this->stray_table( $context, $entry['live'] ) ) ) {
+				throw new TransientFailure( 'The tables are not all where they were before the swap after they were put back; the restore goes on from what is there.' );
+			}
 		}
 		// Recorded as put back while the file is still held: from here on nothing is renamed, whatever is found later.
 		$out    = ! empty( $cursor['out'] );
@@ -3536,6 +3546,22 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * @throws TransientFailure When the listing could not be read whole.
 	 */
 	private function there( Queries $db, array $entries ): array {
+		// A RENAME whose connection was lost goes on at the server, and until it ends a listing shows the tables as they
+		// were before it (EarlierRename): waited out first, so that what is decided from the listing stays so.
+		try {
+			EarlierRename::wait_out(
+				$db,
+				function ( int $seconds ): void {
+					$this->sleep( $seconds );
+				}
+			);
+		} catch ( TransientFailure $e ) {
+			throw $e;
+		} catch ( NotHere $e ) {
+			throw $e; // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- rethrown unchanged: a run without WordPress leaves the job as it is (Runner).
+		} catch ( \RuntimeException $e ) {
+			throw new TransientFailure( 'Whether an earlier statement is still renaming the restore\'s tables cannot be read now: ' . $e->getMessage() );
+		}
 		$out = array();
 		foreach ( array_chunk( SwapRules::names( $entries ), self::PAGE ) as $names ) {
 			try {

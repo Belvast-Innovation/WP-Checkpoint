@@ -116,6 +116,7 @@ final class WebPathScanTest extends TestCase {
 		'src/Support/Deleter.php:delete_loader_file' => array(),
 		'src/Restore/Loader.php:remove'            => array(),
 		'src/Restore/JobFence.php:within'          => array(),
+		'src/Restore/EarlierRename.php:wait_out'   => array(), // The sleep: SwapStep::there()'s closure (to SwapStep::sleep()).
 		// A closure of its own.
 		'src/Restore/Maintenance.php:check_code'   => array(),
 		// JobStore: what WebJobs::__construct() gives it.

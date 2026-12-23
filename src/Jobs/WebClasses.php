@@ -96,6 +96,7 @@ final class WebClasses {
 		'WPCheckpoint\\Restore\\BackupUnusable',
 		'WPCheckpoint\\Restore\\ChunkReader',
 		'WPCheckpoint\\Restore\\DeadlineQueries',
+		'WPCheckpoint\\Restore\\EarlierRename',
 		'WPCheckpoint\\Restore\\ImportSession',
 		'WPCheckpoint\\Restore\\JobFence',
 		'WPCheckpoint\\Restore\\LedgerOutdated',
