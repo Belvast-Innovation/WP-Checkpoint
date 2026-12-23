@@ -165,7 +165,7 @@ final class JobRepository implements RunnerRepository {
 
 	/**
 	 * The writes and the read of a job's row a run makes (JobStore), through wpdb, with what in them depends on
-	 * WordPress: wp_json_encode(), this repository's redactor and clock, the progress message fitted to its column,
+	 * WordPress: this repository's redactor and clock, the progress message fitted to its column,
 	 * the secrets check, whether the uninstall fence's table is there. Made for each call: the table names follow
 	 * $wpdb->base_prefix as it is now.
 	 *
@@ -177,7 +177,7 @@ final class JobRepository implements RunnerRepository {
 			self::table(),
 			UninstallFence::name(),
 			array( $this, 'now' ),
-			'wp_json_encode',
+			array( PlainJson::class, 'encode' ), // Throws where wp_json_encode() would rewrite the value and write something else.
 			array( $this->redactor, 'redact' ),
 			static function ( string $message ): string {
 				return self::fit_message( $message );

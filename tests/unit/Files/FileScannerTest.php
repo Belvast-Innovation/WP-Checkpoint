@@ -209,6 +209,132 @@ final class FileScannerTest extends TestCase {
 		$this->assertContains( 'wp-content/uploads/deep/' . str_repeat( 'd/', 60 ) . 'leaf.txt', $this->paths( $straight ) );
 	}
 
+	/**
+	 * The state is stored as JSON between units, and JSON holds valid UTF-8 only. Names a directory lists that are
+	 * not: the state after every unit is one JSON holds as it is (encoded with JSON_THROW_ON_ERROR here), and a scan
+	 * resumed from it after each entry lists what an uninterrupted one does, each file once.
+	 */
+	public function test_a_scan_resumed_after_a_name_that_is_not_utf8_goes_on_at_the_next_entry(): void {
+		$bad = array( "b\xff.txt", "B\xff.txt", "m\xe9t\xe9", "z\x80" );
+		foreach ( array( 'a.txt', $bad[0], $bad[1], 'c.txt', 'k.txt', 'n.txt', 'y.txt' ) as $name ) {
+			$this->put( 'u/' . $name );
+		}
+		$this->put( 'u/' . $bad[2] . '/inside.txt' );
+		$this->put( 'u/' . $bad[3] );
+		$this->put( 'u/sub/' . $bad[0] );
+		$this->put( 'u/sub/after.txt' );
+		$this->put( 'u/zz/last.txt' );
+		if ( array() !== array_diff( $bad, (array) scandir( $this->root . '/u' ) ) ) {
+			$this->markTestSkipped( 'The file system keeps no name that is not UTF-8 (Windows).' );
+		}
+		$roots   = array( array( 'group' => 'uploads', 'path' => $this->root . '/u', 'prefix' => 'wp-content/uploads' ) );
+		$options = array( 'unit_entries' => 1 );
+		$scanner = new FileScanner( $roots, new Exclusions( array(), array() ), PHP_INT_SIZE, Manifest::DEFAULT_CHUNK, $options );
+		$lines   = array();
+		$state   = FileScanner::initial_state();
+		$hex     = 0;
+		$plain   = 0;
+		for ( $units = 0; empty( $state['done'] ); $units++ ) {
+			$this->assertLessThan( 1000, $units, 'the scan ends' );
+			$state = $scanner->scan_unit(
+				$state,
+				static function ( array $line ) use ( &$lines ): void {
+					$lines[] = $line['p'];
+				}
+			);
+			foreach ( $state['stack'] as $frame ) {
+				if ( isset( $frame[ FileScanner::AFTER_HEX ] ) ) {
+					++$hex;
+					$this->assertContains( hex2bin( $frame[ FileScanner::AFTER_HEX ] ), $bad );
+					$this->assertSame( '?', $frame['after'] );
+				} elseif ( '' !== $frame['after'] ) {
+					++$plain;
+					$this->assertNotContains( $frame['after'], $bad, 'a name JSON holds is kept as it was before' );
+				}
+			}
+			// As the job's row holds it: read back by another process, which has only this.
+			$state   = json_decode( json_encode( $state, JSON_THROW_ON_ERROR ), true, 512, JSON_THROW_ON_ERROR );
+			$scanner = new FileScanner( $roots, new Exclusions( array(), array() ), PHP_INT_SIZE, Manifest::DEFAULT_CHUNK, $options );
+		}
+		$expected = array(
+			'wp-content/uploads/a.txt',
+			'wp-content/uploads/c.txt',
+			'wp-content/uploads/k.txt',
+			'wp-content/uploads/n.txt',
+			'wp-content/uploads/sub/after.txt',
+			'wp-content/uploads/y.txt',
+			'wp-content/uploads/zz/last.txt',
+		);
+		$this->assertSame( $expected, $lines, 'every file an archive can hold, once, in order' );
+		$this->assertGreaterThanOrEqual( 5, $hex, 'the control: the scan stood at names that are not UTF-8' );
+		$this->assertGreaterThanOrEqual( 7, $plain, 'the control: and at names that are' );
+		$this->assertSame( 5, $state['counts']['bad_names'] );
+		$this->assertSame( 1, $state['counts']['collisions'], 'the control: two of the names collide, and the warning names them' );
+		$this->assertStringContainsString( "[B\u{FFFD}.txt, b\u{FFFD}.txt]", implode( "\n", $state['warnings'] ) );
+
+		// Uninterrupted, the same.
+		list( $straight ) = $this->run_all( new FileScanner( $roots, new Exclusions( array(), array() ) ) );
+		$this->assertSame( $expected, $this->paths( $straight ) );
+	}
+
+	/**
+	 * A position that cannot be read back stops the scan: it never goes back to the directory's first entry.
+	 *
+	 * @dataProvider positions_not_to_be_read
+	 *
+	 * @param mixed $hex What the frame holds.
+	 */
+	public function test_a_position_that_cannot_be_read_back_stops_the_scan( $hex ): void {
+		$this->put( 'u/a.txt' );
+		$this->put( 'u/b.txt' );
+		$scanner        = new FileScanner( array( array( 'group' => 'uploads', 'path' => $this->root . '/u', 'prefix' => 'wp-content/uploads' ) ), new Exclusions( array(), array() ) );
+		$state          = FileScanner::initial_state();
+		$state['stack'] = array(
+			array(
+				'dir'                  => '',
+				'after'                => '?',
+				FileScanner::AFTER_HEX => $hex,
+			),
+		);
+		$lines = array();
+		try {
+			$scanner->scan_unit(
+				$state,
+				static function ( array $line ) use ( &$lines ): void {
+					$lines[] = $line['p'];
+				}
+			);
+			$this->fail( 'the scan went on' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'The file scan cannot read back where it was in a directory.', $e->getMessage() );
+		}
+		$this->assertSame( array(), $lines, 'nothing was listed a second time' );
+
+		// The control: a position that reads back goes on after it.
+		$state['stack'][0][ FileScanner::AFTER_HEX ] = bin2hex( 'a.txt' );
+		$scanner->scan_unit(
+			$state,
+			static function ( array $line ) use ( &$lines ): void {
+				$lines[] = $line['p'];
+			}
+		);
+		$this->assertSame( array( 'wp-content/uploads/b.txt' ), $lines );
+	}
+
+	/**
+	 * @return array<string, array{0: mixed}>
+	 */
+	public static function positions_not_to_be_read(): array {
+		return array(
+			'empty'         => array( '' ),
+			'not hex'       => array( 'zz' ),
+			'half a byte'   => array( '616' ),
+			'upper case'    => array( '6A' ),
+			'not a string'  => array( 97 ),
+			'a line after'  => array( "61\n" ),
+		);
+	}
+
 	public function test_links_special_files_bad_names_and_excluded_paths_are_skipped_and_counted(): void {
 		if ( 'Windows' === PHP_OS_FAMILY ) {
 			$this->markTestSkipped( 'symlinks need privileges on Windows' );

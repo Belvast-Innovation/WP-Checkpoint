@@ -74,6 +74,11 @@ final class FileScanner {
 	const MAX_LISTED = 50;
 
 	/**
+	 * A frame's key for the name it was last at when that name is not valid UTF-8: its bytes in hex (at()).
+	 */
+	const AFTER_HEX = 'after_hex';
+
+	/**
 	 * Directory names whose subtree is summed up (lists.heavy) so the
 	 * pre-flight can offer to leave them out: build and version-control
 	 * trees that are never needed to restore a site. Nested ones count
@@ -377,7 +382,8 @@ final class FileScanner {
 				$state['group_states'][ $root['group'] ] = ScanRoots::LISTED;
 				$state['root_entries'][ $root['group'] ] = max( count( $names ), (int) ( $state['root_entries'][ $root['group'] ] ?? 0 ) );
 			}
-			if ( '' === $frame['after'] ) {
+			$after = self::position( $frame );
+			if ( '' === $after ) {
 				++$state['counts']['directories'];
 				foreach ( PathKey::collisions( $names ) as $group ) {
 					++$state['counts']['collisions'];
@@ -386,11 +392,12 @@ final class FileScanner {
 			}
 			$entered = false;
 			foreach ( $names as $name ) {
-				if ( '' !== $frame['after'] && strcmp( $name, $frame['after'] ) <= 0 ) {
+				if ( '' !== $after && strcmp( $name, $after ) <= 0 ) {
 					continue;
 				}
 				++$handled;
-				$frame['after']                                 = $name;
+				$after = $name;
+				$frame = self::at( $frame, $name );
 				$state['stack'][ count( $state['stack'] ) - 1 ] = $frame;
 				$rel = '' === $frame['dir'] ? $name : $frame['dir'] . '/' . $name;
 				$sub = $this->enter( $state, $root, $rel, $abs . '/' . $name, $emit, isset( $frame['heavy'] ) ? (string) $frame['heavy'] : '' );
@@ -702,6 +709,46 @@ final class FileScanner {
 	}
 
 	/**
+	 * The name a frame was last at, as the directory listed it ('' before the first).
+	 *
+	 * @param array<string, mixed> $frame Frame.
+	 * @return string
+	 * @throws \RuntimeException When the frame's position cannot be read back.
+	 */
+	private static function position( array $frame ): string {
+		if ( ! isset( $frame[ self::AFTER_HEX ] ) ) {
+			return (string) $frame['after'];
+		}
+		$hex = $frame[ self::AFTER_HEX ];
+		$raw = is_string( $hex ) && '' !== $hex && 1 === preg_match( '/\A(?:[0-9a-f]{2})+\z/', $hex ) ? hex2bin( $hex ) : false;
+		if ( ! is_string( $raw ) ) {
+			// Never back to the directory's start: that lists every entry before it a second time.
+			throw new \RuntimeException( 'The file scan cannot read back where it was in a directory.' );
+		}
+		return $raw;
+	}
+
+	/**
+	 * A frame at a name. The state is stored as JSON, which holds valid UTF-8 only: a name that is not is kept as its
+	 * bytes in hex (AFTER_HEX), and 'after' is then a mark that only says the frame is past its first entry. A name
+	 * that is valid UTF-8 is kept as before.
+	 *
+	 * @param array<string, mixed> $frame Frame.
+	 * @param string               $name  Entry name, as listed.
+	 * @return array<string, mixed>
+	 */
+	private static function at( array $frame, string $name ): array {
+		unset( $frame[ self::AFTER_HEX ] );
+		if ( false !== json_encode( $name ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- asks only whether JSON can hold the name as it is.
+			$frame['after'] = $name;
+			return $frame;
+		}
+		$frame['after']           = '?';
+		$frame[ self::AFTER_HEX ] = bin2hex( $name );
+		return $frame;
+	}
+
+	/**
 	 * Entry names of a directory in a stable order, or null when it cannot be listed.
 	 *
 	 * The order must be identical on every listing, on every PHP version and
@@ -860,7 +907,8 @@ final class FileScanner {
 		}
 		// What happened to a whole root (at most one text per root) is never crowded out by per-entry warnings.
 		if ( $always || count( $state['warnings'] ) < self::MAX_LISTED ) {
-			$state['warnings'][] = $text;
+			// Names as a directory lists them can be in a text (names that collide, a pattern): the state holds valid UTF-8 only.
+			$state['warnings'][] = Utf8::scrub( $text );
 		}
 	}
 }
