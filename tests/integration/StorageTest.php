@@ -228,6 +228,57 @@ final class StorageTest extends WP_UnitTestCase {
 		$this->assertFileExists( $this->fake_root . '/victim/keep.txt' );
 	}
 
+	/**
+	 * An uninstall that stops part of the way leaves the directory closed to requests and its own.
+	 *
+	 * @dataProvider stops
+	 */
+	public function test_an_uninstall_stopped_part_of_the_way_keeps_the_protection_and_the_marker_and_the_next_one_finishes( int $stop_at ): void {
+		$dirs = new Directories( $this->cli_context() );
+		$base = $dirs->base();
+		file_put_contents( $base . '/backups/b.wpcheckpoint.zip', 'x' );
+		file_put_contents( $base . '/logs/a.log', 'x' );
+		$this->assertFileExists( $base . '/.htaccess' );
+		$this->assertFileExists( $base . '/index.php' );
+		$this->assertFileExists( $base . '/' . OwnerMarker::FILENAME );
+
+		$calls   = 0;
+		$stopped = false;
+		try {
+			Uninstaller::delete_storage(
+				static function () use ( &$calls, $stop_at ): void {
+					if ( ++$calls === $stop_at ) {
+						throw new \RuntimeException( 'stopped here' );
+					}
+				}
+			);
+		} catch ( \RuntimeException $e ) {
+			$stopped = true;
+		}
+
+		$this->assertTrue( $stopped, 'the uninstall was stopped (the deletions are counted, so the stop is reached)' );
+		$this->assertDirectoryExists( $base );
+		$left = array_values( array_diff( scandir( $base ), array( '.', '..', 'index.php', '.htaccess', OwnerMarker::FILENAME ) ) );
+		if ( array() !== $left ) {
+			$this->assertFileExists( $base . '/.htaccess', 'what is left is still closed to requests' );
+			$this->assertFileExists( $base . '/index.php' );
+		}
+		$this->assertFileExists( $base . '/' . OwnerMarker::FILENAME, 'and the directory is still this installation\'s' );
+
+		$result = Uninstaller::delete_storage();
+
+		$this->assertSame( array(), $result['failed'] );
+		$this->assertDirectoryDoesNotExist( $base, 'the next uninstall finishes' );
+	}
+
+	public function stops(): array {
+		return array(
+			'at the first deletion'  => array( 1 ),
+			'at the second deletion' => array( 2 ),
+			'at the fourth deletion' => array( 4 ),
+		);
+	}
+
 	public function test_custom_directory_keeps_the_directory_itself_on_uninstall(): void {
 		$custom = $this->fake_root . '/custom-storage';
 		$dirs   = new Directories( $this->cli_context( array( 'custom_dir' => $custom ) ) );
