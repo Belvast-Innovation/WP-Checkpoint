@@ -707,6 +707,12 @@ final class TableExporterTest extends TestCase {
 		$this->assertSame( 3, $state['rows'] );
 		$this->assertStringContainsString( "INSERT INTO `wp_flags` (`id`, `on`, `mask`, `wide`, `raw`) VALUES (1,0,65,18446744073709551615,X'00'),(2,1,48,48,X'30'),(3,NULL,NULL,NULL,NULL);", $this->chunk( 'wp_flags', 1 ), 'a false flag is 0, not the byte of the character "0"; the binary column (the control) is still bytes' );
 		$this->assertStringContainsString( 'SELECT `id`, (`on`+0), (`mask`+0), (`wide`+0), `raw` FROM `wp_flags`', implode( "\n", $db->log ) );
+		// The estimate is made from the column's bytes (1 to 8) and must bound the digits written for them.
+		$digits = array( 1 => 3, 2 => 5, 3 => 8, 4 => 10, 5 => 13, 6 => 15, 7 => 17, 8 => 20 );
+		foreach ( $digits as $bytes => $most ) {
+			$this->assertGreaterThanOrEqual( $most, TableExporter::estimate_row_bytes( array( $bytes ), array( 'bit' ), false ) - TableExporter::ESTIMATE_ROW_BYTES, $bytes . ' bytes' );
+		}
+		$this->assertLessThan( 20, TableExporter::estimate_row_bytes( array( 8 ), array( 'text' ), false ) - TableExporter::ESTIMATE_ROW_BYTES, 'the control: the ratio of text would not bound them' );
 	}
 
 	public function test_a_table_whose_primary_key_has_a_bit_column_is_read_without_a_key(): void {
