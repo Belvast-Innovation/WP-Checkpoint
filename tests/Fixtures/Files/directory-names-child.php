@@ -42,6 +42,10 @@ if ( 'synthetic' === ( $argv[3] ?? '' ) ) {
 	$length  = max( 5, (int) ( $argv[5] ?? 8 ) );
 	$divisor = max( 1, (int) ( $argv[6] ?? 1 ) );
 	$looked  = $count - ( $count % DirectoryNames::CHECK_EVERY );
+	if ( $looked < 1 ) {
+		echo "no look: fewer names than one look\n"; // No limit would be set: it would fit whatever the rule.
+		exit( 3 );
+	}
 	$names   = array();
 	for ( $i = $count - 1; $i >= 0; $i-- ) {
 		$names[] = str_pad( dechex( $i ), $length, '0', STR_PAD_LEFT ); // Not sprintf(): its strings keep a larger allocation than a name read has.

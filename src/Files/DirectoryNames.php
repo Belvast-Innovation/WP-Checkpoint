@@ -39,7 +39,8 @@ final class DirectoryNames {
 	const CHECK_EVERY = 1024;
 
 	/**
-	 * What the sort and the map of the names' keys take for one entry, in bytes, beside its name.
+	 * What one entry takes after a look, in bytes, beside its name: the list of names growing, and the map of the
+	 * names' keys.
 	 */
 	const ENTRY_BYTES = 640;
 
@@ -52,7 +53,10 @@ final class DirectoryNames {
 	 * What must be free once names are read, for them to be sorted and compared: ENTRY_BYTES an entry, twice the
 	 * bytes of the names (their keys, and a margin), and HEADROOM. Held by a test that runs the sort and the
 	 * comparison under exactly this without the headroom, for counts one past a power of two as well (there the
-	 * list of names and the map both double, the old and the new held at once), on each PHP the tests run on.
+	 * list of names and the map both double, the old and the new held at once), on each PHP the tests run on (to
+	 * within the 2 MiB pieces PHP takes memory in). Not covered: names whose key (PathKey::of()) is more than
+	 * about twice as long as the name, as some non-ASCII names' are; a directory of almost only those may still
+	 * need more than this.
 	 *
 	 * @param int $count Names read.
 	 * @param int $bytes The bytes of the names.
