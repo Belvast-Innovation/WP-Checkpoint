@@ -63,7 +63,8 @@ jobs:
       - run: composer install --no-interaction --no-progress --prefer-dist
       - run: php vendor/bin/phpunit --testsuite unit-windows-${{ matrix.part }} --log-junit ${{ runner.temp }}/junit-unit-windows-${{ matrix.part }}.xml
 
-      # Each test's time on Windows: what the split into parts is based on.
+      # Each test's result and time on Windows: what the check of the tests only Windows runs reads (the job below),
+      # and what the split into parts is based on.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -72,7 +73,9 @@ jobs:
           if-no-files-found: ignore
 
   unit-windows:
-    # The check the main branch requires: passes only when every part passed.
+    # The check the main branch requires: passes only when every part passed, and the tests only Windows runs have a
+    # result in the parts' junit files that is not a skip (tests/Fixtures/WindowsOnly.php): a part that passes says
+    # nothing of a test that skipped.
     name: Unit (Windows, PHP 8.3)
     runs-on: ubuntu-latest
     needs: unit-windows-part
@@ -82,6 +85,21 @@ jobs:
         env:
           RESULT: ${{ needs.unit-windows-part.result }}
         run: test "$RESULT" = success
+
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: junit-unit-windows-*
+          path: ${{ runner.temp }}/junit-unit-windows
+
+      - name: The tests only Windows runs did run
+        run: php tests/Fixtures/windows-only-check.php "${{ runner.temp }}/junit-unit-windows"
 
   extractors:
     # Other people's tools must read what the plugin writes (names, content, modes): only real readers can tell.
