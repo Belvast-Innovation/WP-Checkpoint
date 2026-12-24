@@ -14,6 +14,7 @@ use WPCheckpoint\Support\FileStreamer;
 use WPCheckpoint\Support\Guard;
 use WPCheckpoint\Support\Paths;
 use WPCheckpoint\Support\HostFunctions;
+use WPCheckpoint\Support\OutputBuffers;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -106,7 +107,13 @@ final class DownloadHandler {
 		$range    = isset( $_SERVER['HTTP_RANGE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_RANGE'] ) ) : null;
 		$if_range = isset( $_SERVER['HTTP_IF_RANGE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_IF_RANGE'] ) ) : null;
 
-		$this->prepare_output();
+		if ( ! $this->prepare_output() ) {
+			// Sent through that buffer, the whole file would be held in memory first.
+			$this->send_header( 'Content-Type: text/plain; charset=utf-8', 500 );
+			$this->send_header( 'X-Content-Type-Options: nosniff', null );
+			fwrite( fopen( 'php://output', 'wb' ), 'The download cannot be sent: something on this site (a plugin, the theme or the server\'s settings) holds the page\'s output in a buffer that cannot be removed.' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen,WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- response body, fixed text.
+			exit;
+		}
 		$this->handle( $file, $method, $range, $if_range, array( $this, 'send_header' ), fopen( 'php://output', 'wb' ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming to the client.
 		exit;
 	}
@@ -227,16 +234,15 @@ final class DownloadHandler {
 	/**
 	 * Make the process suitable for streaming a large file.
 	 *
-	 * @return void
+	 * @return bool Whether no output buffer is left; false when one cannot be removed (OutputBuffers::drop()).
 	 */
-	private function prepare_output(): void {
+	private function prepare_output(): bool {
 		// Output compression corrupts Content-Length and Range responses; both calls may be disallowed by the host.
 		HostFunctions::ini_set( 'zlib.output_compression', '0' );
 		HostFunctions::apache_setenv( 'no-gzip', '1' );
 		HostFunctions::set_time_limit( 0 );
-		while ( ob_get_level() > 0 ) {
-			ob_end_clean();
-		}
+		$dropped = OutputBuffers::drop();
 		nocache_headers();
+		return $dropped;
 	}
 }

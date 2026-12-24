@@ -116,6 +116,32 @@ final class StorageTest extends WP_UnitTestCase {
 		$this->assertFalse( $dirs->state()['provisional'], 'a formal choice, even though it fell back' );
 	}
 
+	public function test_a_document_root_that_does_not_resolve_is_not_taken_for_one_the_parent_is_outside_of(): void {
+		$abspath = $this->fake_root . '/htdocs/wp/';
+		$missing = $this->fake_root . '/no-such-root';
+		$context = array( 'abspath' => $abspath, 'document_root' => $missing, 'is_web_request' => true );
+		$this->assertFalse( realpath( $missing ) );
+		$dirs = new Directories( $context );
+		$base = $dirs->base();
+
+		$this->assertStringStartsWith( WP_CONTENT_DIR . '/wp-checkpoint-', $base, $dirs->last_error() );
+		$this->assertSame( Directories::SOURCE_CONTENT, $dirs->state()['source'] );
+		$this->assertTrue( $dirs->state()['provisional'], 'nothing was learnt about the root: the choice is still to be made' );
+		$this->assertSame( array(), glob( $this->fake_root . '/htdocs/wp-checkpoint-*' ) ?: array(), 'nothing was made next to WordPress' );
+
+		// Another request that cannot resolve it leaves the choice where it is.
+		$again = new Directories( $context );
+		$this->assertSame( $base, $again->base() );
+		$this->assertSame( Directories::SOURCE_CONTENT, $again->state()['source'] );
+		$this->assertTrue( $again->state()['provisional'] );
+		$this->assertSame( array(), glob( $this->fake_root . '/htdocs/wp-checkpoint-*' ) ?: array() );
+
+		// The control: a request whose root resolves, with WordPress's parent outside it, makes the choice.
+		$web = new Directories( array( 'abspath' => $abspath, 'document_root' => $this->fake_root . '/htdocs/wp', 'is_web_request' => true ) );
+		$this->assertStringStartsWith( $this->fake_root . '/htdocs/wp-checkpoint-', $web->base() );
+		$this->assertSame( Directories::SOURCE_OUTSIDE, $web->state()['source'] );
+	}
+
 	public function test_provisional_choice_migrates_on_the_next_web_request_while_empty(): void {
 		$cli  = new Directories( $this->cli_context( array( 'abspath' => $this->fake_root . '/htdocs/wp/' ) ) );
 		$old  = $cli->base();
@@ -226,6 +252,57 @@ final class StorageTest extends WP_UnitTestCase {
 		$this->assertSame( array(), $result['failed'] );
 		$this->assertDirectoryDoesNotExist( $base );
 		$this->assertFileExists( $this->fake_root . '/victim/keep.txt' );
+	}
+
+	/**
+	 * An uninstall that stops part of the way leaves the directory closed to requests and its own.
+	 *
+	 * @dataProvider stops
+	 */
+	public function test_an_uninstall_stopped_part_of_the_way_keeps_the_protection_and_the_marker_and_the_next_one_finishes( int $stop_at ): void {
+		$dirs = new Directories( $this->cli_context() );
+		$base = $dirs->base();
+		file_put_contents( $base . '/backups/b.wpcheckpoint.zip', 'x' );
+		file_put_contents( $base . '/logs/a.log', 'x' );
+		$this->assertFileExists( $base . '/.htaccess' );
+		$this->assertFileExists( $base . '/index.php' );
+		$this->assertFileExists( $base . '/' . OwnerMarker::FILENAME );
+
+		$calls   = 0;
+		$stopped = false;
+		try {
+			Uninstaller::delete_storage(
+				static function () use ( &$calls, $stop_at ): void {
+					if ( ++$calls === $stop_at ) {
+						throw new \RuntimeException( 'stopped here' );
+					}
+				}
+			);
+		} catch ( \RuntimeException $e ) {
+			$stopped = true;
+		}
+
+		$this->assertTrue( $stopped, 'the uninstall was stopped (the deletions are counted, so the stop is reached)' );
+		$this->assertDirectoryExists( $base );
+		$left = array_values( array_diff( scandir( $base ), array( '.', '..', 'index.php', '.htaccess', OwnerMarker::FILENAME ) ) );
+		if ( array() !== $left ) {
+			$this->assertFileExists( $base . '/.htaccess', 'what is left is still closed to requests' );
+			$this->assertFileExists( $base . '/index.php' );
+		}
+		$this->assertFileExists( $base . '/' . OwnerMarker::FILENAME, 'and the directory is still this installation\'s' );
+
+		$result = Uninstaller::delete_storage();
+
+		$this->assertSame( array(), $result['failed'] );
+		$this->assertDirectoryDoesNotExist( $base, 'the next uninstall finishes' );
+	}
+
+	public function stops(): array {
+		return array(
+			'at the first deletion'  => array( 1 ),
+			'at the second deletion' => array( 2 ),
+			'at the fourth deletion' => array( 4 ),
+		);
 	}
 
 	public function test_custom_directory_keeps_the_directory_itself_on_uninstall(): void {

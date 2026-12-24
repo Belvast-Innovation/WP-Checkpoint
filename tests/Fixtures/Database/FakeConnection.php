@@ -346,6 +346,8 @@ final class FakeConnection implements Connection {
 			foreach ( explode( ', ', $list ) as $term ) {
 				if ( 1 === preg_match( '/\ALENGTH\(`(.+)`\)\z/', $term, $mm ) ) {
 					$terms[] = array( 'len', $mm[1] );
+				} elseif ( 1 === preg_match( '/\A\(`(.+)`\+0\)\z/', $term, $mm ) ) {
+					$terms[] = array( 'num', $mm[1] ); // A BIT column's bytes as the number they make.
 				} elseif ( 1 === preg_match( '/\A`(.+)`\z/', $term, $mm ) ) {
 					$terms[] = array( 'col', $mm[1] );
 				} else {
@@ -361,7 +363,24 @@ final class FakeConnection implements Connection {
 				if ( false === $at ) {
 					throw new \RuntimeException( 'No such column in the fake table: ' . $term[1] );
 				}
-				$value       = $row[ $at ];
+				$value = $row[ $at ];
+				if ( 'num' === $term[0] && null !== $value ) {
+					// Decimal digits, least significant first, times 256 plus the next byte (no extension needed).
+					$digits = array( 0 );
+					foreach ( '' === (string) $value ? array() : str_split( (string) $value ) as $byte ) {
+						$carry = ord( $byte );
+						foreach ( $digits as $i => $digit ) {
+							$carry       += $digit * 256;
+							$digits[ $i ] = $carry % 10;
+							$carry        = intdiv( $carry, 10 );
+						}
+						while ( $carry > 0 ) {
+							$digits[] = $carry % 10;
+							$carry    = intdiv( $carry, 10 );
+						}
+					}
+					$value = implode( '', array_reverse( $digits ) );
+				}
 				$projected[] = 'len' === $term[0] ? ( null === $value ? null : (string) strlen( (string) $value ) ) : $value;
 			}
 			$out[] = $projected;

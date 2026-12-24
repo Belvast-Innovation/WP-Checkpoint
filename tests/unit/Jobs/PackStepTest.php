@@ -240,6 +240,31 @@ final class PackStepTest extends TestCase {
 		$this->assertSame( array( 'files/wp-content/uploads/a.txt', 'files/wp-content/uploads/big.bin', 'files/wp-content/uploads/2/node_modules/keep.js', 'files/wp-content/uploads/grew.txt' ), $this->entry_names(), 'the volumes hold exactly the packed entries, in order; the last volume stays open for the manifest step' );
 	}
 
+	/**
+	 * A file system may say a time before 1970, which an index line does not hold: the file is packed and its line
+	 * says the nearest time the format holds (IndexLine::time()). The control: a file of an ordinary time keeps it.
+	 */
+	public function test_a_file_whose_time_is_before_1970_is_packed_with_the_nearest_time_the_index_holds(): void {
+		$old   = $this->file( 'old.txt', 100 );
+		$plain = $this->file( 'plain.txt', 100, 2 );
+		touch( $this->site . '/old.txt', 0 );
+		touch( $this->site . '/plain.txt', 1700000000 );
+		$this->index( array( $old, $plain ) ); // As the scan lists them: its lines hold times the format takes.
+		touch( $this->site . '/old.txt', -86400 );
+		clearstatcache();
+		if ( -86400 !== filemtime( $this->site . '/old.txt' ) ) {
+			$this->markTestSkipped( 'this file system does not keep a time before 1970' );
+		}
+
+		list( $result ) = $this->drive( $this->step() );
+
+		$this->assertSame( StepResult::DONE, $result->kind );
+		$packed = $this->packed();
+		$this->assertSame( array( $old, $plain ), array_column( $packed, 'p' ) );
+		$this->assertSame( 0, $packed[0]['m'] );
+		$this->assertSame( 1700000000, $packed[1]['m'] );
+	}
+
 	public function test_committed_lengths_are_cut_back_together_and_a_shorter_file_fails_closed(): void {
 		$this->index( array( $this->file( 'one.bin', 2 * self::CHUNK + 10, 3 ), $this->file( 'two.bin', 100, 4 ) ) );
 		// A reference run in a second work directory with the same files.

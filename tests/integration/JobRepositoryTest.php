@@ -231,6 +231,23 @@ final class JobRepositoryTest extends WP_UnitTestCase {
 		$this->assertSame( array( 'offset' => 1 ), $this->repo->find( $job->id )->cursor );
 	}
 
+	public function test_a_cursor_json_cannot_hold_is_refused_by_the_repository_and_the_row_keeps_the_one_it_had(): void {
+		$job  = $this->repo->create( 'export' );
+		$held = $this->repo->acquire( $job->id, 100 );
+		// The control: a cursor JSON holds is written.
+		$this->repo->save_progress( $held['job'], $held['token'], 'db', array( 'name' => 'plain.txt' ), 10 );
+		$this->assertSame( array( 'name' => 'plain.txt' ), $this->repo->find( $job->id )->cursor );
+
+		$thrown = null;
+		try {
+			$this->repo->save_progress( $held['job'], $held['token'], 'db', array( 'name' => "bad\xff.txt" ), 20 );
+		} catch ( \JsonException $e ) {
+			$thrown = $e;
+		}
+		$this->assertNotNull( $thrown, 'the repository writes no other value in its place' );
+		$this->assertSame( array( 'name' => 'plain.txt' ), $this->repo->find( $job->id )->cursor );
+	}
+
 	public function test_expired_lock_can_be_taken_over_and_the_old_holder_is_fenced_off(): void {
 		$job   = $this->repo->create( 'export' );
 		$first = $this->repo->acquire( $job->id, 100 );
@@ -404,6 +421,36 @@ final class JobRepositoryTest extends WP_UnitTestCase {
 		$this->assertFileDoesNotExist( LockFile::path( $this->base, $job->id ) );
 		$this->assertSame( Job::FAILED, $this->repo->find( $never->id )->status );
 		$this->assertStringContainsString( 'Queued for 24 hours without starting', $this->repo->find( $never->id )->last_error );
+	}
+
+	/**
+	 * A retry is a decision to go on: the 24 hours without progress are counted from it, so a job retried a day or more
+	 * after it failed is not given up before it runs. The control: left alone for 24 hours after the retry, it is.
+	 */
+	public function test_a_job_retried_long_after_it_failed_is_not_given_up_as_stalled_before_it_runs(): void {
+		$job  = $this->repo->create( 'export' );
+		$held = $this->repo->acquire( $job->id );
+		$this->repo->save_progress( $held['job'], $held['token'], 's', array( 'at' => 1 ), 1 );
+		$this->repo->transition( $held['job'], Job::FAILED, 'It failed.', $held['token'] );
+		$failed_at = (int) $this->now;
+
+		$this->now += JobRepository::STALL_SECONDS + 3600;
+		$failed     = $this->repo->find( $job->id );
+		$this->assertSame( Job::FAILED, $failed->status );
+		$this->assertLessThan( (int) $this->now - JobRepository::STALL_SECONDS, max( $failed->progress_at, $failed->created_at ), 'the control: its last progress is more than 24 hours old' );
+		$queued = $this->repo->transition( $failed, Job::QUEUED );
+		$this->assertSame( (int) $this->now, $queued->progress_at, 'the object the retry returns' );
+		$this->assertSame( (int) $this->now, $this->repo->find( $job->id )->progress_at, 'and the row read back say the same' );
+		$this->assertGreaterThan( $failed_at, $queued->progress_at );
+
+		$this->repo->reap();
+		$this->assertSame( Job::QUEUED, $this->repo->find( $job->id )->status, 'not given up before it ran' );
+
+		$this->now += JobRepository::STALL_SECONDS + 1;
+		$this->repo->reap();
+		$after = $this->repo->find( $job->id );
+		$this->assertSame( Job::FAILED, $after->status, 'the control: the rule still ends a retry nothing runs' );
+		$this->assertStringContainsString( 'No progress for 24 hours', $after->last_error );
 	}
 
 	public function test_a_locked_job_is_never_treated_as_stalled(): void {

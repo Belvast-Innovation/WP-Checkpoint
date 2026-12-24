@@ -380,7 +380,7 @@ final class FileScanStep implements Step {
 		$dirs             = null === $this->directories ? ScanRoots::directories() : (array) call_user_func( $this->directories );
 		$storage          = $context->storage_path();
 		$record           = isset( $cursor['roots'] ) && is_array( $cursor['roots'] ) ? $cursor['roots'] : null;
-		$held             = null === $record ? array() : array_map( 'strval', (array) ( $record['held'] ?? array() ) );
+		$held             = null === $record ? array() : self::as_bytes( (array) ( $record['held'] ?? array() ) );
 		$now              = self::resolution( $dirs, $groups, $storage, $held );
 		$started          = isset( $cursor['scan'] ) && is_array( $cursor['scan'] );
 		$rescans          = null === $record ? 0 : (int) ( $record['rescans'] ?? 0 );
@@ -423,7 +423,7 @@ final class FileScanStep implements Step {
 					$context->checkpoint( array( 'roots' => $this->record ), 0, $this->message( FileScanner::initial_state() ) );
 					throw new Stopped( ReviewStep::kept_changing_stop( $changed, $whole ), array( 'unread_roots' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- names content groups only; the runner stores it through the redactor and the presenter cleans it before display.
 				}
-				$paths = (array) ( $record['paths'] ?? array() );
+				$paths = self::as_bytes( (array) ( $record['paths'] ?? array() ) );
 				foreach ( $changed as $group ) {
 					$held[ $group ] = (string) ( $paths[ $group ] ?? ( $dirs[ $group ] ?? '' ) );
 				}
@@ -492,11 +492,50 @@ final class FileScanStep implements Step {
 		$this->record = array(
 			'whole'      => $now['signature']['whole'],
 			'groups'     => $now['signature']['groups'],
-			'paths'      => $paths,
-			'held'       => $held,
+			'paths'      => self::as_stored( $paths ),
+			'held'       => self::as_stored( $held ),
 			'held_whole' => $this->held_whole,
 			'rescans'    => $rescans,
 		);
+	}
+
+	/**
+	 * Paths as the record holds them. The cursor is stored as JSON, which holds valid UTF-8 only, and a server path
+	 * need not be: one that is not is kept as its bytes in hex ({"hex": …}); one that is, as before.
+	 *
+	 * @param array<string, string> $paths Group => path.
+	 * @return array<string, string|array{hex: string}>
+	 */
+	private static function as_stored( array $paths ): array {
+		$stored = array();
+		foreach ( $paths as $group => $path ) {
+			$stored[ $group ] = false !== json_encode( (string) $path ) ? (string) $path : array( 'hex' => bin2hex( (string) $path ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- asks only whether JSON can hold the path as it is.
+		}
+		return $stored;
+	}
+
+	/**
+	 * The paths of a record, as they were given to as_stored().
+	 *
+	 * @param array<string, mixed> $stored Group => path, or its bytes in hex.
+	 * @return array<string, string>
+	 * @throws \RuntimeException When a path cannot be read back (the scan does not go on with another in its place).
+	 */
+	private static function as_bytes( array $stored ): array {
+		$paths = array();
+		foreach ( $stored as $group => $path ) {
+			if ( is_string( $path ) ) {
+				$paths[ $group ] = $path;
+				continue;
+			}
+			$hex = is_array( $path ) && array( 'hex' ) === array_keys( $path ) ? $path['hex'] : null;
+			$raw = is_string( $hex ) && 1 === preg_match( '/\A(?:[0-9a-f]{2})+\z/', $hex ) ? hex2bin( $hex ) : false;
+			if ( ! is_string( $raw ) ) {
+				throw new \RuntimeException( 'The file scan cannot read back the directory of a content group it recorded.' );
+			}
+			$paths[ $group ] = $raw;
+		}
+		return $paths;
 	}
 
 	/**

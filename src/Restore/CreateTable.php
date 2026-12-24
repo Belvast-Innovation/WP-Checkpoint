@@ -38,8 +38,14 @@ defined( 'ABSPATH' ) || exit;
  * importing. Whether the types, character sets and engine exist here is
  * the server's to say when the statement runs on the temporary table.
  *
- * The content of versioned comments ("/*!80023 INVISIBLE *\/") is read as
- * SQL, because the server executes it.
+ * A versioned comment ("/*!80023 INVISIBLE *\/") is resolved before anything
+ * is judged: ServerKind says whether this server would run its content, and
+ * read() writes spaces over the markers (content kept) or over the whole
+ * comment (content dropped). The statement kept for the server therefore
+ * holds no comment at all, and the tokens judged are the tokens it reads:
+ * no server decides later that a judged token was only a comment. Any other
+ * comment, and a control character outside strings and names, is refused
+ * (SHOW CREATE TABLE writes neither).
  *
  * rewrite() replaces, by byte position, the table's name, the name of each
  * foreign key and CHECK constraint (ConstraintNames), and the referenced
@@ -70,6 +76,11 @@ final class CreateTable {
 	 * Words that never belong in the table options: they point the table at other tables, files or servers, or make it a copy of something.
 	 */
 	const REFUSED_OPTIONS = array( 'DIRECTORY', 'CONNECTION', 'UNION', 'SELECT', 'LIKE', 'AS', 'IGNORE', 'REPLACE' );
+
+	/**
+	 * What may stand between two tokens: MySQL's spaces (SqlLexer::spaces()). Anything else there is a comment.
+	 */
+	const SPACES = " \t\r\n\x0B\x0C";
 
 	/**
 	 * Words that start an index item.
@@ -168,21 +179,60 @@ final class CreateTable {
 	 * @param string                                                  $buffer Buffer holding the statement.
 	 * @param array<int, array{0: string, 1: int, 2: int, 3: string}> $tokens SqlLexer::tokens() of it, the last one "end".
 	 * @param string                                                  $table  The chunk's table: the statement must create this one.
+	 * @param ServerKind|null                                         $server The server the statement is for; without one a statement with a versioned comment is refused.
 	 * @return self
 	 * @throws Refused When the statement is not one the restore runs.
 	 */
-	public static function read( string $buffer, array $tokens, string $table ): self {
+	public static function read( string $buffer, array $tokens, string $table, $server = null ): self {
 		$start = $tokens[0][1];
 		$end   = $tokens[ count( $tokens ) - 1 ][1];
 		$self  = new self();
 
 		$self->sql = substr( $buffer, $start, $end - $start );
-		// Positions relative to the statement, without the versioned-comment markers (their content is SQL).
-		$list = array();
+		// Positions relative to the statement. Every versioned comment is resolved here: its markers are written
+		// over with spaces when this server would run its content, the whole comment when it would not, so the
+		// statement kept for the server has no comment and the tokens judged below are the ones it will read.
+		$list  = array();
+		$kept  = true;
+		$open  = 0;
+		$after = $start;
 		foreach ( $tokens as $token ) {
-			if ( 'vopen' !== $token[0] && 'vclose' !== $token[0] && 'end' !== $token[0] ) {
-				$list[] = array( $token[0], $token[1] - $start, $token[2] - $start, $token[3] );
+			$gap = $token[1] - $after;
+			if ( strspn( $buffer, self::SPACES, $after, $gap ) !== $gap ) {
+				throw new Refused( 'CREATE TABLE holds a comment, which SHOW CREATE TABLE does not write.' );
 			}
+			$after = $token[2];
+			if ( 'vopen' === $token[0] ) {
+				if ( 1 !== preg_match( '/\A\/\*(M?)!([0-9]{5,6})?\z/', $token[3], $marker ) || 1 !== strspn( $buffer, self::SPACES, $token[2], 1 ) ) {
+					throw new Refused( 'CREATE TABLE has a versioned comment that does not start as SHOW CREATE TABLE writes one (no version or one of five or six digits, then a space).' );
+				}
+				if ( null === $server ) {
+					throw new Refused( 'CREATE TABLE has a versioned comment, and the database server it would run on is not known.' );
+				}
+				$kept = $server->runs( 'M' === $marker[1], isset( $marker[2] ) ? (int) $marker[2] : null );
+				$open = $token[1];
+				if ( $kept ) {
+					$self->blank( $open - $start, $token[2] - $start );
+				}
+				continue;
+			}
+			if ( 'vclose' === $token[0] ) {
+				$self->blank( ( $kept ? $token[1] : $open ) - $start, $token[2] - $start );
+				$kept = true;
+				continue;
+			}
+			if ( 'end' === $token[0] || ! $kept ) {
+				continue;
+			}
+			if ( 'p' === $token[0] && ( ord( $token[3] ) < 0x20 || 0x7F === ord( $token[3] ) ) ) {
+				throw new Refused( 'CREATE TABLE has a control character outside any string or name.' );
+			}
+			// What such a byte is depends on the connection's character set, and the server need not take it for part
+			// of a word as this reader does. SHOW CREATE TABLE quotes every name, so it writes none outside quotes.
+			if ( 'word' === $token[0] && 0 !== preg_match( '/[\x80-\xFF]/', $token[3] ) ) {
+				throw new Refused( 'CREATE TABLE has a byte that is not ASCII outside any string or name.' );
+			}
+			$list[] = array( $token[0], $token[1] - $start, $token[2] - $start, $token[3] );
 		}
 		if ( count( $list ) < 5 || ! self::is_word( $list[0], 'CREATE' ) || ! self::is_word( $list[1], 'TABLE' ) ) {
 			throw new Refused( 'The statement is not CREATE TABLE followed by the table\'s name.' );
@@ -226,6 +276,17 @@ final class CreateTable {
 	}
 
 	/**
+	 * Write spaces over a byte range of the statement (every position after it stays where it was).
+	 *
+	 * @param int $from First byte.
+	 * @param int $to   The byte after the last.
+	 * @return void
+	 */
+	private function blank( int $from, int $to ): void {
+		$this->sql = substr_replace( $this->sql, str_repeat( ' ', $to - $from ), $from, $to - $from );
+	}
+
+	/**
 	 * Table name.
 	 *
 	 * @return string
@@ -240,12 +301,16 @@ final class CreateTable {
 	 * @return string[]
 	 */
 	public function stored_columns(): array {
-		return array_keys(
-			array_filter(
-				$this->columns,
-				static function ( bool $generated ): bool {
-					return ! $generated;
-				}
+		// As strings: PHP makes an integer of an array key that is a number ("1"), and the INSERT's list holds the name.
+		return array_map(
+			'strval',
+			array_keys(
+				array_filter(
+					$this->columns,
+					static function ( bool $generated ): bool {
+						return ! $generated;
+					}
+				)
 			)
 		);
 	}
@@ -256,7 +321,7 @@ final class CreateTable {
 	 * @return string[]
 	 */
 	public function columns(): array {
-		return array_keys( $this->columns );
+		return array_map( 'strval', array_keys( $this->columns ) );
 	}
 
 	/**

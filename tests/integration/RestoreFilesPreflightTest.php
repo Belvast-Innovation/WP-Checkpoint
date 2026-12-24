@@ -17,6 +17,7 @@ use WPCheckpoint\Support\Redactor;
 use WPCheckpoint\Restore\NameClashes;
 use WPCheckpoint\Restore\RestoreFiles;
 use WPCheckpoint\Restore\StagingLayout;
+use WPCheckpoint\Restore\StagingSpace;
 use WPCheckpoint\Restore\TargetNames;
 use WPCheckpoint\Support\Directories;
 use WPCheckpoint\Support\Schema;
@@ -230,6 +231,37 @@ final class RestoreFilesPreflightTest extends RestoreTestCase {
 		$this->assertSame( Job::COMPLETED, $this->run_restore( $this->start_restore( $base ) )->status );
 	}
 
+	public function test_empty_files_under_directories_are_counted_by_what_their_entries_take(): void {
+		// Not a byte in all: 40 empty files, each under 60 directories of its own.
+		$files = array();
+		for ( $i = 0; $i < 40; $i++ ) {
+			$files[ 'wp-content/uploads/' . sprintf( 't%02d/', $i ) . str_repeat( 'd/', 59 ) . 'f' ] = '';
+		}
+		$base    = $this->with_files( $files );
+		$entries = 1 + 40 * 61; // The uploads directory; 60 directories and a file for each.
+		$need    = $entries * StagingSpace::ENTRY_BYTES + 104857600;
+		$enough  = $this->type(
+			array(
+				'free' => static function () use ( $need ): int {
+					return $need;
+				},
+			)
+		);
+		$this->assertSame( Job::COMPLETED, $this->run_restore( $this->job_for( $enough, $base ) )->status, 'the control: exactly what the entries take and the margin' );
+		$short = $this->type(
+			array(
+				'free' => static function () use ( $need ): int {
+					// More than the margin alone, which was all that no bytes needed.
+					return $need - 1;
+				},
+			)
+		);
+		$job   = $this->run_restore( $this->job_for( $short, $base ) );
+		$this->assertSame( Job::FAILED, $job->status );
+		$this->assertStringContainsString( 'There is not enough free space on the disk of', (string) $job->last_error );
+		$this->assertStringContainsString( 'the restore stages 10 MB of files and their directory entries there and needs 110 MB free with a margin', (string) $job->last_error );
+	}
+
 	public function test_a_file_system_that_is_too_full_stops_the_restore_and_one_that_does_not_say_asks(): void {
 		// 1000 bytes in all; a plugin among them, so that the plugins are staged and this plugin's copy with them.
 		$base   = $this->with_files(
@@ -251,17 +283,29 @@ final class RestoreFilesPreflightTest extends RestoreTestCase {
 		$this->assertSame( Job::FAILED, $job->status );
 		$this->assertStringContainsString( 'There is not enough free space on the disk of', (string) $job->last_error );
 		// 1000 bytes of the backup and 2 MiB of this plugin's copy on the one disk here; the margin is 100 MiB.
-		$this->assertStringContainsString( 'the restore stages 3 MB of files there and needs 103 MB free with a margin, and 1 MB are free', (string) $job->last_error );
+		$this->assertStringContainsString( 'the restore stages 3 MB of files and their directory entries there and needs 103 MB free with a margin, and 1 MB are free', (string) $job->last_error );
 
 		$enough = $this->type(
 			array(
 				'plugin_dir' => $plugin,
 				'free'       => static function (): int {
-					return 1000 + 2097152 + 104857600;
+					// And a block for each of the backup's entries: uploads, a.txt, plugins, demo, demo.php.
+					return 1000 + 5 * StagingSpace::ENTRY_BYTES + 2097152 + 104857600;
 				},
 			)
 		);
 		$this->assertSame( Job::COMPLETED, $this->run_restore( $this->job_for( $enough, $base ) )->status, 'the control: exactly enough' );
+		$short = $this->type(
+			array(
+				'plugin_dir' => $plugin,
+				'free'       => static function (): int {
+					return 1000 + 5 * StagingSpace::ENTRY_BYTES + 2097152 + 104857600 - 1;
+				},
+			)
+		);
+		$job   = $this->run_restore( $this->job_for( $short, $base ) );
+		$this->assertSame( Job::FAILED, $job->status, 'one byte less is not' );
+		$this->assertStringContainsString( 'There is not enough free space on the disk of', (string) $job->last_error );
 
 		$unknown = $this->type(
 			array(

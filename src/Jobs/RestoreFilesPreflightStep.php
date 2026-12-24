@@ -59,7 +59,9 @@ defined( 'ABSPATH' ) || exit;
  *    index_path()), PAGE_LINES lines or PAGE_BYTES bytes per unit: every path
  *    is mapped (a path that belongs to no group is listed in UNMAPPED and not
  *    restored), its staged path must fit StagingLayout::MAX_PATH_BYTES, its
- *    bytes count for its parent's file system, a top-level entry of the
+ *    bytes count for its parent's file system, with StagingSpace::ENTRY_BYTES
+ *    for the file and for each directory the path before it is not in
+ *    (StagingSpace::entries()), a top-level entry of the
  *    content directory must be on the content directory's file system and
  *    must not hold the storage directory, and its name keys go to the KEYS
  *    buckets (NameClashes). Buckets and UNMAPPED are appended under lengths
@@ -634,6 +636,9 @@ final class RestoreFilesPreflightStep implements Step {
 						$prev['top'] = $top;
 					}
 					$under = $map['group'] . '/' . $map['relative'];
+					// What the file takes whatever its size: an entry for it and for each directory the path before
+					// it is not in (StagingSpace). A float as the bytes are.
+					$cursor['blocks'][ $index ] = (float) ( $cursor['blocks'][ $index ] ?? 0 ) + StagingSpace::entries( $prev['parent'] === $index ? $prev['path'] : '', $under );
 					foreach ( NameClashes::records( $index, $under, $names[ $index ], $at, $prev['parent'] === $index ? $prev['path'] : '' ) as $b => $text_records ) {
 						$records[ $b ] = ( $records[ $b ] ?? '' ) . $text_records;
 					}
@@ -703,6 +708,7 @@ final class RestoreFilesPreflightStep implements Step {
 			'lengths' => $cursor['lengths'],
 			'fs'      => $cursor['fs'],
 			'bytes'   => $cursor['bytes'],
+			'blocks'  => (array) ( $cursor['blocks'] ?? array() ),
 			'count'   => (int) $cursor['count'],
 			'lost'    => (string) ( $cursor['lost'] ?? '' ),
 			'mapped'  => $cursor['mapped'],
@@ -807,6 +813,7 @@ final class RestoreFilesPreflightStep implements Step {
 			'spelled'  => array(), // Group ('' for none) => how many paths the backup spells into it (StagingLayout::spelled()).
 			'tops'     => array(), // Of wanted_tops(), the positions of those the backup restores as other content.
 			'bytes'    => array_fill( 0, count( $staging['parents'] ), 0.0 ),
+			'blocks'   => array_fill( 0, count( $staging['parents'] ), 0.0 ), // Entries (files and their directories), by parent.
 		);
 	}
 
@@ -856,6 +863,7 @@ final class RestoreFilesPreflightStep implements Step {
 				'phase'            => 'missing',
 				'fs'               => $cursor['fs'],
 				'bytes'            => $cursor['bytes'],
+				'blocks'           => (array) ( $cursor['blocks'] ?? array() ),
 				'count'            => (int) $cursor['count'],
 				'lost'             => (string) ( $cursor['lost'] ?? '' ),
 				'mapped'           => $cursor['mapped'],
@@ -929,6 +937,7 @@ final class RestoreFilesPreflightStep implements Step {
 				'phase'            => 'space',
 				'fs'               => $cursor['fs'],
 				'bytes'            => $cursor['bytes'],
+				'blocks'           => (array) ( $cursor['blocks'] ?? array() ),
 				'count'            => (int) $cursor['count'],
 				'lost'             => (string) ( $cursor['lost'] ?? '' ),
 				'mapped'           => $cursor['mapped'],
@@ -1196,8 +1205,9 @@ final class RestoreFilesPreflightStep implements Step {
 		$staged = array();
 		$where  = array();
 		foreach ( (array) $staging['parents'] as $i => $parent ) {
+			// A cursor written before the entries were counted has none: its files are counted by their bytes alone.
 			$fs            = (string) $cursor['fs'][ $i ]['dev'];
-			$staged[ $fs ] = ( $staged[ $fs ] ?? 0.0 ) + (float) $cursor['bytes'][ $i ];
+			$staged[ $fs ] = ( $staged[ $fs ] ?? 0.0 ) + (float) $cursor['bytes'][ $i ] + StagingSpace::ENTRY_BYTES * (float) ( $cursor['blocks'][ $i ] ?? 0 );
 			$where[ $fs ]  = $where[ $fs ] ?? (string) $parent;
 		}
 		if ( in_array( 'plugins', (array) $staging['staged'], true ) ) {
@@ -1213,7 +1223,7 @@ final class RestoreFilesPreflightStep implements Step {
 		}
 		$check = StagingSpace::check( $staged, $free );
 		foreach ( $check['short'] as $fs => $short ) {
-			throw new CannotStage( sprintf( 'There is not enough free space on the disk of %1$s: the restore stages %2$s MB of files there and needs %3$s MB free with a margin, and %4$s MB are free. Free some space (or remove older backups), then try again.', $where[ $fs ], self::mb( ceil( $staged[ $fs ] / 1048576 ) ), self::mb( ceil( $short['need'] / 1048576 ) ), self::mb( floor( $short['free'] / 1048576 ) ) ) );
+			throw new CannotStage( sprintf( 'There is not enough free space on the disk of %1$s: the restore stages %2$s MB of files and their directory entries there and needs %3$s MB free with a margin, and %4$s MB are free. Free some space (or remove older backups), then try again.', $where[ $fs ], self::mb( ceil( $staged[ $fs ] / 1048576 ) ), self::mb( ceil( $short['need'] / 1048576 ) ), self::mb( floor( $short['free'] / 1048576 ) ) ) );
 		}
 		// Everything this phase may ask is asked at once: the free space that cannot be read, the backup's paths
 		// that belong to no group, and the groups that would be swapped for empty directories.

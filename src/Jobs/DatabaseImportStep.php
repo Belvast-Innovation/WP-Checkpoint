@@ -14,12 +14,14 @@ use WPCheckpoint\Restore\ChunkReader;
 use WPCheckpoint\Restore\ChunkWalk;
 use WPCheckpoint\Restore\ClaimLost;
 use WPCheckpoint\Restore\ConstraintNames;
+use WPCheckpoint\Restore\CreateTable;
 use WPCheckpoint\Restore\ImportSession;
 use WPCheckpoint\Restore\ImportTarget;
 use WPCheckpoint\Restore\JobFence;
 use WPCheckpoint\Restore\Ledger;
 use WPCheckpoint\Restore\Refused;
 use WPCheckpoint\Restore\RestoreFiles;
+use WPCheckpoint\Restore\ServerKind;
 use WPCheckpoint\Restore\StateCarry;
 use WPCheckpoint\Restore\StatementFailed;
 use WPCheckpoint\Restore\Statement;
@@ -225,7 +227,8 @@ final class DatabaseImportStep implements Step {
 					$names,
 					array( $plan['plan'], 'reference' ),
 					$defined[ $table['number'] ]['columns'],
-					$collated[ $table['number'] ]
+					$collated[ $table['number'] ],
+					ServerKind::from_info( $db->server_info() )
 				);
 				try {
 					$outcome = $this->import_chunk( $context, $db, $ledger, $target, $file, (int) $cursor['current']['c'], $counted, $cursor, $plan['plan'], $site_set, (string) ( $defined[ $table['number'] ]['auto_increment'] ?? '' ) );
@@ -406,6 +409,11 @@ final class DatabaseImportStep implements Step {
 					}
 					$dropped = false;
 					$engine  = JobFence::engine_of( $db, $target->temporary );
+					if ( null !== $engine && ! in_array( $engine, CreateTable::ENGINES, true ) ) {
+						// The statement named an engine from CreateTable::ENGINES or none; the server made the table with
+						// another. Nothing is inserted into it, and it stays under its temporary name for the cleanup.
+						throw new Refused( sprintf( 'Table %1$s: the database server created the table with the engine %2$s, which the restore does not import into.', $target->table, $engine ) );
+					}
 					$this->warn_shortened( $context, $target, $statement );
 					$ledger->created( $number, $statement->end, in_array( (string) $engine, self::TRANSACTIONAL, true ), self::constraints_json( $statement ) );
 					$this->crash( 'commit', $target->table, $chunk );

@@ -82,7 +82,8 @@ final class Runner {
 	private $texts;
 
 	/**
-	 * Encodes a cursor to compare it: function( mixed ): string|false (wp_json_encode() in WordPress).
+	 * Encodes a cursor to compare it: function( mixed ): string, which throws for a value JSON cannot hold as it is
+	 * (PlainJson; never wp_json_encode(), which rewrites such a value: two cursors that differ would compare equal).
 	 *
 	 * @var callable
 	 */
@@ -228,7 +229,7 @@ final class Runner {
 	 * @param RunnerRepository     $repository Repository.
 	 * @param JobTypes             $types      Job types.
 	 * @param Redactor             $redactor   Redactor.
-	 * @param array<string, mixed> $options    clock (callable: float), memory (callable: int), budget (Budget|callable), lease (int), memory_limit (int bytes), paths (placeholder => path), cli (bool: whether this process is WP-CLI; by default whether WP_CLI is defined and true), clean (callable: string => string; by default the plugin's JobPresenter::clean()), texts (RunnerTexts; by default translated), encode (callable: mixed => string|false; by default wp_json_encode()), hr_to_bytes (callable: string => int, how memory_limit is read when it is not given; by default wp_convert_hr_to_bytes()), web (bool: a run made without WordPress, see $web; by default false), on_left (callable: Job|null, string => void).
+	 * @param array<string, mixed> $options    clock (callable: float), memory (callable: int), budget (Budget|callable), lease (int), memory_limit (int bytes), paths (placeholder => path), cli (bool: whether this process is WP-CLI; by default whether WP_CLI is defined and true), clean (callable: string => string; by default the plugin's JobPresenter::clean()), texts (RunnerTexts; by default translated), encode (callable: mixed => string, which throws for a value it cannot hold; by default PlainJson::encode()), hr_to_bytes (callable: string => int, how memory_limit is read when it is not given; by default wp_convert_hr_to_bytes()), web (bool: a run made without WordPress, see $web; by default false), on_left (callable: Job|null, string => void).
 	 */
 	public function __construct( RunnerRepository $repository, JobTypes $types, Redactor $redactor, array $options = array() ) {
 		$this->cli        = isset( $options['cli'] ) ? (bool) $options['cli'] : ( defined( 'WP_CLI' ) && constant( 'WP_CLI' ) );
@@ -260,7 +261,7 @@ final class Runner {
 		$this->mask    = isset( $options['mask'] ) && is_callable( $options['mask'] ) ? $options['mask'] : array( TextMask::class, 'for_installation' );
 		$this->probe   = isset( $options['probe'] ) && is_callable( $options['probe'] ) ? $options['probe'] : array( self::class, 'probed_budget' );
 		$this->texts   = isset( $options['texts'] ) && $options['texts'] instanceof RunnerTexts ? $options['texts'] : new RunnerTexts();
-		$this->encode  = isset( $options['encode'] ) && is_callable( $options['encode'] ) ? $options['encode'] : 'wp_json_encode';
+		$this->encode  = isset( $options['encode'] ) && is_callable( $options['encode'] ) ? $options['encode'] : array( PlainJson::class, 'encode' );
 		$this->web     = ! empty( $options['web'] );
 		$this->on_left = isset( $options['on_left'] ) && is_callable( $options['on_left'] ) ? $options['on_left'] : null;
 	}
@@ -569,6 +570,8 @@ final class Runner {
 				$result = $step->run( $context );
 				$held   = self::site_state_of( $step, $result->cursor ); // Checked here: a value out of range fails the job.
 				$mark   = self::site_mark_of( $step, $result->cursor );
+				// Here too: a cursor that JSON cannot hold as it is fails the job before anything of it is written.
+				$after = call_user_func( $this->encode, JobContext::strip_reserved( $result->cursor ) );
 			} catch ( LockLost $e ) {
 				throw $e; // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- rethrown unchanged.
 			} catch ( NotHere $e ) {
@@ -789,7 +792,6 @@ final class Runner {
 			}
 
 			// Progress: compared with the cursor before run(), so checkpoints made during the run count.
-			$after   = call_user_func( $this->encode, JobContext::strip_reserved( $result->cursor ) );
 			$percent = self::overall( $index, $count, $result->percent );
 			if ( $before === $after && $units->declined() && $units->count() === $units_before ) {
 				// Told no before any unit in this run (TickUnits): the tick ends here, as when its budget is spent; not a

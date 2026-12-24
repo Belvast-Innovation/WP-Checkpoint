@@ -357,6 +357,66 @@ final class EngineTest extends TestCase {
 		$this->assertSame( 0, $beyond->replaced() );
 	}
 
+	public function test_strings_that_do_not_look_serialized_are_not_followed_below_the_limit_either(): void {
+		// A string in a string in a string, each followed by a byte that keeps it from looking serialized.
+		$nest = static function ( int $levels ): string {
+			$data = self::OLD;
+			for ( $i = 0; $i < $levels; $i++ ) {
+				$data = 's:' . strlen( $data ) . ':"' . $data . '";x';
+			}
+			return $data;
+		};
+		// The control: such a value is text, at any depth, and is replaced as text.
+		$shallow = self::engine()->value( $nest( 2 ) );
+		$this->assertSame( Result::TEXT, $shallow->kind() );
+		$this->assertSame( str_replace( self::OLD, self::NEW, $nest( 2 ) ), $shallow->value() );
+
+		$deep   = $nest( 5000 );
+		$result = MemoryBudget::within(
+			32 * 1048576,
+			static function () use ( $deep ): Result {
+				return self::engine()->value( $deep );
+			}
+		);
+		$this->assertSame( Result::TEXT, $result->kind() );
+		$this->assertSame( 1, $result->replaced() );
+		$this->assertSame( str_replace( self::OLD, self::NEW, $deep ), $result->value() );
+
+		// A serialization that does not look like one (WordPress's test does not know C:), below the limit: left and
+		// counted, as one that looks serialized is. The control: at the limit it is read.
+		$custom = 'C:3:"Foo":' . strlen( self::OLD ) . ':{' . self::OLD . '}';
+		$this->assertFalse( Serialized::looks_serialized( $custom ) );
+		$wrap = static function ( int $levels ) use ( $custom ): string {
+			$data = $custom;
+			for ( $i = 0; $i < $levels; $i++ ) {
+				$data = serialize( array( $data ) );
+			}
+			return $data;
+		};
+		$at = self::engine()->value( $wrap( Engine::MAX_NESTED ) );
+		$this->assertSame( 0, $at->too_deep() );
+		$this->assertSame( 1, $at->opaque(), 'read: what it holds is counted' );
+		$beyond = self::engine()->value( $wrap( Engine::MAX_NESTED + 1 ) );
+		$this->assertSame( 1, $beyond->too_deep() );
+		$this->assertSame( 0, $beyond->replaced() );
+		$this->assertSame( $wrap( Engine::MAX_NESTED + 1 ), $beyond->value() );
+
+		// Text that begins with a serialization and goes on, below the limit, is text: replaced, not left.
+		$begins = 's:' . strlen( self::OLD ) . ':"' . self::OLD . '";x';
+		$data   = $begins;
+		for ( $i = 0; $i <= Engine::MAX_NESTED; $i++ ) {
+			$data = serialize( array( $data ) );
+		}
+		$went_on = self::engine()->value( $data );
+		$this->assertSame( 0, $went_on->too_deep() );
+		$this->assertSame( 1, $went_on->replaced() );
+		$inner = $went_on->value();
+		for ( $i = 0; $i <= Engine::MAX_NESTED; $i++ ) {
+			$inner = unserialize( $inner, array( 'allowed_classes' => false ) )[0]; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- the cross-check the tests of this directory make.
+		}
+		$this->assertSame( str_replace( self::OLD, self::NEW, $begins ), $inner );
+	}
+
 	public function test_unchanged_strings_keep_their_length_as_written(): void {
 		$data   = 'a:2:{i:0;s:05:"hello";i:1;s:19:"' . self::OLD . '";}';
 		$result = self::engine()->value( $data );

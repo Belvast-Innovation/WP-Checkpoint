@@ -104,7 +104,7 @@ final class JobStore {
 	 * @param string        $table        The jobs table.
 	 * @param string        $fence        The uninstall fence's table (UninstallFence::name()).
 	 * @param callable      $now          function(): int, the database's clock.
-	 * @param callable      $encode       function( mixed ): string|false, the encoder of cursors and options.
+	 * @param callable      $encode       function( mixed ): string|false, the encoder of cursors and options (PlainJson: it throws for a value JSON cannot hold as it is, and never writes another in its place).
 	 * @param callable      $redact       function( string ): string.
 	 * @param callable      $fit          function( string ): string, a progress message as its column takes it.
 	 * @param callable      $no_secrets   function( array ): void, throws when a cursor holds a secret.
@@ -689,6 +689,9 @@ final class JobStore {
 			$data['takeovers']      = 0; // A retry starts its counts over.
 			$data['takeover_mark']  = '';
 			$data['cron_deferrals'] = 0;
+			// Someone's decision to go on, as an answer is: the time without progress (JobRepository::reap() gives up a
+			// queued job after STALL_SECONDS of it) is counted from now, not from before the failure.
+			$data['progress_at'] = $now;
 			if ( Job::SITE_UNTOUCHED === $job->site_state ) {
 				// A cancel requested of a failure that holds the site changed is kept: the retry puts it back, then
 				// cancels. Of any other, it was for a run that is over.
@@ -723,7 +726,7 @@ final class JobStore {
 		}
 		$formats = array_fill( 0, count( $data ), '%s' );
 		foreach ( array_keys( $data ) as $i => $key ) {
-			if ( in_array( $key, array( 'updated_at', 'finished_at', 'locked_until', 'started_at', 'takeovers', 'cron_deferrals', 'cancel_requested', 'wp_run_at' ), true ) ) {
+			if ( in_array( $key, array( 'updated_at', 'finished_at', 'locked_until', 'started_at', 'takeovers', 'cron_deferrals', 'cancel_requested', 'wp_run_at', 'progress_at' ), true ) ) {
 				$formats[ $i ] = '%d';
 			}
 		}

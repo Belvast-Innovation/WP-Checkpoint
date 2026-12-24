@@ -399,8 +399,7 @@ final class TableExporter {
 		$kinds = array();
 		$shape = array();
 		foreach ( $columns as $column ) {
-			$extra = isset( $column[5] ) ? strtoupper( (string) $column[5] ) : '';
-			if ( false !== strpos( $extra, 'GENERATED' ) ) {
+			if ( self::is_generated( isset( $column[5] ) ? (string) $column[5] : '' ) ) {
 				continue;
 			}
 			$names[] = (string) $column[0];
@@ -426,6 +425,11 @@ final class TableExporter {
 				$pk_index = array();
 				break;
 			}
+			if ( 'bit' === $kinds[ (int) $at ] ) {
+				$pk       = array(); // A key's values are compared as the driver returns them, and a BIT column's are not the same from every driver: keyless.
+				$pk_index = array();
+				break;
+			}
 			$pk_index[] = (int) $at;
 		}
 		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- a hash input, never unserialized.
@@ -438,6 +442,20 @@ final class TableExporter {
 			'pk_index' => $pk_index,
 		);
 		return $this->described[ $table ];
+	}
+
+	/**
+	 * Whether SHOW COLUMNS says a column is generated (computed from other columns, never inserted): its Extra
+	 * holds VIRTUAL, STORED or PERSISTENT ("VIRTUAL GENERATED", "STORED GENERATED" on MySQL 5.7 to 8.4 and
+	 * MariaDB 10.6 to 12). Not the word GENERATED alone: MySQL 8.0.13 and later write "DEFAULT_GENERATED" for
+	 * an ordinary column whose default is an expression, DEFAULT CURRENT_TIMESTAMP among them, and such a
+	 * column holds data of its own.
+	 *
+	 * @param string $extra The column's Extra.
+	 * @return bool
+	 */
+	public static function is_generated( string $extra ): bool {
+		return 1 === preg_match( '/(?:\A|[^A-Za-z_])(?:VIRTUAL|STORED|PERSISTENT)(?:\z|[^A-Za-z_])/i', $extra );
 	}
 
 	/**
@@ -538,7 +556,7 @@ final class TableExporter {
 				break;
 			}
 		}
-		$columns = implode( ', ', array_map( array( SqlWriter::class, 'identifier' ), $desc['columns'] ) );
+		$columns = implode( ', ', array_map( array( SqlWriter::class, 'select_term' ), $desc['columns'], $desc['kinds'] ) );
 		return $this->query( 'SELECT ' . $columns . $from . $where . ' LIMIT ' . $count . $offset, $args );
 	}
 
@@ -601,7 +619,8 @@ final class TableExporter {
 	 * @return array{0: int, 1: int}
 	 */
 	public static function estimate_ratio( string $kind, bool $hex_all ): array {
-		return 'binary' === $kind || ( $hex_all && 'numeric' !== $kind ) ? self::ESTIMATE_BINARY_RATIO : self::ESTIMATE_TEXT_RATIO;
+		// A BIT column's bytes (LENGTH: 1 to 8) become a number of up to 20 digits: within the binary ratio.
+		return 'binary' === $kind || 'bit' === $kind || ( $hex_all && 'numeric' !== $kind ) ? self::ESTIMATE_BINARY_RATIO : self::ESTIMATE_TEXT_RATIO;
 	}
 
 	/**

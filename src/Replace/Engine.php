@@ -126,7 +126,28 @@ final class Engine {
 		$lead  = strspn( $value, self::WHITESPACE );
 		$trail = strlen( $value ) - $lead - strlen( rtrim( substr( $value, $lead ), self::WHITESPACE ) );
 		$core  = 0 === $lead && 0 === $trail ? $value : substr( $value, $lead, strlen( $value ) - $lead - $trail );
-		if ( '' !== $core ) {
+		if ( '' !== $core && $nesting > self::MAX_NESTED ) {
+			// Below the limit nothing is followed into its strings, whatever it looks like (what looks serialized
+			// was left above): the value is read once, its strings left as they are, to tell a serialization, which
+			// is left and counted as one that looks serialized is, from text.
+			try {
+				$read = Serialized::rewrite_leading(
+					$core,
+					static function ( string $inner ): string {
+						return $inner;
+					},
+					static function ( string $part, string $bytes ): void {
+					}
+				);
+			} catch ( TooDeep $e ) {
+				$read = null;
+			}
+			if ( null !== $read && strlen( $core ) === $read[1] ) {
+				$kind = Result::TOO_DEEP;
+				++$this->counts['too_deep'];
+				return $value;
+			}
+		} elseif ( '' !== $core ) {
 			// A read that fails half way has already counted what it saw inside: those counts are taken back.
 			$saved = $this->counts;
 			try {

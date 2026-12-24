@@ -23,6 +23,7 @@ use WPCheckpoint\Restore\IncomingQuestions;
 use WPCheckpoint\Restore\IncomingTables;
 use WPCheckpoint\Restore\Refused;
 use WPCheckpoint\Restore\RestoreFiles;
+use WPCheckpoint\Restore\ServerKind;
 use WPCheckpoint\Restore\SiteTables;
 use WPCheckpoint\Restore\Statement;
 use WPCheckpoint\Restore\TableMoves;
@@ -928,7 +929,9 @@ final class RestorePreflightStep implements Step {
 			$table['number'],
 			$names,
 			array( $plan, 'reference' ),
-			null !== $known ? $known['columns'] : null
+			null !== $known ? $known['columns'] : null,
+			array(),
+			ServerKind::from_info( ( new WpdbConnection() )->server_info() )
 		);
 		$text   = new ChunkReader( $piece['path'], 0, $target, $line['c'], ChunkReader::READ_BYTES, true );
 		$create = null;

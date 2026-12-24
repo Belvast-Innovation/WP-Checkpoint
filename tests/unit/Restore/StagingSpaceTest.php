@@ -19,6 +19,48 @@ final class StagingSpaceTest extends TestCase {
 		$this->assertSame( 4194304001.0 + 209715201, StagingSpace::required( 4194304001 ), 'rounded up' );
 	}
 
+	public function test_a_file_adds_itself_and_each_directory_the_path_before_it_is_not_in(): void {
+		$this->assertSame( 1, StagingSpace::entries( '', 'a' ), 'a file in no directory' );
+		$this->assertSame( 4, StagingSpace::entries( '', 'uploads/2026/12/a.jpg' ), 'the file and three directories' );
+		$this->assertSame( 1, StagingSpace::entries( 'uploads/2026/12/a.jpg', 'uploads/2026/12/b.jpg' ), 'the same directory' );
+		$this->assertSame( 2, StagingSpace::entries( 'uploads/2026/12/b.jpg', 'uploads/2026/13/a.jpg' ), 'one new directory' );
+		$this->assertSame( 3, StagingSpace::entries( 'uploads/2026/12/b.jpg', 'uploads/2026/12/x/y/a' ), 'two below it' );
+		$this->assertSame( 2, StagingSpace::entries( 'uploads/2026/12/x/y/a', 'uploads/2027/a' ), 'back up and into another' );
+		$this->assertSame( 4, StagingSpace::entries( 'uploads/a', 'plugins/b/c/d' ), 'nothing shared' );
+		// A file named as a directory before it is, and a directory named as the file before it was, share no directory.
+		$this->assertSame( 2, StagingSpace::entries( 'a/b', 'a/b/c' ), '"b" was a file: the directory "b" is new' );
+		$this->assertSame( 1, StagingSpace::entries( 'a/b/c', 'a/b' ) );
+		$this->assertSame( 2, StagingSpace::entries( 'a/b', 'ab/b' ), 'a name that begins as another is another' );
+
+		// A list in order counts each directory once: the sum is the files plus the distinct directories.
+		$paths = array( 'p/a/1', 'p/a/2', 'p/a/x/1', 'p/b/1', 'q/1', 'q/r/s/1', 'q/r/s/2', 'q/r/t/1', 'z' );
+		$dirs  = array();
+		$sum   = 0;
+		$prev  = '';
+		foreach ( $paths as $path ) {
+			$sum += StagingSpace::entries( $prev, $path );
+			$prev = $path;
+			for ( $dir = dirname( $path ); '.' !== $dir; $dir = dirname( $dir ) ) {
+				$dirs[ $dir ] = true;
+			}
+		}
+		$this->assertSame( 8, count( $dirs ), 'the control: the list has directories at several depths' );
+		$this->assertSame( count( $paths ) + count( $dirs ), $sum );
+		// Out of order a directory is counted again, and none is left out.
+		$sum  = 0;
+		$prev = '';
+		foreach ( array_reverse( $paths ) as $path ) {
+			$sum += StagingSpace::entries( $prev, $path );
+			$prev = $path;
+		}
+		$this->assertGreaterThanOrEqual( count( $paths ) + count( $dirs ), $sum );
+
+		// What the count is for: empty files under the longest paths are megabytes of directories.
+		$deep = str_repeat( 'd/', 2000 ) . 'f';
+		$this->assertSame( 2001, StagingSpace::entries( '', $deep ) );
+		$this->assertSame( 4096, StagingSpace::ENTRY_BYTES );
+	}
+
 	public function test_each_file_system_is_judged_on_its_own(): void {
 		$check = StagingSpace::check(
 			array(

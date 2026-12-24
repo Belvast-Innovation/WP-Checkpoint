@@ -768,7 +768,32 @@ final class Uninstaller {
 		if ( basename( $path ) !== Directories::DIR_PREFIX . $state['token'] ) {
 			return $none;
 		}
-		$result = self::empty_directory( $path, $confirm );
+		// Everything else first; then what keeps requests out of the directory, and last what says the directory is this
+		// installation's (owned_storage()): an uninstall that stops part of the way and is run again still finds the
+		// directory its own, and what is left in it is still closed to requests.
+		$last    = array( 'index.php', '.htaccess', OwnerMarker::FILENAME );
+		$entries = @scandir( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a directory that cannot be listed is a failure below.
+		if ( false === $entries ) {
+			return array(
+				'deleted' => 0,
+				'failed'  => array( $path ),
+			);
+		}
+		$result = $none;
+		foreach ( array_merge( array_values( array_diff( $entries, array( '.', '..' ), $last ) ), $last ) as $entry ) {
+			$target = $path . DIRECTORY_SEPARATOR . $entry;
+			if ( array() !== $result['failed'] && in_array( $entry, $last, true ) ) {
+				break; // Something stays: so do its protection and the marker.
+			}
+			// Only one of the last three may be passed over as not there: any other entry was listed, and one that
+			// cannot be looked at is a deletion that fails below, so that the protection and the marker stay.
+			if ( in_array( $entry, $last, true ) && false === @lstat( $target ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- one of the last three that is not there.
+				continue;
+			}
+			$part               = self::delete_tree( $path, $target, $confirm );
+			$result['deleted'] += $part['deleted'];
+			$result['failed']   = array_merge( $result['failed'], $part['failed'] );
+		}
 		if ( array() === $result['failed'] ) {
 			if ( null !== $confirm ) {
 				$confirm();
@@ -780,29 +805,6 @@ final class Uninstaller {
 			}
 		}
 		return $result;
-	}
-
-	/**
-	 * Deleter::empty_directory(), with a refused path logged and counted as a failure (nothing was deleted).
-	 *
-	 * @param string        $path    Directory.
-	 * @param callable|null $confirm Deleter's confirmation; what it throws passes through.
-	 * @return array{deleted: int, failed: string[]}
-	 */
-	private static function empty_directory( string $path, $confirm = null ): array {
-		try {
-			$result = Deleter::empty_directory( $path, $confirm );
-			return array(
-				'deleted' => $result['deleted'],
-				'failed'  => $result['failed'],
-			);
-		} catch ( DeletionRefused $e ) {
-			error_log( 'WP Checkpoint: ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
-			return array(
-				'deleted' => 0,
-				'failed'  => array( $path ),
-			);
-		}
 	}
 
 	/**
