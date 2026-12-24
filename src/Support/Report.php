@@ -281,8 +281,12 @@ final class Report {
 			if ( '' === $path ) {
 				continue;
 			}
-			$forms = array_unique( array( $path, Paths::normalize( $path ), str_replace( '/', '\\', Paths::normalize( $path ) ) ) );
+			$forms = array( $path, Paths::normalize( $path ), str_replace( '/', '\\', Paths::normalize( $path ) ) );
+			// As a JSON string holds it (a log line's context): each backslash doubled.
 			foreach ( $forms as $form ) {
+				$forms[] = str_replace( '\\', '\\\\', $form );
+			}
+			foreach ( array_unique( $forms ) as $form ) {
 				if ( strlen( $form ) >= 2 ) {
 					$replacements[ $form ] = $placeholder;
 				}
@@ -311,6 +315,7 @@ final class Report {
 		$patterns = array(
 			'#((?:^|[^\w/\\\\])(?:/home\d*|/Users|/var/www/vhosts|/srv/users|/usr/home|/export/home)/)[^/\s"\':;,)]+#u' => '$1***',
 			'#((?:^|[^\w\\\\])[A-Za-z]:\\\\Users\\\\)[^\\\\\s"\':;,)]+#iu' => '$1***',
+			'#((?:^|[^\w\\\\])[A-Za-z]:\\\\\\\\Users\\\\\\\\)[^\\\\\s"\':;,)]+#iu' => '$1***', // As a JSON string holds it.
 			'#((?:^|[^\w/])[A-Za-z]:/Users/)[^/\s"\':;,)]+#iu' => '$1***',
 		);
 		foreach ( $patterns as $pattern => $replacement ) {
