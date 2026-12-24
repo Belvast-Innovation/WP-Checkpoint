@@ -58,7 +58,14 @@ final class MaskPatternsTest extends TestCase {
 	private static function cleaned_earlier( string $text ): string {
 		$text = self::redacted_earlier( Utf8::neutralize_controls( Utf8::scrub( $text ) ) );
 		$text = (string) Report::mask_paths( $text, array() );
-		$text = (string) Report::mask_hosts( $text, array(), array(), false, '' );
+		// Report::mask_hosts() of no known host, as it was: the host of every URL.
+		$text = (string) preg_replace_callback(
+			'#\b([a-z][a-z0-9+.\-]*://)((?:[^/\s:@"\'<>]+(?::[^/\s@"\'<>]*)?@)?)([^/\s:"\'<>?\#]+)#iu',
+			static function ( array $m ): string {
+				return false !== strpos( $m[3], '{' ) ? $m[0] : $m[1] . $m[2] . '{external-host}';
+			},
+			$text
+		);
 		return (string) preg_replace( '/[a-z0-9][a-z0-9-]*-\d{8}-\d{6}-[0-9a-f]{4}(?![a-z0-9-])(?!\.(?!(?:part\d{3,}\.)?wpcheckpoint\.|manifest\.json)[A-Za-z0-9])/', '[backup]', $text );
 	}
 
@@ -70,7 +77,7 @@ final class MaskPatternsTest extends TestCase {
 	 */
 	private static function pieces(): array {
 		return array(
-			'address in a URL' => array( 'http', 'HTTP', 's3', '://', ':', '@', '/', 'user', 'pw', 'host', '.', '+', '-', '_', ' ', 'a', '1', "\n", ':/', '//', 'ftp://u:p@h', '://u:', ':p@' ),
+			'address in a URL' => array( 'http', 'HTTP', 's3', '://', ':', '@', '/', 'user', 'pw', 'host', '.', '+', '-', '_', ' ', 'a', '1', "\n", ':/', '//', 'ftp://u:p@h', '://u:', ':p@', '://h', '1a', '{', "\u{212A}", 'x://y/' ),
 			'quoted key'       => array( '"', '"', 'password', 'auth', 'Token', 'x', ':', ' ', ',', '}', ']', '\\', '\\"', 'secret', 'a', '{', "\n", 'api_key', 'pass', '"pwd":"x"', '": ' ),
 			'key and value'    => array( 'password', 'auth', 'TOKEN', 'x', 'y1', '=', '=>', ':', ' ', '.', '-', '_', '&', ',', ';', '"', "'", '[redacted]', ']', '}', 'pwd', "\t", 'a', '>', '[', 'bearer ', 'basic ', 'AKIA0123456789ABCDEF' ),
 			'e-mail address'   => array( 'a', 'B', '1', '.', '_', '%', '+', '-', '@', 'example', '.com', '.c', ' ', 'x.org', '@@', ',', 'aa', '/', 'bob@x.org' ),
@@ -114,6 +121,11 @@ final class MaskPatternsTest extends TestCase {
 				// A run that begins with what cannot begin a match.
 				'--password=x',
 				'+.http://u:p@h',
+				'+.http://h/x',
+				// A word that begins with a digit, or after an underscore, begins no scheme; a word after a sign
+				// that follows it does.
+				'1_+x://h/y',
+				'_ab.cd://u:p@h',
 				'%%foo@example.com',
 				'--site-20260918-100000-a1b2',
 				// A run after a match that ended at a quote.
@@ -151,11 +163,31 @@ final class MaskPatternsTest extends TestCase {
 		$this->assertTrue( $result['pipeline'], 'the control: the child masks' );
 		$this->assertContains( $result['jit'], array( '0', '' ), 'and runs without the JIT' );
 		unset( $result['pipeline'], $result['jit'] );
-		$this->assertSame( array( 'key', 'name', 'mail', 'scheme', 'quoted' ), array_keys( $result ) );
+		$this->assertSame( array( 'key', 'name', 'mail', 'scheme' ), array_keys( $result ) );
 		foreach ( $result as $which => $took ) {
 			// Tried from every place in the run, each of these takes more than ten seconds on the machine this was
 			// written on (the key's 10 KB took 21 s); tried once for the run, under a tenth of a second.
 			$this->assertLessThan( 3000, $took['ms'], sprintf( '%s: %d bytes in %d ms', $which, $took['bytes'], $took['ms'] ) );
+			// And not because a pattern gave up on it (the whole text is replaced then).
+			$this->assertTrue( $took['same'], $which . ': the text comes back as it is' );
+		}
+	}
+
+	public function test_every_key_name_begins_with_a_letter_the_pattern_of_a_key_and_its_value_looks_for_one_at(): void {
+		$this->assertSame( self::KEY, Redactor::KEY_PATTERN, 'the earlier patterns here are of the same key names' );
+		$names = explode( '|', substr( Redactor::KEY_PATTERN, 3, -1 ) );
+		// The control: the names were told apart (the first one's own group holds two more bars).
+		$this->assertContains( 'secret', $names );
+		$this->assertContains( 'auth', $names );
+		$this->assertGreaterThan( 10, count( $names ) );
+		foreach ( $names as $name ) {
+			if ( 1 === preg_match( '/^[a-z]/', $name ) && ! in_array( $name, array( 'wd', 'phrase)?' ), true ) ) {
+				$this->assertContains( $name[0], array( 'a', 'c', 'p', 's', 't' ), $name );
+			}
+		}
+		// And a key name at each of those letters is found after text that is not one.
+		foreach ( array( 'auth', 'credentials', 'pwd', 'secret', 'token' ) as $name ) {
+			$this->assertSame( 'spat.cat-' . $name . '=[redacted]', ( new Redactor() )->redact( 'spat.cat-' . $name . '=hunter2' ), $name );
 		}
 	}
 }

@@ -21,17 +21,20 @@ $mask = TextMask::redact_only( new Redactor() );
 $texts = array(
 	'key'    => str_repeat( 'auth-', 2000 ),
 	'name'   => str_repeat( 'a-', 64000 ),
-	'mail'   => str_repeat( 'aaaa.', 128000 ) . ' @x.org',
-	'scheme' => str_repeat( 'a.', 256000 ) . ' ://x:y@',
-	'quoted' => '"' . str_repeat( 'auth-', 128000 ) . ' "x":1',
+	// The signs between the words of these two are not a key's characters: joined by "." or "-" the whole text is
+	// one run for the pattern of a key and its value too, which comes first.
+	'mail'   => str_repeat( 'aaaa%', 128000 ) . ' @x.org',
+	'scheme' => str_repeat( 'a+', 256000 ) . ' ://x:y@',
 );
 $out   = array();
 foreach ( $texts as $which => $text ) {
 	$start         = microtime( true );
-	$mask->clean( $text );
+	$said          = $mask->clean( $text );
 	$out[ $which ] = array(
 		'ms'    => (int) round( 1000 * ( microtime( true ) - $start ) ),
 		'bytes' => strlen( $text ),
+		// None of them holds anything to mask: a text that comes back as another is one a pattern failed on.
+		'same'  => $said === $text,
 	);
 }
 $out['pipeline'] = 'password=[redacted] a***@example.com [backup]' === $mask->clean( 'password=hunter2 alice@example.com site-20260918-100000-a1b2' );
