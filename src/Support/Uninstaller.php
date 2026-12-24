@@ -785,7 +785,9 @@ final class Uninstaller {
 			if ( array() !== $result['failed'] && in_array( $entry, $last, true ) ) {
 				break; // Something stays: so do its protection and the marker.
 			}
-			if ( false === @lstat( $target ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- one of the last three that is not there.
+			// Only one of the last three may be passed over as not there: any other entry was listed, and one that
+			// cannot be looked at is a deletion that fails below, so that the protection and the marker stay.
+			if ( in_array( $entry, $last, true ) && false === @lstat( $target ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- one of the last three that is not there.
 				continue;
 			}
 			$part               = self::delete_tree( $path, $target, $confirm );
