@@ -1,6 +1,6 @@
 <?php
 /**
- * Versioned comments on a real server, two things:
+ * Versioned comments on a real server, three things:
  *
  * 1. ServerKind::runs() says what this server does. For each marker the
  *    server is asked "SELECT 1 <marker> +1 *\/": 2 when it runs the content,
@@ -16,6 +16,10 @@
  *    the server to make something CreateTable did not read: without it,
  *    "the server made what was read" could hold for statements that never
  *    differ.
+ * 3. A byte outside any string or name that the server reads as a space
+ *    under a single-byte character set (0xA0 under latin1), and this
+ *    reader as part of a word, is refused; the control sends the same
+ *    statements as they are and expects the server to read the space.
  *
  * CI runs it on every supported server.
  *
@@ -148,6 +152,47 @@ try {
 					++$differs;
 				}
 			}
+		}
+	}
+	// 3. A byte the server reads as a space and this reader as part of a word (0xA0 under latin1) is refused. The
+	// control: sent as it is, the server does read it as a space (the table is filled from another, a line is
+	// commented out); without that, the refusal would be of something no server reads differently.
+	$spaced = 0;
+	mysqli_query( $db, 'DROP TABLE IF EXISTS `wp_a`' );
+	mysqli_query( $db, 'CREATE TABLE `wp_src` (`secret` int) ENGINE=MyISAM' );
+	mysqli_query( $db, 'INSERT INTO `wp_src` VALUES (41),(42)' );
+	if ( false === mysqli_query( $db, 'SET NAMES latin1' ) ) {
+		$failures[] = 'SET NAMES latin1 was refused (' . mysqli_errno( $db ) . ')';
+	} else {
+		foreach (
+			array(
+				"CREATE TABLE `wp_a` (`id` int)\xA0SELECT\xA0`secret`\xA0AS\xA0`id`\xA0FROM\xA0`wp_src`" => 'rows',
+				"CREATE TABLE `wp_a` (`id` int --\xA0 COMMENT '\n , `b` int --\xA0 '\n ) ENGINE=MyISAM" => 'columns',
+			) as $text => $shows
+		) {
+			$buffer = $text . ';';
+			try {
+				CreateTable::read( $buffer, SqlLexer::tokens( $buffer, 0, true ), 'wp_a', $server );
+				$failures[] = bin2hex( $text ) . ': accepted, with a byte the server may read as a space';
+			} catch ( Refused $e ) {
+				if ( false === strpos( $e->getMessage(), 'not ASCII outside any string or name' ) ) {
+					$failures[] = bin2hex( $text ) . ': refused for another reason (' . $e->getMessage() . ')';
+				}
+			}
+			mysqli_query( $db, 'DROP TABLE IF EXISTS `wp_a`' );
+			if ( false === mysqli_query( $db, $text ) ) {
+				continue;
+			}
+			$made = vc_made( $db );
+			$rows = (int) mysqli_fetch_row( mysqli_query( $db, 'SELECT COUNT(*) FROM `wp_a`' ) )[0];
+			if ( ( 'rows' === $shows && 2 === $rows ) || ( 'columns' === $shows && null !== $made && array( 'id', 'b' ) === $made['columns'] ) ) {
+				++$spaced;
+			}
+			mysqli_query( $db, 'DROP TABLE IF EXISTS `wp_a`' );
+		}
+		mysqli_query( $db, 'SET NAMES utf8mb4' );
+		if ( 2 !== $spaced ) {
+			$failures[] = 'the server read the byte 0xA0 as a space in ' . $spaced . ' of 2 statements under latin1: the refusal is not shown to matter here';
 		}
 	}
 } finally {

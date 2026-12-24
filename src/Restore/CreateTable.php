@@ -227,6 +227,11 @@ final class CreateTable {
 			if ( 'p' === $token[0] && ( ord( $token[3] ) < 0x20 || 0x7F === ord( $token[3] ) ) ) {
 				throw new Refused( 'CREATE TABLE has a control character outside any string or name.' );
 			}
+			// What such a byte is depends on the connection's character set, and the server need not take it for part
+			// of a word as this reader does. SHOW CREATE TABLE quotes every name, so it writes none outside quotes.
+			if ( 'word' === $token[0] && 0 !== preg_match( '/[\x80-\xFF]/', $token[3] ) ) {
+				throw new Refused( 'CREATE TABLE has a byte that is not ASCII outside any string or name.' );
+			}
 			$list[] = array( $token[0], $token[1] - $start, $token[2] - $start, $token[3] );
 		}
 		if ( count( $list ) < 5 || ! self::is_word( $list[0], 'CREATE' ) || ! self::is_word( $list[1], 'TABLE' ) ) {

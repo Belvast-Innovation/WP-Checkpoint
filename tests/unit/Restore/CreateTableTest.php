@@ -398,6 +398,12 @@ final class CreateTableTest extends TestCase {
 			'a dash comment begun with DEL'        => array( "CREATE TABLE `wp_a` " . $columns . " --\x7F ENGINE=FEDERATED\n ENGINE=InnoDB", 'holds a comment' ),
 			'a control character'                  => array( "CREATE TABLE `wp_a` " . $columns . " \x01 ENGINE=InnoDB", 'control character' ),
 			'DEL'                                  => array( "CREATE TABLE `wp_a` " . $columns . " \x7F ENGINE=InnoDB", 'control character' ),
+			// Bytes a single-byte character set makes a space of (0xA0 under latin1), which this reader takes for words.
+			'a byte some servers read as a space'  => array( "CREATE TABLE `wp_a` " . $columns . "\xA0SELECT\xA0`user_pass`\xA0AS\xA0`id`\xA0FROM\xA0`wp_users`", 'not ASCII outside any string or name' ),
+			'an option split by such a byte'       => array( "CREATE TABLE `wp_a` " . $columns . " ENGINE=InnoDB DATA\xA0DIRECTORY='/x'", 'not ASCII outside any string or name' ),
+			'a dash comment begun with such a byte' => array( "CREATE TABLE `wp_a` (`id` int NOT NULL --\xA0 COMMENT '\n , PRIMARY KEY (`id`) --\xA0 ' ) ENGINE=InnoDB", 'not ASCII outside any string or name' ),
+			'such a byte alone'                    => array( "CREATE TABLE `wp_a` " . $columns . " \xA0 ENGINE=InnoDB", 'not ASCII outside any string or name' ),
+			'a word that is not ASCII'             => array( "CREATE TABLE `wp_a` " . $columns . " ENGINE=InnoDB caf\xC3\xA9", 'not ASCII outside any string or name' ),
 			'a version of four digits'             => array( 'CREATE TABLE `wp_a` ' . $columns . ' /*!5010 ENGINE=InnoDB */', 'does not start as SHOW CREATE TABLE writes one' ),
 			'a version of seven digits'            => array( 'CREATE TABLE `wp_a` ' . $columns . ' /*!5010012 ENGINE=InnoDB */', 'does not start as SHOW CREATE TABLE writes one' ),
 			'no space after the version'           => array( 'CREATE TABLE `wp_a` ' . $columns . ' /*!50100ENGINE=InnoDB */', 'does not start as SHOW CREATE TABLE writes one' ),
@@ -413,6 +419,13 @@ final class CreateTableTest extends TestCase {
 		$this->expectException( Refused::class );
 		$this->expectExceptionMessage( $reason );
 		self::read( $sql, 'wp_a' );
+	}
+
+	public function test_bytes_that_are_not_ascii_are_read_inside_names_and_strings(): void {
+		// The control for the refusals above: the same bytes where SHOW CREATE TABLE does write them.
+		$create = self::read( "CREATE TABLE `wp_a` (`id\xA0x` int NOT NULL COMMENT 'caf\xC3\xA9\xA0', `caf\xC3\xA9` int, PRIMARY KEY (`id\xA0x`)) ENGINE=InnoDB COMMENT='\xA0'", 'wp_a' );
+		$this->assertSame( array( "id\xA0x", "caf\xC3\xA9" ), $create->columns() );
+		$this->assertSame( 'InnoDB', $create->engine() );
 	}
 
 	public function test_without_a_known_server_a_versioned_comment_is_refused_and_a_statement_without_one_is_read(): void {
