@@ -293,46 +293,53 @@ final class ManifestTest extends TestCase {
 	 *
 	 * @return array<string, array{0: string}>
 	 */
-	public static function texts_of_one_large_object(): array {
-		$ordered = array();
-		$mixed   = array();
-		for ( $i = 0; $i <= Manifest::MAX_JSON_VALUES; $i++ ) {
-			$ordered[] = '"' . ( 100000 + $i ) . '":"zz"';
-			$mixed[]   = '"' . ( ( 100003 * $i ) % 1000003 ) . '":"zzzzzzzz"';
-		}
+	public static function shapes_of_one_large_object(): array {
 		return array(
-			'names that are numbers, in order'     => array( '{' . implode( ',', $ordered ) . '}' ),
-			'names that are numbers, not in order' => array( '{' . implode( ',', $mixed ) . '}' ),
-			'a list of short strings'              => array( '{"a":[' . implode( ',', array_fill( 0, Manifest::MAX_JSON_VALUES + 1, '"zz"' ) ) . ']}' ),
+			'names that are numbers, in order'     => array( 'ordered' ),
+			'names that are numbers, not in order' => array( 'mixed' ),
+			'a list of short strings'              => array( 'list' ),
 		);
 	}
 
 	/**
-	 * @dataProvider texts_of_one_large_object
+	 * In a process of its own: within a long run of tests the memory already taken from the system and freed is
+	 * room the read uses without it counting, and a limit too high for a step's memory passes.
+	 *
+	 * @dataProvider shapes_of_one_large_object
 	 */
-	public function test_one_object_of_the_most_values_is_read_within_a_steps_memory( string $json ): void {
-		$this->assertLessThanOrEqual( Manifest::MAX_JSON_BYTES, strlen( $json ) );
-		$this->assertSame( Manifest::MAX_JSON_VALUES, substr_count( $json, ',' ), 'the control: at the limit' );
-		$said = \WPCheckpoint\Tests\Fixtures\MemoryBudget::within(
-			32 * 1048576,
-			function () use ( $json ): string {
-				return $this->refusal( $json );
-			}
+	public function test_one_object_of_the_most_values_is_read_within_a_steps_memory( string $shape ): void {
+		$process = proc_open(
+			array( PHP_BINARY, dirname( __DIR__, 2 ) . '/Fixtures/Archive/manifest-parts-child.php', $shape ),
+			array(
+				1 => array( 'pipe', 'w' ),
+				2 => array( 'pipe', 'w' ),
+			),
+			$pipes
 		);
-		$this->assertNotSame( '', $said, 'it is no manifest' );
-		$this->assertStringNotContainsString( 'more objects', $said, 'and was decoded and read to find that out' );
-		$this->assertStringNotContainsString( 'not a JSON object', $said );
+		$this->assertIsResource( $process );
+		$out  = (string) stream_get_contents( $pipes[1] );
+		$err  = (string) stream_get_contents( $pipes[2] );
+		$exit = proc_close( $process );
+		$told = sprintf( "exit %d\nstdout: %s\nstderr: %s", $exit, substr( $out, -600 ), substr( $err, -600 ) );
+		$this->assertSame( 0, $exit, $told );
+		$read = json_decode( $out, true );
+		$this->assertIsArray( $read, $told );
+		$this->assertLessThanOrEqual( Manifest::MAX_JSON_BYTES, $read['bytes'], $told );
+		$this->assertSame( Manifest::MAX_JSON_VALUES, $read['commas'], 'the control: at the limit' );
+		$this->assertNotSame( '', $read['said'], 'it is no manifest' );
+		$this->assertStringNotContainsString( 'more objects', $read['said'], 'and was decoded and read to find that out' );
+		$this->assertStringNotContainsString( 'not a JSON object', $read['said'] );
 	}
 
 	public function test_a_text_at_the_most_of_every_part_is_decoded_within_a_steps_memory(): void {
 		$members = array();
-		for ( $k = 0; $k < 8; $k++ ) {
+		for ( $k = 0; $k < 7; $k++ ) {
 			$members[] = '"a' . $k . '":"v' . $k . '"';
 		}
 		$object  = '{' . implode( ',', $members ) . '}';
 		$objects = Manifest::MAX_JSON_OBJECTS - 1; // And the outer one.
 		$lists   = Manifest::MAX_JSON_LISTS - 3; // And the three that hold the parts.
-		$commas  = $objects * 7 +( $objects - 1 ) + ( $lists - 1 ) + 2;
+		$commas  = $objects * 6 + ( $objects - 1 ) + ( $lists - 1 ) + 2;
 		$strings = Manifest::MAX_JSON_VALUES - $commas + 1;
 		$json    = '{"o":[' . implode( ',', array_fill( 0, $objects, $object ) ) . '],"l":[' . implode( ',', array_fill( 0, $lists, '["x"]' ) ) . '],"s":[' . implode( ',', array_fill( 0, $strings, '"zz"' ) ) . ']}';
 		$this->assertLessThanOrEqual( Manifest::MAX_JSON_BYTES, strlen( $json ) );

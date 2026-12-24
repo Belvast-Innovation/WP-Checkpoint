@@ -57,7 +57,7 @@ final class Manifest {
 	 */
 	const MAX_JSON_OBJECTS = 16384;
 	const MAX_JSON_LISTS   = 4096;
-	const MAX_JSON_VALUES  = 147456;
+	const MAX_JSON_VALUES  = 131071;
 	const MAX_STRING       = 4096;
 	/**
 	 * Largest count or byte size accepted: 2^53 - 1 (exact in JSON) on 64-bit
