@@ -45,12 +45,12 @@ final class DirectoryNamesTest extends TestCase {
 	 *
 	 * @param string $dir       Directory.
 	 * @param int    $megabytes Megabytes.
-	 * @param bool   $unbounded Whether the names are read without the check.
+	 * @param string $mode      '': the names as the scan reads them; 'unbounded': without the check; 'scanner': the scan itself.
 	 * @return array{exit: int, out: string, err: string}
 	 */
-	private function child( string $dir, int $megabytes, bool $unbounded = false ): array {
+	private function child( string $dir, int $megabytes, string $mode = '' ): array {
 		$process = proc_open(
-			array_merge( array( PHP_BINARY, dirname( __DIR__, 2 ) . '/Fixtures/Files/directory-names-child.php', $dir, (string) $megabytes ), $unbounded ? array( 'unbounded' ) : array() ),
+			array_merge( array( PHP_BINARY, dirname( __DIR__, 2 ) . '/Fixtures/Files/directory-names-child.php', $dir, (string) $megabytes ), '' === $mode ? array() : array( $mode ) ),
 			array(
 				1 => array( 'pipe', 'w' ),
 				2 => array( 'pipe', 'w' ),
@@ -116,9 +116,15 @@ final class DirectoryNamesTest extends TestCase {
 		$this->assertContains( 'listed', $said, 'the control: and some are enough: ' . wp_json_encode_or_export( $said ) );
 		// The control: under a limit the check refuses, reading without the check ends the process with PHP's error.
 		$least = (int) array_search( 'refused', $said, true );
-		$child = $this->child( $dir, $least, true );
+		$child = $this->child( $dir, $least, 'unbounded' );
 		$this->assertNotSame( 0, $child['exit'], 'without the check: ' . $child['out'] );
 		$this->assertStringContainsString( 'Allowed memory size', $child['out'] . $child['err'] );
+		// The scan reads its directories this way: under that limit it says the same, and under the most it lists.
+		$child = $this->child( $dir, $least, 'scanner' );
+		$this->assertSame( 0, $child['exit'], $child['out'] . $child['err'] );
+		$this->assertMatchesRegularExpression( '/\Atoo many \d+\z/', $child['out'], $child['err'] );
+		$child = $this->child( $dir, 48, 'scanner' );
+		$this->assertSame( 'scanned ' . $count, $child['out'], 'the control: ' . $child['err'] );
 	}
 }
 

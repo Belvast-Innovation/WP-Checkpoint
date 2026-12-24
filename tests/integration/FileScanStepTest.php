@@ -73,14 +73,14 @@ final class FileScanStepTest extends JobTestCase {
 	/**
 	 * A runner whose clock advances one second per reading: with a small budget a tick ends after a few units.
 	 */
-	private function runner( int $seconds ): Runner {
+	private function runner( int $seconds, float $per_reading = 1.0 ): Runner {
 		return new Runner(
 			$this->repo,
 			$this->types,
 			new Redactor( Redactor::installation_secrets() ),
 			array(
-				'clock'        => function (): float {
-					$this->now += 1.0;
+				'clock'        => function () use ( $per_reading ): float {
+					$this->now += $per_reading;
 					return $this->now;
 				},
 				'memory'       => static function (): int {
@@ -147,6 +147,35 @@ final class FileScanStepTest extends JobTestCase {
 		$log = (string) file_get_contents( $this->dirs->base() . '/' . $stored->log_path );
 		$this->assertStringContainsString( 'Scan finished', $log );
 		$this->assertStringNotContainsString( $this->site, $log );
+	}
+
+	/**
+	 * The scan times its units: one that took long in the last tick keeps a second from starting in a tick whose time
+	 * left does not cover it, though the budget is far from spent; the tick after that one, whose units were quick,
+	 * goes on to the end.
+	 */
+	public function test_a_unit_is_not_started_when_the_time_left_does_not_cover_the_slowest_of_the_last_tick(): void {
+		$this->types->add( new FixtureJobType( 'scan-only', array( $this->step() ) ) );
+		$job = $this->repo->create( 'scan-only' );
+
+		// A tick whose clock moves 100 seconds a reading: its one unit took 100 seconds or more.
+		$result = $this->runner( 1, 100.0 )->tick( $job->id, $this->now );
+		$this->assertSame( TickResult::MORE, $result->status );
+		$first = (int) $this->repo->find( $job->id )->cursor['scan']['counts']['files'];
+
+		// 120 seconds, a second a reading: the first unit goes, and 150 seconds are not left for a second.
+		$result = $this->runner( 120 )->tick( $job->id, $this->now );
+		$this->assertSame( TickResult::MORE, $result->status, 'the budget was not spent: the unit was not started' );
+		$stored = $this->repo->find( $job->id );
+		$second = (int) $stored->cursor['scan']['counts']['files'];
+		$this->assertGreaterThan( $first, $second, 'the tick\'s first unit ran' );
+		$this->assertLessThanOrEqual( $first + \WPCheckpoint\Files\FileScanner::UNIT_ENTRIES, $second, 'and only that one' );
+		$this->assertSame( 0, (int) ( $stored->cursor[ Runner::RESERVED_KEY ]['no_progress'] ?? 0 ) );
+
+		// That tick's unit took a second: the same budget now covers every unit that is left.
+		$result = $this->runner( 120 )->tick( $job->id, $this->now );
+		$this->assertSame( TickResult::COMPLETED, $result->status, 'the control: 120 seconds are enough for the whole scan' );
+		$this->assertSame( 1501, (int) $this->summary_of( $this->repo->find( $job->id ) )['counts']['files'] );
 	}
 
 	/**

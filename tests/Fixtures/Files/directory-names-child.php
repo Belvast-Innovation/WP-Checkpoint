@@ -8,7 +8,10 @@
  * with PHP's fatal error instead. With "unbounded", the names are read without the check (the control: that the
  * directory and the limit are such that the check is what saves the process).
  *
- * Usage: php directory-names-child.php <directory> <megabytes> [unbounded]
+ * With "scanner", the file scan itself runs over the directory (FileScanner::scan_unit() until done) and prints
+ * "scanned <files>", or "too many <count>" when its listing was refused.
+ *
+ * Usage: php directory-names-child.php <directory> <megabytes> [unbounded|scanner]
  *
  * @package WPCheckpoint
  */
@@ -16,6 +19,8 @@
 require dirname( __DIR__, 2 ) . '/bootstrap.php';
 
 use WPCheckpoint\Files\DirectoryNames;
+use WPCheckpoint\Files\Exclusions;
+use WPCheckpoint\Files\FileScanner;
 use WPCheckpoint\Files\PathKey;
 use WPCheckpoint\Files\TooManyEntries;
 
@@ -28,6 +33,22 @@ gc_mem_caches();
 ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + $megabytes * 1048576 ) ); // phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- the bound this fixture is for.
 
 try {
+	if ( 'scanner' === ( $argv[3] ?? '' ) ) {
+		// The scan itself, over the directory as a content group's own: what it says when the listing is refused.
+		$scanner = new FileScanner( array( array( 'group' => 'uploads', 'path' => $dir, 'prefix' => 'wp-content/uploads' ) ), new Exclusions( array(), array() ) );
+		$state   = FileScanner::initial_state();
+		$files   = 0;
+		while ( empty( $state['done'] ) ) {
+			$state = $scanner->scan_unit(
+				$state,
+				static function () use ( &$files ): void {
+					++$files;
+				}
+			);
+		}
+		echo 'scanned ', $files, "\n";
+		exit( 0 );
+	}
 	$names = DirectoryNames::of( $dir, $unbounded ? -1 : null );
 } catch ( TooManyEntries $e ) {
 	preg_match( '/over (\d+)/', $e->getMessage(), $m );
