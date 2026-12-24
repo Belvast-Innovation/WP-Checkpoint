@@ -57,7 +57,7 @@ final class Manifest {
 	 */
 	const MAX_JSON_OBJECTS = 16384;
 	const MAX_JSON_LISTS   = 4096;
-	const MAX_JSON_VALUES  = 196608;
+	const MAX_JSON_VALUES  = 147456;
 	const MAX_STRING       = 4096;
 	/**
 	 * Largest count or byte size accepted: 2^53 - 1 (exact in JSON) on 64-bit
@@ -164,15 +164,10 @@ final class Manifest {
 		// What json_decode() builds is many times the text (an object of one member in 8 bytes of text is some
 		// hundreds of bytes of memory), so its parts are counted before it builds them: with the strings taken out,
 		// each "{" is an object, each "[" a list, and the values are at most one more than the commas. A text that
-		// is not JSON is counted the same way up to where a decoder would stop. Fails closed.
-		$bare = preg_replace( '/"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"/s', '', $json );
-		if ( ! is_string( $bare ) ) {
-			throw new ManifestError( '', 'The manifest cannot be read.' );
-		}
-		if ( substr_count( $bare, '{' ) > self::MAX_JSON_OBJECTS || substr_count( $bare, '[' ) > self::MAX_JSON_LISTS || substr_count( $bare, ',' ) > self::MAX_JSON_VALUES ) {
+		// is not JSON is counted the same way up to where a decoder would stop.
+		if ( ! self::within_parts( $json ) ) {
 			throw new ManifestError( '', 'The manifest holds more objects, lists or values than any manifest this plugin writes.' );
 		}
-		unset( $bare );
 		// Decoded once, as objects: a JSON object is a stdClass and a JSON array a PHP array, so
 		// the two stay distinguishable and no second tree is built.
 		$object = json_decode( $json, false, self::MAX_DEPTH );
@@ -180,6 +175,55 @@ final class Manifest {
 			throw new ManifestError( '', 'The manifest is not a JSON object.' );
 		}
 		return self::from_object( $object );
+	}
+
+	/**
+	 * Whether a text holds no more objects, lists and commas outside its strings than MAX_JSON_OBJECTS,
+	 * MAX_JSON_LISTS and MAX_JSON_VALUES. Read once from the start, each byte looked at once (no pattern: one that
+	 * skips strings takes the square of the length for a text of quotes that are never closed), and no further than
+	 * the first count that is exceeded. A string that is not closed takes the rest of the text, as it does for a
+	 * decoder, which stops there.
+	 *
+	 * @param string $json Text.
+	 * @return bool
+	 */
+	private static function within_parts( string $json ): bool {
+		$length = strlen( $json );
+		$left   = array(
+			'{' => self::MAX_JSON_OBJECTS,
+			'[' => self::MAX_JSON_LISTS,
+			',' => self::MAX_JSON_VALUES,
+		);
+		$at     = 0;
+		while ( true ) {
+			$at += strcspn( $json, '"{[,', $at );
+			if ( $at >= $length ) {
+				return true;
+			}
+			$byte = $json[ $at ];
+			++$at;
+			if ( '"' !== $byte ) {
+				if ( --$left[ $byte ] < 0 ) {
+					return false;
+				}
+				continue;
+			}
+			// To the quote that closes the string: a backslash takes the byte after it with it.
+			while ( true ) {
+				$at += strcspn( $json, '"\\', $at );
+				if ( $at >= $length ) {
+					return true;
+				}
+				if ( '"' === $json[ $at ] ) {
+					++$at;
+					break;
+				}
+				$at += 2;
+				if ( $at >= $length ) {
+					return true;
+				}
+			}
+		}
 	}
 
 	/**
