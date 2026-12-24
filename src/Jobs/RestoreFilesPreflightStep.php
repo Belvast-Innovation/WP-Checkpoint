@@ -634,6 +634,9 @@ final class RestoreFilesPreflightStep implements Step {
 						$prev['top'] = $top;
 					}
 					$under = $map['group'] . '/' . $map['relative'];
+					// What the file takes whatever its size: an entry for it and for each directory the path before
+					// it is not in (StagingSpace). A float as the bytes are.
+					$cursor['blocks'][ $index ] = (float) ( $cursor['blocks'][ $index ] ?? 0 ) + StagingSpace::entries( $prev['parent'] === $index ? $prev['path'] : '', $under );
 					foreach ( NameClashes::records( $index, $under, $names[ $index ], $at, $prev['parent'] === $index ? $prev['path'] : '' ) as $b => $text_records ) {
 						$records[ $b ] = ( $records[ $b ] ?? '' ) . $text_records;
 					}
@@ -703,6 +706,7 @@ final class RestoreFilesPreflightStep implements Step {
 			'lengths' => $cursor['lengths'],
 			'fs'      => $cursor['fs'],
 			'bytes'   => $cursor['bytes'],
+			'blocks'  => (array) ( $cursor['blocks'] ?? array() ),
 			'count'   => (int) $cursor['count'],
 			'lost'    => (string) ( $cursor['lost'] ?? '' ),
 			'mapped'  => $cursor['mapped'],
@@ -807,6 +811,7 @@ final class RestoreFilesPreflightStep implements Step {
 			'spelled'  => array(), // Group ('' for none) => how many paths the backup spells into it (StagingLayout::spelled()).
 			'tops'     => array(), // Of wanted_tops(), the positions of those the backup restores as other content.
 			'bytes'    => array_fill( 0, count( $staging['parents'] ), 0.0 ),
+			'blocks'   => array_fill( 0, count( $staging['parents'] ), 0.0 ), // Entries (files and their directories), by parent.
 		);
 	}
 
@@ -856,6 +861,7 @@ final class RestoreFilesPreflightStep implements Step {
 				'phase'            => 'missing',
 				'fs'               => $cursor['fs'],
 				'bytes'            => $cursor['bytes'],
+				'blocks'           => (array) ( $cursor['blocks'] ?? array() ),
 				'count'            => (int) $cursor['count'],
 				'lost'             => (string) ( $cursor['lost'] ?? '' ),
 				'mapped'           => $cursor['mapped'],
@@ -929,6 +935,7 @@ final class RestoreFilesPreflightStep implements Step {
 				'phase'            => 'space',
 				'fs'               => $cursor['fs'],
 				'bytes'            => $cursor['bytes'],
+				'blocks'           => (array) ( $cursor['blocks'] ?? array() ),
 				'count'            => (int) $cursor['count'],
 				'lost'             => (string) ( $cursor['lost'] ?? '' ),
 				'mapped'           => $cursor['mapped'],
@@ -1196,8 +1203,9 @@ final class RestoreFilesPreflightStep implements Step {
 		$staged = array();
 		$where  = array();
 		foreach ( (array) $staging['parents'] as $i => $parent ) {
+			// A cursor written before the entries were counted has none: its files are counted by their bytes alone.
 			$fs            = (string) $cursor['fs'][ $i ]['dev'];
-			$staged[ $fs ] = ( $staged[ $fs ] ?? 0.0 ) + (float) $cursor['bytes'][ $i ];
+			$staged[ $fs ] = ( $staged[ $fs ] ?? 0.0 ) + (float) $cursor['bytes'][ $i ] + StagingSpace::ENTRY_BYTES * (float) ( $cursor['blocks'][ $i ] ?? 0 );
 			$where[ $fs ]  = $where[ $fs ] ?? (string) $parent;
 		}
 		if ( in_array( 'plugins', (array) $staging['staged'], true ) ) {
