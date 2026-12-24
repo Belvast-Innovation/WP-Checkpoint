@@ -168,14 +168,18 @@ final class Report {
 			$text = $result;
 		}
 
+		// Tried once for a run of a scheme's characters, from its start, as Redactor's patterns are and for the same
+		// reason (from every word's start in the run it takes time that grows with the square of the run's length):
+		// what stands in the run before the first letter at a word's start is passed over, in pieces that are not
+		// given back, and kept.
 		$result = preg_replace_callback(
-			'#\b([a-z][a-z0-9+.\-]*://)((?:[^/\s:@"\'<>]+(?::[^/\s@"\'<>]*)?@)?)([^/\s:"\'<>?\#]+)#iu',
+			'#(?<![a-z0-9+.\-])((?:[+.\-]++|[0-9][a-z0-9]*+|(?!\b[a-z])[a-z][a-z0-9]*+)*+)\b([a-z][a-z0-9+.\-]*+://)((?:[^/\s:@"\'<>]+(?::[^/\s@"\'<>]*)?@)?)([^/\s:"\'<>?\#]+)#iu',
 			static function ( array $m ): string {
-				$host = $m[3];
+				$host = $m[4];
 				if ( false !== strpos( $host, '{' ) ) {
 					return $m[0];
 				}
-				return $m[1] . $m[2] . '{external-host}';
+				return $m[1] . $m[2] . $m[3] . '{external-host}';
 			},
 			$text
 		);

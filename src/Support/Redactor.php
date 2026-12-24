@@ -38,7 +38,9 @@ final class Redactor {
 	const MIN_SECRET_LENGTH = 4;
 
 	/**
-	 * Key names whose values are secrets, as a regex alternation.
+	 * Key names whose values are secrets, as a regex alternation. Each begins with a, c, p, s or t: the pattern
+	 * for a key and its value in redact() passes over every other character without looking for a key name there
+	 * (a name added here that begins with another letter is added there too; tested).
 	 */
 	const KEY_PATTERN = '(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|credentials?|auth)';
 
@@ -155,19 +157,33 @@ final class Redactor {
 			$text = str_replace( array_keys( $this->needles ), self::MASK, $text );
 		}
 
+		// Each pattern that begins with a run of some class of characters is tried once for a run, from the run's
+		// start (the lookbehind), and takes the run without giving any of it back: tried from every place in the run
+		// it finds the same matches (the run ends where it ends, whatever the place), in time that grows with the
+		// square of the run's length. A text is masked exactly as the patterns without this would mask it (tested
+		// against them on generated texts). What stands in a run before the place a match may begin is passed
+		// over in pieces that are not given back either, so a long run of it is not a search that reaches PCRE's
+		// limit. The quoted key is as it was: it reaches that limit before it takes long.
 		$patterns = array(
-			// user:password@host in URLs.
-			'#(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+(@)#i' => '$1' . self::MASK . '$2',
+			// user:password@host in URLs. A scheme begins with a letter at a word's start: signs, a digit with the
+			// letters and digits after it, and letters and digits from a letter that is not at one, are passed over, none of
+			// them past the run's end (past it, what follows would be read once for each such piece).
+			'#((?<![a-z0-9+.\-])(?:[+.\-]++|[0-9][a-z0-9]*+|(?!\b[a-z])[a-z][a-z0-9]*+)*+\b[a-z][a-z0-9+.\-]*+://[^/\s:@]+:)[^@\s/]+(@)#i' => '$1' . self::MASK . '$2',
 			// Authorization headers and bare bearer/basic tokens.
 			'#\b(bearer|basic)\s+[A-Za-z0-9\-._~+/=]+#i' => '$1 ' . self::MASK,
 			// JSON: "key": "value" / "key": value.
 			'#("[^"]*' . self::KEY_PATTERN . '[^"]*"\s*:\s*)("(?:\\\\.|[^"\\\\])*"|[^,}\s\]]+)#i' => '$1"' . self::MASK . '"',
-			// key=value, key: value, key => value (query strings, ini, logs).
-			'#(\b[A-Za-z0-9_.\-]*' . self::KEY_PATTERN . '[A-Za-z0-9_.\-]*\s*(?:=>|=|:)\s*)(?!\[redacted\])(?:"[^"]*"|\'[^\']*\'|[^\s&,;"\'\]\}]+)#i' => '$1' . self::MASK,
+			// key=value, key: value, key => value (query strings, ini, logs). The run is looked through for a key
+			// word once: what cannot begin one (KEY_PATTERN's words begin with a, c, p, s or t) in whole pieces,
+			// and one of those letters where no key word begins.
+			'#((?<![A-Za-z0-9_.\-])(?=(?:[bd-oqru-z0-9_.\-]++|(?!' . self::KEY_PATTERN . ')[acpst])*+' . self::KEY_PATTERN . ')[A-Za-z0-9_.\-]++\s*(?:=>|=|:)\s*)(?!\[redacted\])(?:"[^"]*"|\'[^\']*\'|[^\s&,;"\'\]\}]+)#i' => '$1' . self::MASK,
 			// AWS access key IDs.
 			'#\b(?:AKIA|ASIA)[0-9A-Z]{16}\b#'            => self::MASK,
-			// E-mail: keep first character and domain.
-			'#\b([A-Za-z0-9])[A-Za-z0-9._%+\-]*@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b#' => '$1***@$2',
+			// E-mail: keep first character and domain. A match may end inside a run (a domain's characters are a
+			// local part's too), so the next one may also begin where the last ended (\G). The address begins
+			// with a letter or digit at a word's start: signs, and a word that begins with an underscore, are
+			// passed over and kept.
+			'#(?:(?<![A-Za-z0-9._%+\-])|\G)((?:[.%+\-]++|_[A-Za-z0-9_]*+)*+)\b([A-Za-z0-9])[A-Za-z0-9._%+\-]*+@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b#' => '$1$2***@$3',
 		);
 
 		foreach ( $patterns as $pattern => $replacement ) {
