@@ -233,8 +233,8 @@ final class Uninstaller {
 
 	/**
 	 * The uninstall stops: its heartbeat did not find the fence its own. The fence is opened again if it still is (the
-	 * heartbeat failed on the database, not on the row: restores on a site sharing the database are not refused for an
-	 * hour), never when another uninstall closed it since; the reason is logged.
+	 * heartbeat failed on the database, not on the row: restores on a site sharing the database are not refused until
+	 * it is healed), never when another uninstall closed it since; the reason is logged.
 	 *
 	 * @param string   $by      This uninstall's run.
 	 * @param string[] $removed What it had done, in order.
@@ -289,7 +289,9 @@ final class Uninstaller {
 	 * by another), and a swap may have entered since. The reason is logged, with what was already done.
 	 *
 	 * The beat comes after the read: a swap that entered after the read did so through a fence opened before it,
-	 * which the beat finds; and the beat makes closed_at now, so the fence is not healed before the step ends.
+	 * which the beat finds; and the beat makes closed_at now, so the fence is not healed before the step ends, as long as
+	 * the step goes no longer than UninstallFence::STALE_SECONDS without a beat (the deletions beat as they go; the
+	 * others are a few statements, or bounded).
 	 *
 	 * @phpstan-impure It reads the database each time.
 	 * @param string   $by      This uninstall's run, when it closed the fence; '' for none.

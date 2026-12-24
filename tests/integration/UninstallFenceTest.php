@@ -505,7 +505,7 @@ final class UninstallFenceTest extends SwapTestCase {
 		$this->seam(
 			static function ( string $point ) use ( &$checks, &$healed, &$after, $wpdb ): void {
 				if ( 'check' === $point && 3 === ++$checks ) {
-					// Before the read for the staging step, its last beat more than an hour ago: an uninstall that runs
+					// Before the read for the staging step, its last beat longer ago than a fence is left closed: an uninstall that runs
 					// that long.
 					$wpdb->update( UninstallFence::name(), array( 'closed_at' => time() - UninstallFence::STALE_SECONDS - 60 ), array( 'id' => UninstallFence::ROW ) );
 				}
@@ -723,7 +723,7 @@ final class UninstallFenceTest extends SwapTestCase {
 		$this->assertContains( 'unit:cancel', $events, 'the control: the first step ran' );
 		$this->assertNotContains( 'unit:staging', $events, 'the next step did not' );
 		$this->assertStringContainsString( 'or the database refused the heartbeat', $log );
-		$this->assertSame( UninstallFence::OPEN, UninstallFence::row()['state'], 'its own fence opened again, not left closed for an hour' );
+		$this->assertSame( UninstallFence::OPEN, UninstallFence::row()['state'], 'its own fence opened again, not left closed until it is healed' );
 		$this->assertTrue( Schema::table_exists() );
 	}
 
