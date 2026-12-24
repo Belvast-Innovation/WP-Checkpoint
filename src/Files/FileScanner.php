@@ -760,13 +760,13 @@ final class FileScanner {
 	 *
 	 * @param string $dir Directory.
 	 * @return string[]|null
+	 * @throws TooManyEntries When the directory has more entries than this process's memory can list (DirectoryNames).
 	 */
 	private function sorted_names( string $dir ) {
-		$listing = Listing::of( $dir );
-		if ( ! $listing->listable() ) {
+		$names = DirectoryNames::of( $dir );
+		if ( null === $names ) {
 			return null; // Recorded by the caller.
 		}
-		$names = $listing->names();
 		sort( $names, SORT_STRING );
 		return $names;
 	}

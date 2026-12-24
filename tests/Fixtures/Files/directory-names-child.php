@@ -1,0 +1,43 @@
+<?php
+/**
+ * Run as a process of its own (see DirectoryNamesTest): lists one directory the way the file scan does on its first
+ * visit (the names, sorted, then the names that differ only in case or Unicode form), under a memory limit of what
+ * the process holds plus the megabytes given. In a process of its own because the limit must be a real one.
+ *
+ * Prints "listed <count>" or "too many <count>"; a listing that needs more memory than the limit ends the process
+ * with PHP's fatal error instead. With "unbounded", the names are read without the check (the control: that the
+ * directory and the limit are such that the check is what saves the process).
+ *
+ * Usage: php directory-names-child.php <directory> <megabytes> [unbounded]
+ *
+ * @package WPCheckpoint
+ */
+
+require dirname( __DIR__, 2 ) . '/bootstrap.php';
+
+use WPCheckpoint\Files\DirectoryNames;
+use WPCheckpoint\Files\PathKey;
+use WPCheckpoint\Files\TooManyEntries;
+
+$dir       = (string) ( $argv[1] ?? '' );
+$megabytes = (int) ( $argv[2] ?? 0 );
+$unbounded = 'unbounded' === ( $argv[3] ?? '' );
+
+gc_collect_cycles();
+gc_mem_caches();
+ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + $megabytes * 1048576 ) ); // phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- the bound this fixture is for.
+
+try {
+	$names = DirectoryNames::of( $dir, $unbounded ? -1 : null );
+} catch ( TooManyEntries $e ) {
+	preg_match( '/over (\d+)/', $e->getMessage(), $m );
+	echo 'too many ', (int) ( $m[1] ?? 0 ), "\n";
+	exit( 0 );
+}
+if ( null === $names ) {
+	echo "not opened\n";
+	exit( 0 );
+}
+sort( $names, SORT_STRING );
+PathKey::collisions( $names );
+echo 'listed ', count( $names ), "\n";

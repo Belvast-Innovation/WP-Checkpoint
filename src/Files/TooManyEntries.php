@@ -1,0 +1,35 @@
+<?php
+/**
+ * A directory has more entries than the file scan can list within this process's memory.
+ *
+ * @package WPCheckpoint
+ */
+
+namespace WPCheckpoint\Files;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Thrown by DirectoryNames::of(). Not to be tried again as it is: the same directory under the same limit ends the
+ * same way, so the job fails with this text (the path is masked where the text leaves the engine).
+ */
+final class TooManyEntries extends \RuntimeException {
+
+	/**
+	 * Constructor.
+	 *
+	 * @param string $dir   The directory.
+	 * @param int    $count The entries read when the reading stopped.
+	 * @param int    $limit The memory limit, in bytes.
+	 */
+	public function __construct( string $dir, int $count, int $limit ) {
+		parent::__construct(
+			sprintf(
+				'The directory %1$s holds more entries (over %2$d) than can be listed for a backup within the memory limit of this PHP process (%3$d MB). Raise memory_limit, or exclude that directory from the backup, then start the backup again.',
+				$dir,
+				$count,
+				(int) round( $limit / 1048576 )
+			)
+		);
+	}
+}
