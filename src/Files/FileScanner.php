@@ -716,11 +716,12 @@ final class FileScanner {
 	 * @throws \RuntimeException When the frame's position cannot be read back.
 	 */
 	private static function position( array $frame ): string {
-		if ( ! isset( $frame[ self::AFTER_HEX ] ) ) {
+		if ( ! array_key_exists( self::AFTER_HEX, $frame ) ) {
 			return (string) $frame['after'];
 		}
 		$hex = $frame[ self::AFTER_HEX ];
-		$raw = is_string( $hex ) && '' !== $hex && 1 === preg_match( '/\A(?:[0-9a-f]{2})+\z/', $hex ) ? hex2bin( $hex ) : false;
+		// Only next to the mark at() wrote with it: a version that does not know the hex moves 'after' and leaves the hex.
+		$raw = '?' === ( $frame['after'] ?? null ) && is_string( $hex ) && 1 === preg_match( '/\A(?:[0-9a-f]{2})+\z/', $hex ) ? hex2bin( $hex ) : false;
 		if ( ! is_string( $raw ) ) {
 			// Never back to the directory's start: that lists every entry before it a second time.
 			throw new \RuntimeException( 'The file scan cannot read back where it was in a directory.' );

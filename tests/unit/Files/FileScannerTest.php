@@ -319,6 +319,21 @@ final class FileScannerTest extends TestCase {
 			}
 		);
 		$this->assertSame( array( 'wp-content/uploads/b.txt' ), $lines );
+
+		// The bytes count only next to the mark written with them: a version that does not know them moves the name
+		// and leaves them, and they are then where the scan was before that.
+		$state['stack'][0]['after'] = 'a.txt';
+		try {
+			$scanner->scan_unit(
+				$state,
+				static function ( array $line ) use ( &$lines ): void {
+					$lines[] = $line['p'];
+				}
+			);
+			$this->fail( 'the scan went on from bytes left behind' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'The file scan cannot read back where it was in a directory.', $e->getMessage() );
+		}
 	}
 
 	/**
@@ -331,6 +346,7 @@ final class FileScannerTest extends TestCase {
 			'half a byte'   => array( '616' ),
 			'upper case'    => array( '6A' ),
 			'not a string'  => array( 97 ),
+			'null'          => array( null ),
 			'a line after'  => array( "61\n" ),
 		);
 	}
