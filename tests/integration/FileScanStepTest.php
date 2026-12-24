@@ -406,7 +406,7 @@ final class FileScanStepTest extends JobTestCase {
 	public function test_a_site_whose_directories_are_not_utf8_is_scanned_across_ticks_and_its_paths_are_read_back_as_they_were(): void {
 		$bad = $this->root . "/k\xe4se";
 		$names = array( 'one', 'two', 'three', 'four', 'five', 'six', 'seven' );
-		foreach ( $names as $name ) {
+		foreach ( array_merge( $names, array( 'plugins' ) ) as $name ) {
 			mkdir( $bad . '/wp-content/' . $name, 0755, true );
 			for ( $i = 0; $i < 40; $i++ ) {
 				file_put_contents( sprintf( '%s/wp-content/%s/f%02d.txt', $bad, $name, $i ), $name );
@@ -426,12 +426,12 @@ final class FileScanStepTest extends JobTestCase {
 				'uploads'    => $bad . '/wp-content/' . $uploads,
 			);
 		};
-		$run  = function ( string $type, callable $directories ): array {
+		$run  = function ( string $type, callable $directories, array $groups = array( 'uploads' ) ): array {
 			$this->types->add( new FixtureJobType( $type, array( FileScanStep::from_plan_in( $directories, \WPCheckpoint\Archive\Manifest::DEFAULT_CHUNK, null, 5 ) ) ) );
 			$job  = $this->repo->create( $type );
 			$work = Residue::work_dir( $job->storage_path, $job->id );
 			$this->assertTrue( wp_mkdir_p( $work ) );
-			\WPCheckpoint\Jobs\ExportPlan::write( $work, \WPCheckpoint\Jobs\ExportPlan::PLAN, array( 'groups' => array( 'uploads' ), 'exclusions' => array() ) );
+			\WPCheckpoint\Jobs\ExportPlan::write( $work, \WPCheckpoint\Jobs\ExportPlan::PLAN, array( 'groups' => $groups, 'exclusions' => array() ) );
 			$records = array();
 			$result  = $this->runner( 1 )->tick( $job->id, $this->now );
 			for ( $ticks = 1; TickResult::MORE === $result->status && $ticks < 400; $ticks++ ) {
@@ -457,14 +457,16 @@ final class FileScanStepTest extends JobTestCase {
 		}
 		$this->assertCount( 40, $this->index_lines( $job ) );
 
-		// The group is somewhere else every time it is asked for: held out at a path recorded, and that path stays.
+		// One group is somewhere else every time it is asked for: held out at a path recorded, and that path stays
+		// while the other group, which stays where it is, is listed over the ticks that follow.
 		$asked                 = 0;
 		list( $records, $job ) = $run(
 			'scan-bytes-held',
 			static function () use ( $dirs, $names, &$asked ): array {
 				// Seven places by turns: whatever the number of times a tick asks, two it compares are not the same one.
 				return $dirs( $names[ ++$asked % 7 ] );
-			}
+			},
+			array( 'plugins', 'uploads' )
 		);
 		$held = array();
 		foreach ( $records as $record ) {
@@ -483,7 +485,9 @@ final class FileScanStepTest extends JobTestCase {
 				$names
 			)
 		);
-		$this->assertSame( array(), $this->index_lines( $job ), 'none of its files is listed' );
+		$lines = $this->index_lines( $job );
+		$this->assertCount( 40, $lines, 'the group that stayed, each file once' );
+		$this->assertSame( array(), preg_grep( '#"p":"wp-content/plugins/#', $lines, PREG_GREP_INVERT ), 'and none of the files of the group held out' );
 	}
 
 	/**
