@@ -400,6 +400,21 @@ final class EngineTest extends TestCase {
 		$this->assertSame( 1, $beyond->too_deep() );
 		$this->assertSame( 0, $beyond->replaced() );
 		$this->assertSame( $wrap( Engine::MAX_NESTED + 1 ), $beyond->value() );
+
+		// Text that begins with a serialization and goes on, below the limit, is text: replaced, not left.
+		$begins = 's:' . strlen( self::OLD ) . ':"' . self::OLD . '";x';
+		$data   = $begins;
+		for ( $i = 0; $i <= Engine::MAX_NESTED; $i++ ) {
+			$data = serialize( array( $data ) );
+		}
+		$went_on = self::engine()->value( $data );
+		$this->assertSame( 0, $went_on->too_deep() );
+		$this->assertSame( 1, $went_on->replaced() );
+		$inner = $went_on->value();
+		for ( $i = 0; $i <= Engine::MAX_NESTED; $i++ ) {
+			$inner = unserialize( $inner, array( 'allowed_classes' => false ) )[0]; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- the cross-check the tests of this directory make.
+		}
+		$this->assertSame( str_replace( self::OLD, self::NEW, $begins ), $inner );
 	}
 
 	public function test_unchanged_strings_keep_their_length_as_written(): void {
