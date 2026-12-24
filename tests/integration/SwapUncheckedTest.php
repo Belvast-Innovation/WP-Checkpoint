@@ -388,7 +388,7 @@ final class SwapUncheckedTest extends SwapTestCase {
 			$undone = $this->through( $job );
 			$this->assertSame( Job::PAUSED, $undone->status, (string) $undone->last_error );
 			$this->assertSame( SwapStep::AFTER_UNDO_QUESTION, $undone->questions[0]['id'] ?? null );
-			$this->assertSame( array( 'http://own.invalid/site' ), array_values( array_unique( $there ) ), 'the control: the site\'s own table is in place again' );
+			$this->assertSame( array( 'http://own.invalid/site' ), array_values( array_unique( $there ) ), 'the control: the site\'s own table is in place again; found ' . wp_json_encode( $undone->cursor['after_undo_found'] ?? null ) . '; log: ' . substr( (string) file_get_contents( Plugin::instance()->directories()->base() . '/' . $undone->log_path ), -1500 ) );
 			$this->assertNotSame( array(), $asked );
 			foreach ( $asked as $url ) {
 				$this->assertMatchesRegularExpression( '#\Ahttp://own\.invalid/site/(\?|wp/wp-login\.php\?)#', $url );

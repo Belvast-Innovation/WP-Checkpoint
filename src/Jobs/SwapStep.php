@@ -3802,6 +3802,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		} catch ( NotHere $e ) {
 			throw $e; // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- rethrown unchanged: a run without WordPress leaves the job as it is (Runner).
 		} catch ( \RuntimeException $e ) {
+			$context->logger()->warning( 'This site\'s address could not be read for the checks', array( 'error' => $e->getMessage() ) );
 			return null;
 		}
 	}
