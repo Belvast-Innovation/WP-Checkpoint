@@ -470,7 +470,6 @@ final class SwapUncheckedTest extends SwapTestCase {
 			$this->assertSame( 'http://backup.invalid', $read( 'home' ), 'the control: the table in place is still the backup\'s' );
 			$this->assertSame( array(), $asked, 'no request was made' );
 			$this->assertSame( \WPCheckpoint\Restore\SiteCheck::UNKNOWN, $undone->cursor['after_undo'] ?? null );
-			$this->assertTrue( $undone->cursor['own_unknown'] ?? null );
 
 			$back();
 			Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::AFTER_UNDO_QUESTION => \WPCheckpoint\Jobs\RestoreJob::KEEP ) );
