@@ -399,6 +399,98 @@ final class FileScanStepTest extends JobTestCase {
 	}
 
 	/**
+	 * A site whose directories are not valid UTF-8 (a server path need not be): the record of the roots is in the cursor,
+	 * which is stored as JSON. The scan spans ticks and ends, with each path read back as its bytes; and a group that
+	 * keeps changing is held out at the path recorded, tick after tick.
+	 */
+	public function test_a_site_whose_directories_are_not_utf8_is_scanned_across_ticks_and_its_paths_are_read_back_as_they_were(): void {
+		$bad = $this->root . "/k\xe4se";
+		$names = array( 'one', 'two', 'three', 'four', 'five', 'six', 'seven' );
+		foreach ( array_merge( $names, array( 'plugins' ) ) as $name ) {
+			mkdir( $bad . '/wp-content/' . $name, 0755, true );
+			for ( $i = 0; $i < 40; $i++ ) {
+				file_put_contents( sprintf( '%s/wp-content/%s/f%02d.txt', $bad, $name, $i ), $name );
+			}
+		}
+		if ( ! is_dir( $bad . '/wp-content/one' ) || false !== json_encode( $bad ) ) {
+			$this->markTestSkipped( 'this file system does not keep a name that is not UTF-8' );
+		}
+		$dirs = static function ( string $uploads ) use ( $bad ): array {
+			return array(
+				'abspath'    => $bad . '/',
+				'content'       => $bad . '/wp-content',
+				'other-content' => $bad . '/wp-content',
+				'plugins'    => $bad . '/wp-content/plugins',
+				'mu-plugins' => $bad . '/wp-content/mu-plugins',
+				'themes'     => $bad . '/wp-content/themes',
+				'uploads'    => $bad . '/wp-content/' . $uploads,
+			);
+		};
+		$run  = function ( string $type, callable $directories, array $groups = array( 'uploads' ) ): array {
+			$this->types->add( new FixtureJobType( $type, array( FileScanStep::from_plan_in( $directories, \WPCheckpoint\Archive\Manifest::DEFAULT_CHUNK, null, 5 ) ) ) );
+			$job  = $this->repo->create( $type );
+			$work = Residue::work_dir( $job->storage_path, $job->id );
+			$this->assertTrue( wp_mkdir_p( $work ) );
+			\WPCheckpoint\Jobs\ExportPlan::write( $work, \WPCheckpoint\Jobs\ExportPlan::PLAN, array( 'groups' => $groups, 'exclusions' => array() ) );
+			$records = array();
+			$result  = $this->runner( 1 )->tick( $job->id, $this->now );
+			for ( $ticks = 1; TickResult::MORE === $result->status && $ticks < 400; $ticks++ ) {
+				$records[] = (array) ( $this->repo->find( $job->id )->cursor['roots'] ?? array() );
+				$result    = $this->runner( 1 )->tick( $job->id, $this->now );
+			}
+			$stored = $this->repo->find( $job->id );
+			$this->assertSame( TickResult::COMPLETED, $result->status, (string) $stored->last_error );
+			return array( $records, $stored );
+		};
+
+		// The directories stay as they are: every file once, over more than one tick.
+		list( $records, $job ) = $run(
+			'scan-bytes',
+			static function () use ( $dirs ): array {
+				return $dirs( 'one' );
+			}
+		);
+		$this->assertGreaterThan( 1, count( $records ), 'the control: the scan went on from a stored cursor' );
+		foreach ( $records as $record ) {
+			$this->assertSame( array( 'hex' => bin2hex( $bad . '/wp-content/one' ) ), $record['paths']['uploads'] ?? null, 'the path, as its bytes' );
+			$this->assertSame( array( 'hex' => bin2hex( $bad . '/wp-content/plugins' ) ), $record['paths']['plugins'] ?? null, 'and that of a group not chosen' );
+		}
+		$this->assertCount( 40, $this->index_lines( $job ) );
+
+		// One group is somewhere else every time it is asked for: held out at a path recorded, and that path stays
+		// while the other group, which stays where it is, is listed over the ticks that follow.
+		$asked                 = 0;
+		list( $records, $job ) = $run(
+			'scan-bytes-held',
+			static function () use ( $dirs, $names, &$asked ): array {
+				// Seven places by turns: whatever the number of times a tick asks, two it compares are not the same one.
+				return $dirs( $names[ ++$asked % 7 ] );
+			},
+			array( 'plugins', 'uploads' )
+		);
+		$held = array();
+		foreach ( $records as $record ) {
+			if ( isset( $record['held']['uploads'] ) ) {
+				$held[] = $record['held']['uploads'];
+			}
+		}
+		$this->assertGreaterThan( 1, count( $held ), 'the control: the group was held out, and a tick went on from that' );
+		$this->assertCount( 1, array_unique( array_map( 'serialize', $held ) ), 'the same path on every tick after' );
+		$this->assertContains(
+			$held[0],
+			array_map(
+				static function ( string $name ) use ( $bad ): array {
+					return array( 'hex' => bin2hex( $bad . '/wp-content/' . $name ) );
+				},
+				$names
+			)
+		);
+		$lines = $this->index_lines( $job );
+		$this->assertCount( 40, $lines, 'the group that stayed, each file once' );
+		$this->assertSame( array(), preg_grep( '#"p":"wp-content/plugins/#', $lines, PREG_GREP_INVERT ), 'and none of the files of the group held out' );
+	}
+
+	/**
 	 * An export's scan resolves the roots on every tick. A checkpoint a version before the canonical paths wrote
 	 * has lines under that version's prefixes: the scan stops with the reason instead of adding lines under others.
 	 */

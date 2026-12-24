@@ -104,7 +104,7 @@ final class JobStore {
 	 * @param string        $table        The jobs table.
 	 * @param string        $fence        The uninstall fence's table (UninstallFence::name()).
 	 * @param callable      $now          function(): int, the database's clock.
-	 * @param callable      $encode       function( mixed ): string|false, the encoder of cursors and options.
+	 * @param callable      $encode       function( mixed ): string|false, the encoder of cursors and options (PlainJson: it throws for a value JSON cannot hold as it is, and never writes another in its place).
 	 * @param callable      $redact       function( string ): string.
 	 * @param callable      $fit          function( string ): string, a progress message as its column takes it.
 	 * @param callable      $no_secrets   function( array ): void, throws when a cursor holds a secret.

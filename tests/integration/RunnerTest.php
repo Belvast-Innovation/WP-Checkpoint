@@ -673,6 +673,87 @@ final class RunnerTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'Cleanup failed', (string) file_get_contents( $this->base . '/' . $stored->log_path ) );
 	}
 
+	/**
+	 * A cursor JSON cannot hold as it is (a string that is not valid UTF-8) is never written as something else: the
+	 * job fails at the step, with the cursor as last written, however the step handed the cursor over.
+	 *
+	 * @dataProvider ways_to_hand_a_cursor_over
+	 *
+	 * @param string $way How the step hands its cursor over.
+	 */
+	public function test_a_cursor_that_json_cannot_hold_fails_the_job_and_is_not_written_as_something_else( string $way ): void {
+		$read = null;
+		$make = static function ( string $name ) use ( $way, &$read ): ClosureStep {
+			return new ClosureStep(
+				's',
+				static function ( JobContext $ctx ) use ( $way, $name, &$read ): StepResult {
+					$cursor = array(
+						'seen' => 1 + (int) ( $ctx->cursor()['seen'] ?? 0 ),
+						'name' => $name,
+					);
+					if ( $cursor['seen'] > 1 ) {
+						$read = $ctx->cursor()['name'] ?? null; // What the step is given back, in this tick or a later one.
+						return StepResult::done();
+					}
+					if ( 'checkpoint' === $way ) {
+						$ctx->checkpoint( $cursor, 10, 'at a name' );
+					}
+					if ( 'wait' === $way ) {
+						return StepResult::wait( 5, $cursor, 'waiting' );
+					}
+					if ( 'ask' === $way ) {
+						return StepResult::ask(
+							$cursor,
+							array(
+								array(
+									'id'      => 'go_on',
+									'kind'    => 'confirm',
+									'choices' => array( 'yes', 'no' ),
+								),
+							),
+							'asking'
+						);
+					}
+					return StepResult::progress( $cursor, 10, 'at a name' );
+				}
+			);
+		};
+
+		// The control: with a name JSON holds, the cursor is written and read back as the step gave it.
+		$this->register( 'named', array( $make( 'plain.txt' ) ) );
+		$job = $this->repo->create( 'named' );
+		$this->assertNotSame( TickResult::FAILED, $this->runner()->tick( $job->id )->status );
+		// The step went on within the tick and was given the name back, or the tick ended (a wait, a question) and the
+		// row holds it.
+		$this->assertSame( 'plain.txt', $read ?? ( $this->repo->find( $job->id )->cursor['name'] ?? null ) );
+		$read = null;
+
+		$this->types = new JobTypes();
+		$this->register( 'named', array( $make( "bad\xff.txt" ) ) );
+		$job    = $this->repo->create( 'named' );
+		$result = $this->runner()->tick( $job->id );
+		$this->assertSame( TickResult::FAILED, $result->status );
+		$stored = $this->repo->find( $job->id );
+		$this->assertSame( Job::FAILED, $stored->status );
+		$this->assertStringContainsString( 'Step "s": JsonException', $stored->last_error );
+		$this->assertArrayNotHasKey( 'name', $stored->cursor, 'nothing of the cursor was written' );
+		$this->assertArrayNotHasKey( 'seen', $stored->cursor );
+		$this->assertNull( $read, 'and the step was not run again on it' );
+		$this->assertSame( array(), $stored->questions );
+	}
+
+	/**
+	 * @return array<string, array{0: string}>
+	 */
+	public static function ways_to_hand_a_cursor_over(): array {
+		return array(
+			'progress'   => array( 'progress' ),
+			'checkpoint' => array( 'checkpoint' ),
+			'wait'       => array( 'wait' ),
+			'ask'        => array( 'ask' ),
+		);
+	}
+
 	public function test_no_progress_three_times_fails_but_checkpoints_count_as_progress(): void {
 		$this->register( 'stuck', array( new ClosureStep( 's', static function ( JobContext $ctx ): StepResult {
 			return StepResult::progress( $ctx->cursor(), 0, 'still here' );
