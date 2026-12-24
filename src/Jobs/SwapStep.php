@@ -2322,7 +2322,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			SelfCheck::put( $db, $fence, SelfCheck::table( $this->base_prefix() ), SelfCheck::value( $fence['id'], $nonce, hash( 'sha256', $key ) ) );
 			$this->let_through( $context, $file, hash( 'sha256', $key ) );
 			$this->at( 'undo_check_written' );
-			$found = $this->check_site( $context, $db, $key, $nonce, $cursor );
+			// The rollback is recorded as made ("restored"; its plan may be gone by now): the options table in place
+			// is this site's own again, and the address is read from it.
+			$found = $this->check_site( $context, $db, $key, $nonce, null );
 			$this->at( 'undo_checked' );
 			$tries = (int) ( $cursor['tries'] ?? 0 ) + 1;
 			if ( SiteCheck::UNKNOWN === $found['verdict'] && $tries < self::CHECK_TRIES ) {
@@ -3713,14 +3715,15 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * Check the restored site (Restore\SiteCheck), or ask the "verify" part (tests: true passed, a check id failed,
 	 * or SiteCheck's own result).
 	 *
-	 * @param JobContext           $context Context.
-	 * @param Queries              $db      Connection.
-	 * @param string               $key     The pass key.
-	 * @param string               $nonce   The one-time value of the self-check row.
-	 * @param array<string, mixed> $cursor Cursor (its attempt: where this site's own options table is, own_options()).
+	 * @param JobContext                $context Context.
+	 * @param Queries                   $db      Connection.
+	 * @param string                    $key     The pass key.
+	 * @param string                    $nonce   The one-time value of the self-check row.
+	 * @param array<string, mixed>|null $cursor  Cursor (its attempt: where this site's own options table is,
+	 *                                           own_options()); null when the site is recorded as put back.
 	 * @return array{verdict: string, check: string, why: string, status: int}
 	 */
-	private function check_site( JobContext $context, Queries $db, string $key, string $nonce, array $cursor ): array {
+	private function check_site( JobContext $context, Queries $db, string $key, string $nonce, ?array $cursor ): array {
 		$this->cli_only( 'check_site' );
 		if ( isset( $this->parts['verify'] ) ) {
 			$said = call_user_func(
@@ -3780,13 +3783,13 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * restored site redirects from there to its own address, the check cannot tell and says so ("other_host").
 	 * Null when the options cannot be read, or where this site's own table is cannot be told.
 	 *
-	 * @param JobContext           $context Context.
-	 * @param Queries              $db      Connection.
-	 * @param array<string, mixed> $cursor  Cursor (its attempt).
+	 * @param JobContext                $context Context.
+	 * @param Queries                   $db      Connection.
+	 * @param array<string, mixed>|null $cursor  Cursor (its attempt); null when the site is recorded as put back.
 	 * @return array{home: string, login: string, self: string}|null
 	 * @throws NotHere When a run without WordPress cannot go on here (rethrown unchanged).
 	 */
-	private function check_urls( JobContext $context, Queries $db, array $cursor ) {
+	private function check_urls( JobContext $context, Queries $db, ?array $cursor ) {
 		if ( isset( $this->parts['urls'] ) ) {
 			return (array) call_user_func( $this->parts['urls'] );
 		}
@@ -3813,14 +3816,18 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * (the plan does not replace it, or it is not swapped in, or it was put back: the restored copy is under its
 	 * staging name again). Told from one listing of the plan entry's three names, by what is there.
 	 *
-	 * @param JobContext           $context Context.
-	 * @param Queries              $db      Connection.
-	 * @param array<string, mixed> $cursor  Cursor (its attempt).
+	 * @param JobContext                $context Context.
+	 * @param Queries                   $db      Connection.
+	 * @param array<string, mixed>|null $cursor  Cursor (its attempt); null when the site is recorded as put back
+	 *                                           (the table in place).
 	 * @return string Table name.
 	 * @throws \RuntimeException When the names there are neither of those (which table is this site's cannot be told).
 	 */
-	private function own_options( JobContext $context, Queries $db, array $cursor ): string {
-		$name    = $this->base_prefix() . 'options';
+	private function own_options( JobContext $context, Queries $db, ?array $cursor ): string {
+		$name = $this->base_prefix() . 'options';
+		if ( null === $cursor ) {
+			return $name;
+		}
 		$entries = $this->entries( $context, $db, $cursor );
 		foreach ( $entries['tables'] as $entry ) {
 			if ( $name !== $entry['live'] ) {
