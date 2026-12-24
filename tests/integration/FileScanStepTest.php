@@ -405,7 +405,8 @@ final class FileScanStepTest extends JobTestCase {
 	 */
 	public function test_a_site_whose_directories_are_not_utf8_is_scanned_across_ticks_and_its_paths_are_read_back_as_they_were(): void {
 		$bad = $this->root . "/k\xe4se";
-		foreach ( array( 'one', 'two' ) as $name ) {
+		$names = array( 'one', 'two', 'three', 'four', 'five', 'six', 'seven' );
+		foreach ( $names as $name ) {
 			mkdir( $bad . '/wp-content/' . $name, 0755, true );
 			for ( $i = 0; $i < 40; $i++ ) {
 				file_put_contents( sprintf( '%s/wp-content/%s/f%02d.txt', $bad, $name, $i ), $name );
@@ -460,8 +461,9 @@ final class FileScanStepTest extends JobTestCase {
 		$asked                 = 0;
 		list( $records, $job ) = $run(
 			'scan-bytes-held',
-			static function () use ( $dirs, &$asked ): array {
-				return $dirs( 0 === ++$asked % 2 ? 'one' : 'two' );
+			static function () use ( $dirs, $names, &$asked ): array {
+				// Seven places by turns: whatever the number of times a tick asks, two it compares are not the same one.
+				return $dirs( $names[ ++$asked % 7 ] );
 			}
 		);
 		$held = array();
@@ -472,7 +474,15 @@ final class FileScanStepTest extends JobTestCase {
 		}
 		$this->assertGreaterThan( 1, count( $held ), 'the control: the group was held out, and a tick went on from that' );
 		$this->assertCount( 1, array_unique( array_map( 'serialize', $held ) ), 'the same path on every tick after' );
-		$this->assertContains( $held[0], array( array( 'hex' => bin2hex( $bad . '/wp-content/one' ) ), array( 'hex' => bin2hex( $bad . '/wp-content/two' ) ) ) );
+		$this->assertContains(
+			$held[0],
+			array_map(
+				static function ( string $name ) use ( $bad ): array {
+					return array( 'hex' => bin2hex( $bad . '/wp-content/' . $name ) );
+				},
+				$names
+			)
+		);
 		$this->assertSame( array(), $this->index_lines( $job ), 'none of its files is listed' );
 	}
 
