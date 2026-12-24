@@ -148,18 +148,19 @@ final class ToolsTabTest extends WP_UnitTestCase {
 			$this->assertStringContainsString( 'has not checked yet', $html );
 			$this->assertSame( 1, substr_count( $html, 'location ~*' ) );
 
-			// On the Tools tab the rule is shown once, by the tab, and the check's row is a warning.
+			// On the Tools tab the rule is shown once, by the tab.
 			$_GET['tab'] = 'tools';
-			$html        = $this->render( $dirs );
-			$this->assertSame( 1, substr_count( $html, 'location ~*' ) );
 			ob_start();
 			( new Notices( $dirs ) )->render();
 			$this->assertStringNotContainsString( 'location ~*', (string) ob_get_clean() );
 			$this->assertSame( 0, $requests, 'saying so asked nothing of the web server' );
+			$html = $this->render( $dirs ); // The tab's own environment checks may ask (its loopback check).
+			$this->assertSame( 1, substr_count( $html, 'location ~*' ) );
 
 			// The observation works: the check itself is a request, and after it the notice is the check's own.
+			$before = $requests;
 			$this->assertSame( Protection::STATUS_UNVERIFIED, $dirs->verify_protection()['status'] );
-			$this->assertGreaterThan( 0, $requests );
+			$this->assertGreaterThan( $before, $requests );
 			$after = new Directories( array( 'is_web_request' => false, 'document_root' => '' ) );
 			$this->assertFalse( Protection::unchecked( $after->state() ) );
 			$this->assertArrayNotHasKey( 'unchecked', ( new Notices( $after ) )->notices() );
