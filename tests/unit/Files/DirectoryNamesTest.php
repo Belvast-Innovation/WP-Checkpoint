@@ -48,9 +48,9 @@ final class DirectoryNamesTest extends TestCase {
 	 * @param string $mode      '': the names as the scan reads them; 'unbounded': without the check; 'scanner': the scan itself.
 	 * @return array{exit: int, out: string, err: string}
 	 */
-	private function child( string $dir, int $megabytes, string $mode = '' ): array {
+	private function child( string $dir, int $megabytes, string $mode = '', array $more = array() ): array {
 		$process = proc_open(
-			array_merge( array( PHP_BINARY, dirname( __DIR__, 2 ) . '/Fixtures/Files/directory-names-child.php', $dir, (string) $megabytes ), '' === $mode ? array() : array( $mode ) ),
+			array_merge( array( PHP_BINARY, dirname( __DIR__, 2 ) . '/Fixtures/Files/directory-names-child.php', $dir, (string) $megabytes ), '' === $mode ? array() : array( $mode ), array_map( 'strval', $more ) ),
 			array(
 				1 => array( 'pipe', 'w' ),
 				2 => array( 'pipe', 'w' ),
@@ -93,12 +93,29 @@ final class DirectoryNamesTest extends TestCase {
 			$this->fail( 'the reading went on' );
 		} catch ( TooManyEntries $e ) {
 			$this->assertStringContainsString( $dir, $e->getMessage() );
-			$this->assertStringContainsString( 'over ' . DirectoryNames::CHECK_EVERY . ')', $e->getMessage() );
+			$this->assertStringContainsString( '(' . DirectoryNames::CHECK_EVERY . ' read so far)', $e->getMessage() );
 			$this->assertStringContainsString( '(' . (int) round( $limit / 1048576 ) . ' MB)', $e->getMessage() );
 			$this->assertStringContainsString( 'Raise memory_limit, or exclude that directory', $e->getMessage() );
 		}
 		// A directory with fewer names than one look is never held against the limit.
 		$this->assertCount( 5, DirectoryNames::of( $this->directory( 'few', 5 ), $limit ) );
+	}
+
+	/**
+	 * What needed() asks to be free is enough for the sort and the comparison, on this PHP: for short names and long
+	 * ones (the cost is mostly one of each entry), with nothing else free. No files: the names are made in the child.
+	 */
+	public function test_what_is_asked_to_be_free_is_enough_for_names_short_and_long(): void {
+		foreach ( array( array( 150000, 8 ), array( 150000, 30 ), array( 40000, 200 ) ) as $case ) {
+			$child = $this->child( '-', 0, 'synthetic', $case );
+			$told  = sprintf( "%d names of %d bytes: exit %d\nstdout: %s\nstderr: %s", $case[0], $case[1], $child['exit'], substr( $child['out'], -300 ), substr( $child['err'], -300 ) );
+			$this->assertSame( 0, $child['exit'], $told );
+			$this->assertSame( 'fits ' . $case[0], $child['out'], $told );
+		}
+		// The control: the limit binds. A third of it is not enough, and the process ends with PHP's error.
+		$child = $this->child( '-', 0, 'synthetic', array( 150000, 8, 3 ) );
+		$this->assertNotSame( 0, $child['exit'], $child['out'] );
+		$this->assertStringContainsString( 'Allowed memory size', $child['out'] . $child['err'] );
 	}
 
 	public function test_under_a_real_limit_a_large_directory_is_listed_or_refused_and_never_ends_the_process(): void {

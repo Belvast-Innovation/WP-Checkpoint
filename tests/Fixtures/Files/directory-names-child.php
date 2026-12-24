@@ -11,7 +11,10 @@
  * With "scanner", the file scan itself runs over the directory (FileScanner::scan_unit() until done) and prints
  * "scanned <files>", or "too many <count>" when its listing was refused.
  *
+ * With "synthetic", no directory is read (see below).
+ *
  * Usage: php directory-names-child.php <directory> <megabytes> [unbounded|scanner]
+ *        php directory-names-child.php - 0 synthetic <count> <length> [divisor]
  *
  * @package WPCheckpoint
  */
@@ -27,6 +30,26 @@ use WPCheckpoint\Files\TooManyEntries;
 $dir       = (string) ( $argv[1] ?? '' );
 $megabytes = (int) ( $argv[2] ?? 0 );
 $unbounded = 'unbounded' === ( $argv[3] ?? '' );
+
+if ( 'synthetic' === ( $argv[3] ?? '' ) ) {
+	// No directory: <count> names of <length> bytes made here, then sorted and compared as the scan does, under a
+	// limit of what the process holds with the names plus what DirectoryNames::needed() says of them, divided by
+	// <divisor>. Prints "fits <count>"; needs more than that, and the process ends with PHP's fatal error.
+	$count   = (int) ( $argv[4] ?? 0 );
+	$length  = max( 8, (int) ( $argv[5] ?? 8 ) );
+	$divisor = max( 1, (int) ( $argv[6] ?? 1 ) );
+	$names   = array();
+	for ( $i = $count - 1; $i >= 0; $i-- ) {
+		$names[] = str_pad( dechex( $i ), $length, '0', STR_PAD_LEFT ); // Not sprintf(): its strings keep a larger allocation than a name read has.
+	}
+	gc_collect_cycles();
+	gc_mem_caches();
+	ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + intdiv( DirectoryNames::needed( $count, $count * $length ), $divisor ) ) ); // phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- the bound this fixture is for.
+	sort( $names, SORT_STRING );
+	PathKey::collisions( $names );
+	echo 'fits ', count( $names ), "\n";
+	exit( 0 );
+}
 
 gc_collect_cycles();
 gc_mem_caches();
@@ -51,7 +74,7 @@ try {
 	}
 	$names = DirectoryNames::of( $dir, $unbounded ? -1 : null );
 } catch ( TooManyEntries $e ) {
-	preg_match( '/over (\d+)/', $e->getMessage(), $m );
+	preg_match( '/\((\d+) read so far\)/', $e->getMessage(), $m );
 	echo 'too many ', (int) ( $m[1] ?? 0 ), "\n";
 	exit( 0 );
 }

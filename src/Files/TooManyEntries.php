@@ -25,7 +25,7 @@ final class TooManyEntries extends \RuntimeException {
 	public function __construct( string $dir, int $count, int $limit ) {
 		parent::__construct(
 			sprintf(
-				'The directory %1$s holds more entries (over %2$d) than can be listed for a backup within the memory limit of this PHP process (%3$d MB). Raise memory_limit, or exclude that directory from the backup, then start the backup again.',
+				'The directory %1$s holds more entries (%2$d read so far) than can be listed for a backup within the memory limit of this PHP process (%3$d MB). Raise memory_limit, or exclude that directory from the backup (or leave its group out), then start again.',
 				$dir,
 				$count,
 				(int) round( $limit / 1048576 )

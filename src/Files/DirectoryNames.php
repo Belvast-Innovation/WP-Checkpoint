@@ -15,14 +15,17 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * The scan lists a directory whole: it sorts the names, and on its first visit looks for names that differ only in
- * case or Unicode form (PathKey::collisions()), which takes about five times the memory of the names themselves
- * (measured: 81 bytes a name read, 406 at the peak, for names of 30 bytes). A directory with more entries than that
- * leaves room for ended the request with PHP's memory error, in the middle of a tick that then said nothing.
+ * case or Unicode form (PathKey::collisions()). What that takes beyond the names themselves is mostly a cost of each
+ * entry, whatever the length of its name (the map's bucket and its one-element list), and more on PHP before 8.2:
+ * measured between 334 and 510 bytes an entry, for names of 8 to 30 bytes on PHP 7.4, 8.1 and 8.3. A directory with
+ * more entries than the memory left has room for ended the request with PHP's memory error, in the middle of a tick
+ * that then said nothing.
  *
- * So the names are read one by one, and every CHECK_EVERY names the memory they took so far is held against what
- * the limit leaves: when less is free than NEEDED_TIMES what the names took plus HEADROOM, the reading stops and
- * says which directory it was (TooManyEntries). No fixed number of entries: a process with more memory lists more.
- * Without a limit (memory_limit -1, or one that cannot be read) nothing is checked.
+ * So the names are read one by one, and every CHECK_EVERY names what the rest will take (needed()) is held against
+ * what the limit leaves: when less is free, the reading stops and says which directory it was (TooManyEntries). No
+ * fixed number of entries: a process with more memory lists more. Without a limit (memory_limit -1, or one that
+ * cannot be read) nothing is checked. The same is asked on every listing of a directory, also the later ones that
+ * only sort: a directory listed once may be refused in a later tick that began with less memory free.
  *
  * Not bounded here: the time a directory takes, and the listing again each time the scan comes back to a directory
  * from one inside it.
@@ -35,14 +38,26 @@ final class DirectoryNames {
 	const CHECK_EVERY = 1024;
 
 	/**
-	 * What must be free, in times of what the names read so far took: the sort and the map of the names' keys.
+	 * What the sort and the map of the names' keys take for one entry, in bytes, beside its name.
 	 */
-	const NEEDED_TIMES = 4;
+	const ENTRY_BYTES = 512;
 
 	/**
-	 * What must be free beyond that, in bytes.
+	 * What must be free beyond that, in bytes: the names read before the next look, and the unit's own work.
 	 */
-	const HEADROOM = 8388608;
+	const HEADROOM = 4194304;
+
+	/**
+	 * What must be free once names are read, for them to be sorted and compared: ENTRY_BYTES an entry, twice the
+	 * bytes of the names (their keys, and a copy while they are sorted), and HEADROOM.
+	 *
+	 * @param int $count Names read.
+	 * @param int $bytes The bytes of the names.
+	 * @return int Bytes.
+	 */
+	public static function needed( int $count, int $bytes ): int {
+		return $count * self::ENTRY_BYTES + 2 * $bytes + self::HEADROOM;
+	}
 
 	/**
 	 * The names in a directory, without "." and "..", in the order the file system gives them.
@@ -58,18 +73,19 @@ final class DirectoryNames {
 			return null;
 		}
 		$limit = null === $limit ? Budget::ini_bytes( (string) ini_get( 'memory_limit' ) ) : $limit;
-		$start = memory_get_usage();
 		$names = array();
 		$count = 0;
+		$bytes = 0;
 		while ( false !== ( $entry = readdir( $handle ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition -- readdir()'s own idiom.
 			if ( '.' === $entry || '..' === $entry ) {
 				continue;
 			}
 			$names[] = (string) $entry;
 			++$count;
+			$bytes += strlen( $entry );
 			if ( $limit > 0 && 0 === $count % self::CHECK_EVERY ) {
 				// What is free is told by what PHP has taken from the system (the limit is held against that).
-				if ( $limit - memory_get_usage( true ) < self::NEEDED_TIMES * max( 0, memory_get_usage() - $start ) + self::HEADROOM ) {
+				if ( $limit - memory_get_usage( true ) < self::needed( $count, $bytes ) ) {
 					closedir( $handle );
 					throw new TooManyEntries( $dir, $count, $limit ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- a job error with a path; the presenter cleans it.
 				}
