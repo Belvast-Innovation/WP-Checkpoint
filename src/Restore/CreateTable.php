@@ -301,12 +301,16 @@ final class CreateTable {
 	 * @return string[]
 	 */
 	public function stored_columns(): array {
-		return array_keys(
-			array_filter(
-				$this->columns,
-				static function ( bool $generated ): bool {
-					return ! $generated;
-				}
+		// As strings: PHP makes an integer of an array key that is a number ("1"), and the INSERT's list holds the name.
+		return array_map(
+			'strval',
+			array_keys(
+				array_filter(
+					$this->columns,
+					static function ( bool $generated ): bool {
+						return ! $generated;
+					}
+				)
 			)
 		);
 	}
@@ -317,7 +321,7 @@ final class CreateTable {
 	 * @return string[]
 	 */
 	public function columns(): array {
-		return array_keys( $this->columns );
+		return array_map( 'strval', array_keys( $this->columns ) );
 	}
 
 	/**
