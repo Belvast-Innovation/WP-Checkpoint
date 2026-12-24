@@ -25,6 +25,10 @@ $texts = array(
 	// one run for the pattern of a key and its value too, which comes first.
 	'mail'   => str_repeat( 'aaaa%', 128000 ) . ' @x.org',
 	'scheme' => str_repeat( 'a+', 256000 ) . ' ://x:y@',
+	// Words that begin with a digit, each after a character that ends a scheme's run: what is passed over before
+	// a scheme stays within the run, or each of them is a run's start that reads the rest.
+	'digits' => str_repeat( '1_', 128000 ) . ' see http://h/',
+	'dates'  => str_repeat( '2026_12_24_', 24000 ) . ' see http://h/',
 );
 $out   = array();
 foreach ( $texts as $which => $text ) {
@@ -34,7 +38,8 @@ foreach ( $texts as $which => $text ) {
 		'ms'    => (int) round( 1000 * ( microtime( true ) - $start ) ),
 		'bytes' => strlen( $text ),
 		// None of them holds anything to mask: a text that comes back as another is one a pattern failed on.
-		'same'  => $said === $text,
+		// (The two with a URL at their end come back with its host masked, and nothing else.)
+		'same'  => str_replace( 'http://h/', 'http://{external-host}/', $text ) === $said,
 	);
 }
 $out['pipeline'] = 'password=[redacted] a***@example.com [backup]' === $mask->clean( 'password=hunter2 alice@example.com site-20260918-100000-a1b2' );

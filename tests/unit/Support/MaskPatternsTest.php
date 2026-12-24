@@ -163,10 +163,10 @@ final class MaskPatternsTest extends TestCase {
 		$this->assertTrue( $result['pipeline'], 'the control: the child masks' );
 		$this->assertContains( $result['jit'], array( '0', '' ), 'and runs without the JIT' );
 		unset( $result['pipeline'], $result['jit'] );
-		$this->assertSame( array( 'key', 'name', 'mail', 'scheme' ), array_keys( $result ) );
+		$this->assertSame( array( 'key', 'name', 'mail', 'scheme', 'digits', 'dates' ), array_keys( $result ) );
 		foreach ( $result as $which => $took ) {
 			// Tried from every place in the run, each of these takes more than ten seconds on the machine this was
-			// written on (the key's 10 KB took 21 s); tried once for the run, under a tenth of a second.
+			// written on (the key's 10 KB took 21 s); tried once for the run, about a fifth of a second at most.
 			$this->assertLessThan( 3000, $took['ms'], sprintf( '%s: %d bytes in %d ms', $which, $took['bytes'], $took['ms'] ) );
 			// And not because a pattern gave up on it (the whole text is replaced then).
 			$this->assertTrue( $took['same'], $which . ': the text comes back as it is' );

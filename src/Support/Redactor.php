@@ -165,9 +165,10 @@ final class Redactor {
 		// over in pieces that are not given back either, so a long run of it is not a search that reaches PCRE's
 		// limit. The quoted key is as it was: it reaches that limit before it takes long.
 		$patterns = array(
-			// user:password@host in URLs. A scheme begins with a letter at a word's start: signs, a word that begins
-			// with a digit and a letter that is not at a word's start are passed over.
-			'#((?<![a-z0-9+.\-])(?:[+.\-]++|[0-9]\w*+|(?!\b[a-z])[a-z0-9+.\-])*+\b[a-z][a-z0-9+.\-]*+://[^/\s:@]+:)[^@\s/]+(@)#i' => '$1' . self::MASK . '$2',
+			// user:password@host in URLs. A scheme begins with a letter at a word's start: signs, a digit with the
+			// letters and digits after it, and a letter that is not at a word's start are passed over, none of
+			// them past the run's end (past it, what follows would be read once for each such piece).
+			'#((?<![a-z0-9+.\-])(?:[+.\-]++|[0-9][a-z0-9]*+|(?!\b[a-z])[a-z0-9+.\-])*+\b[a-z][a-z0-9+.\-]*+://[^/\s:@]+:)[^@\s/]+(@)#i' => '$1' . self::MASK . '$2',
 			// Authorization headers and bare bearer/basic tokens.
 			'#\b(bearer|basic)\s+[A-Za-z0-9\-._~+/=]+#i' => '$1 ' . self::MASK,
 			// JSON: "key": "value" / "key": value.
