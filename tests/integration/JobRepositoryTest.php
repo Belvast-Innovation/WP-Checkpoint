@@ -231,6 +231,23 @@ final class JobRepositoryTest extends WP_UnitTestCase {
 		$this->assertSame( array( 'offset' => 1 ), $this->repo->find( $job->id )->cursor );
 	}
 
+	public function test_a_cursor_json_cannot_hold_is_refused_by_the_repository_and_the_row_keeps_the_one_it_had(): void {
+		$job  = $this->repo->create( 'export' );
+		$held = $this->repo->acquire( $job->id, 100 );
+		// The control: a cursor JSON holds is written.
+		$this->repo->save_progress( $held['job'], $held['token'], 'db', array( 'name' => 'plain.txt' ), 10 );
+		$this->assertSame( array( 'name' => 'plain.txt' ), $this->repo->find( $job->id )->cursor );
+
+		$thrown = null;
+		try {
+			$this->repo->save_progress( $held['job'], $held['token'], 'db', array( 'name' => "bad\xff.txt" ), 20 );
+		} catch ( \JsonException $e ) {
+			$thrown = $e;
+		}
+		$this->assertNotNull( $thrown, 'the repository writes no other value in its place' );
+		$this->assertSame( array( 'name' => 'plain.txt' ), $this->repo->find( $job->id )->cursor );
+	}
+
 	public function test_expired_lock_can_be_taken_over_and_the_old_holder_is_fenced_off(): void {
 		$job   = $this->repo->create( 'export' );
 		$first = $this->repo->acquire( $job->id, 100 );
