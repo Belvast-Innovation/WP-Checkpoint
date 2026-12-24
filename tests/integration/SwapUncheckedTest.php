@@ -420,8 +420,11 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$back    = static function () use ( $wpdb, $options, $parked ): void {
 			// This site's own options table, parked by this test, takes its place again.
 			if ( $parked === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $parked ) ) ) ) {
-				$wpdb->query( "DROP TABLE IF EXISTS `{$options}`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the copy the restore put there.
-				$wpdb->query( "RENAME TABLE `{$parked}` TO `{$options}`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- fixed names.
+				// In one statement, so that no moment is without an options table; the copy the restore put there goes after.
+				if ( false === $wpdb->query( "RENAME TABLE `{$options}` TO `swt_restored_options`, `{$parked}` TO `{$options}`" ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- fixed names.
+					$wpdb->query( "RENAME TABLE `{$parked}` TO `{$options}`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- nothing was in place.
+				}
+				$wpdb->query( 'DROP TABLE IF EXISTS `swt_restored_options`' );
 				wp_cache_flush();
 			}
 		};
