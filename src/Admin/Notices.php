@@ -201,7 +201,7 @@ final class Notices {
 			// Not checked yet: the check is a request, made only when an administrator asks for it.
 			$notices['unchecked'] = array(
 				'type'        => 'warning',
-				'message'     => __( 'WP Checkpoint has not checked yet whether the storage directory is protected from direct download: it makes no request to your site unless you ask for one. Use "Re-verify directory protection" on the Tools tab. If your server is not Apache or LiteSpeed, it needs the rule below.', 'wp-checkpoint' ),
+				'message'     => __( 'WP Checkpoint has not checked yet whether the storage directory is protected from direct download: the check is a request to your own site, made when you ask for it. Use "Re-verify directory protection" on the Tools tab. If your server is not Apache or LiteSpeed, it needs the rule below.', 'wp-checkpoint' ),
 				'extra'       => $this->server_hint( (string) $state['path'] ),
 				'dismissible' => true,
 				'link'        => array(
