@@ -17,7 +17,8 @@ defined( 'ABSPATH' ) || exit;
  * The scan lists a directory whole: it sorts the names, and on its first visit looks for names that differ only in
  * case or Unicode form (PathKey::collisions()). What that takes beyond the names themselves is mostly a cost of each
  * entry, whatever the length of its name (the map's bucket and its one-element list), and more on PHP before 8.2:
- * measured between 334 and 510 bytes an entry, for names of 8 to 30 bytes on PHP 7.4, 8.1 and 8.3. A directory with
+ * measured between 334 and 510 bytes an entry, for names of 8 to 30 bytes on PHP 7.4, 8.1 and 8.3, and more where a
+ * count has just passed a power of two (512 an entry was not enough there before PHP 8.2). A directory with
  * more entries than the memory left has room for ended the request with PHP's memory error, in the middle of a tick
  * that then said nothing.
  *
@@ -40,7 +41,7 @@ final class DirectoryNames {
 	/**
 	 * What the sort and the map of the names' keys take for one entry, in bytes, beside its name.
 	 */
-	const ENTRY_BYTES = 512;
+	const ENTRY_BYTES = 640;
 
 	/**
 	 * What must be free beyond that, in bytes: the names read before the next look, and the unit's own work.
@@ -49,7 +50,9 @@ final class DirectoryNames {
 
 	/**
 	 * What must be free once names are read, for them to be sorted and compared: ENTRY_BYTES an entry, twice the
-	 * bytes of the names (their keys, and a copy while they are sorted), and HEADROOM.
+	 * bytes of the names (their keys, and a margin), and HEADROOM. Held by a test that runs the sort and the
+	 * comparison under exactly this without the headroom, for counts one past a power of two as well (there the
+	 * list of names and the map both double, the old and the new held at once), on each PHP the tests run on.
 	 *
 	 * @param int $count Names read.
 	 * @param int $bytes The bytes of the names.

@@ -10,8 +10,9 @@ namespace WPCheckpoint\Files;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Thrown by DirectoryNames::of(). Not to be tried again as it is: the same directory under the same limit ends the
- * same way, so the job fails with this text (the path is masked where the text leaves the engine).
+ * Thrown by DirectoryNames::of(). Not a failure that passes by itself (the directory and the limit stay), so the job
+ * fails with this text (the path is masked where the text leaves the engine); a run that begins with more memory
+ * free may list the same directory.
  */
 final class TooManyEntries extends \RuntimeException {
 

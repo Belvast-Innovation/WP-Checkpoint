@@ -32,19 +32,25 @@ $megabytes = (int) ( $argv[2] ?? 0 );
 $unbounded = 'unbounded' === ( $argv[3] ?? '' );
 
 if ( 'synthetic' === ( $argv[3] ?? '' ) ) {
-	// No directory: <count> names of <length> bytes made here, then sorted and compared as the scan does, under a
-	// limit of what the process holds with the names plus what DirectoryNames::needed() says of them, divided by
-	// <divisor>. Prints "fits <count>"; needs more than that, and the process ends with PHP's fatal error.
+	// No directory: <count> names of <length> bytes made here as a directory's are read, then sorted and compared as
+	// the scan does. The limit is set where the reading last looks at the memory (the last multiple of
+	// DirectoryNames::CHECK_EVERY): what the process holds then, plus what DirectoryNames::needed() says of the names
+	// read so far without its headroom (nothing else is done here that the headroom is for), divided by <divisor>.
+	// The names after that look are read under the limit, as they are in the scan. Prints "fits <count>"; needs
+	// more than that, and the process ends with PHP's fatal error.
 	$count   = (int) ( $argv[4] ?? 0 );
-	$length  = max( 8, (int) ( $argv[5] ?? 8 ) );
+	$length  = max( 5, (int) ( $argv[5] ?? 8 ) );
 	$divisor = max( 1, (int) ( $argv[6] ?? 1 ) );
+	$looked  = $count - ( $count % DirectoryNames::CHECK_EVERY );
 	$names   = array();
 	for ( $i = $count - 1; $i >= 0; $i-- ) {
 		$names[] = str_pad( dechex( $i ), $length, '0', STR_PAD_LEFT ); // Not sprintf(): its strings keep a larger allocation than a name read has.
+		if ( count( $names ) === $looked ) {
+			gc_collect_cycles();
+			gc_mem_caches();
+			ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + intdiv( DirectoryNames::needed( $looked, $looked * $length ) - DirectoryNames::HEADROOM, $divisor ) ) ); // phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- the bound this fixture is for.
+		}
 	}
-	gc_collect_cycles();
-	gc_mem_caches();
-	ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + intdiv( DirectoryNames::needed( $count, $count * $length ), $divisor ) ) ); // phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- the bound this fixture is for.
 	sort( $names, SORT_STRING );
 	PathKey::collisions( $names );
 	echo 'fits ', count( $names ), "\n";

@@ -102,18 +102,33 @@ final class DirectoryNamesTest extends TestCase {
 	}
 
 	/**
-	 * What needed() asks to be free is enough for the sort and the comparison, on this PHP: for short names and long
-	 * ones (the cost is mostly one of each entry), with nothing else free. No files: the names are made in the child.
+	 * What needed() asks to be free at the reading's last look, without its headroom, is enough for the names read
+	 * after it, the sort and the comparison, on this PHP: for short names and long ones (the cost is mostly one of
+	 * each entry), and for counts one past a power of two, where the list of names and the map of their keys both
+	 * double with the old and the new held at once. No files: the names are made in the child. What the process has
+	 * taken from the system is counted in pieces of 2 MiB, so up to that much more is free than the rule asked for.
 	 */
 	public function test_what_is_asked_to_be_free_is_enough_for_names_short_and_long(): void {
-		foreach ( array( array( 150000, 8 ), array( 150000, 30 ), array( 40000, 200 ) ) as $case ) {
+		$cases = array(
+			array( 65537, 5 ),
+			array( 65537, 30 ),
+			array( 131072, 8 ),
+			array( 131073, 5 ),
+			array( 131073, 8 ),
+			array( 131073, 30 ),
+			array( 150528, 8 ),
+			array( 262145, 8 ),
+			array( 40960, 200 ),
+			array( 20481, 255 ),
+		);
+		foreach ( $cases as $case ) {
 			$child = $this->child( '-', 0, 'synthetic', $case );
 			$told  = sprintf( "%d names of %d bytes: exit %d\nstdout: %s\nstderr: %s", $case[0], $case[1], $child['exit'], substr( $child['out'], -300 ), substr( $child['err'], -300 ) );
 			$this->assertSame( 0, $child['exit'], $told );
 			$this->assertSame( 'fits ' . $case[0], $child['out'], $told );
 		}
 		// The control: the limit binds. A third of it is not enough, and the process ends with PHP's error.
-		$child = $this->child( '-', 0, 'synthetic', array( 150000, 8, 3 ) );
+		$child = $this->child( '-', 0, 'synthetic', array( 131073, 8, 3 ) );
 		$this->assertNotSame( 0, $child['exit'], $child['out'] );
 		$this->assertStringContainsString( 'Allowed memory size', $child['out'] . $child['err'] );
 	}
