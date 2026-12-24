@@ -71,6 +71,15 @@
 # directory's wpcheckpoint-test-output, which .wp-env.json maps to ../wp-checkpoint-test-output beside the plugin's
 # repository. A relative output path with no such directory stops the run (status 1). Inputs (--bootstrap, test paths)
 # are still named as from the plugin's directory.
+#
+# No run writes over another's results: a relative output gets the run's stamp in its name, before the extension
+# ("junit.xml" is written as "junit-<stamp>.xml"), and a name that is there already stops the run (status 1). The
+# stamp is "<commit>-<YYYYMMDD>T<HHMMSS>Z" (UTC, the moment the script started), said at the run's start. The commit
+# is the first seven characters of the one checked out, read from the plugin's .git as files (no git in the
+# container is asked); "nocommit" when that cannot be read (a linked worktree, no .git). Whether the files differ
+# from that commit cannot be told here: bin/full-run.sh, on the host, can, and hands its own stamp
+# (WPCHECKPOINT_TEST_STAMP, "-dirty" after the commit when they do), as bin/mutate.php does. An output named by an
+# absolute path is written where it says, as it is named.
 # git's own environment is not the tests': started from a hook, they would inherit GIT_DIR, and a git command of a
 # test would act on the hook's repository, whatever directory it ran in (tests/Fixtures/SandboxGit.php).
 for name in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
@@ -90,6 +99,34 @@ BEFORE=""
 PARTIAL=""
 PRERELEASE=""
 RAN=""
+# The run's stamp: the caller's, or the commit checked out (read as files) and this moment.
+STAMP=${WPCHECKPOINT_TEST_STAMP:-}
+if [ -z "$STAMP" ]; then
+	COMMIT=$(sed -n 1p "$PLUGIN/.git/HEAD" 2>/dev/null)
+	case "$COMMIT" in
+		"ref: "*)
+			REF=${COMMIT#ref: }
+			COMMIT=""
+			case "$REF" in
+				*[!A-Za-z0-9/._-]* | *..*) ;;
+				refs/?*)
+					COMMIT=$(sed -n 1p "$PLUGIN/.git/$REF" 2>/dev/null)
+					[ -n "$COMMIT" ] || COMMIT=$(sed -n "s|^\([0-9a-f]*\) $REF\$|\1|p" "$PLUGIN/.git/packed-refs" 2>/dev/null | sed -n 1p)
+					;;
+			esac
+			;;
+	esac
+	if printf '%s\n' "$COMMIT" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
+		COMMIT=$(printf '%s' "$COMMIT" | cut -c1-7)
+	else
+		COMMIT=nocommit
+	fi
+	STAMP="$COMMIT-$(date -u '+%Y%m%dT%H%M%SZ')"
+fi
+if ! printf '%s\n' "$STAMP" | grep -Eq '^([0-9a-f]{4,64}|nocommit)(-dirty)?-[0-9]{8}T[0-9]{6}Z$' || [ "$(printf '%s\n' "$STAMP" | grep -c '')" -ne 1 ]; then
+	echo "The stamp given for this run's result files is not one (<commit>[-dirty]-<YYYYMMDD>T<HHMMSS>Z); the run does not start." >&2
+	exit 1
+fi
 COVERAGE="WPCHECKPOINT_CLONE_SEQUENCES=300 WPCHECKPOINT_CLONE_SEQUENCES_SEED=1 WPCHECKPOINT_IDENTITY_SEQUENCES=200 WPCHECKPOINT_SWAP_SEQUENCES=45 WPCHECKPOINT_SWAP_SEQUENCES_SEED=1 WPCHECKPOINT_UNINSTALL_SEQUENCES=120 WPCHECKPOINT_UNINSTALL_SEQUENCES_SEED=1"
 
 # The code the run tests: a fingerprint of every file under src/ and tests/, by content and name. PHP loads a class
@@ -219,7 +256,8 @@ absolute() {
 	esac
 }
 
-# An output's path relative to the test output directory, made absolute; with no such directory, the run stops.
+# An output's path relative to the test output directory, made absolute, with the run's stamp in its name; with no
+# such directory, or with that name there already, the run stops.
 output() {
 	case "$1" in
 		/*) printf '%s' "$1" ;;
@@ -228,7 +266,16 @@ output() {
 				echo "The output $1 would go to the test output directory $OUTPUT, which is not there (.wp-env.json maps ../wp-checkpoint-test-output beside the plugin's repository; WPCHECKPOINT_TEST_OUTPUT_DIR names another)." >&2
 				return 1
 			fi
-			printf '%s' "$(CDPATH='' cd -- "$OUTPUT" && pwd)/$1"
+			case "${1##*/}" in
+				?*.*) stamped="${1%.*}-$STAMP.${1##*.}" ;;
+				*) stamped="$1-$STAMP" ;;
+			esac
+			stamped="$(CDPATH='' cd -- "$OUTPUT" && pwd)/$stamped"
+			if [ -e "$stamped" ] || [ -L "$stamped" ]; then
+				echo "The output $stamped is there already; nothing is written over, and the run does not start." >&2
+				return 1
+			fi
+			printf '%s' "$stamped"
 			;;
 	esac
 }
@@ -278,6 +325,7 @@ done
 # WPCHECKPOINT_TEST_WP_CLI names a pinned version instead of the container's own: the phar bin/wp-cli-pinned.sh
 # fetched into the test output directory, checked again here (its SHA-512) and put first on the PATH. Not there, not
 # the pinned content, or not saying that version: the run does not start.
+echo "Result files of this run: $STAMP in their names (those named by a relative path)." >&2
 OWN_WP=$(command -v wp 2>/dev/null || true)
 if [ -n "${WPCHECKPOINT_TEST_WP_CLI:-}" ]; then
 	PINNED=$(sh "$PLUGIN/bin/wp-cli-pinned.sh" --verify "$WPCHECKPOINT_TEST_WP_CLI" "$OUTPUT") || exit 1
