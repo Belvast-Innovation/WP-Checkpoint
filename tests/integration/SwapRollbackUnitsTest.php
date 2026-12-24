@@ -266,11 +266,18 @@ final class SwapRollbackUnitsTest extends SwapTestCase {
 	public function test_a_try_the_time_left_does_not_cover_with_its_wait_is_left_to_the_next_tick(): void {
 		list( $job, $before ) = $this->half( 1 + count( self::site_tables() ) ); // A table of the test's renamed after the site's.
 		$slept = array();
+		$at    = time();
 		$this->retype(
 			$job,
 			array(
 				'sleep' => static function ( int $seconds ) use ( &$slept ): void {
 					$slept[] = $seconds; // Waited without the time passing: what was decided before it is what counts.
+				},
+				// The step's clock stands still, as the waits do: what is owed before a try is counted in whole
+				// seconds from it, and on the real clock a second that begins between a try and the next count
+				// makes the wait of one second none.
+				'now'   => static function () use ( $at ): int {
+					return $at;
 				},
 			)
 		);
