@@ -333,6 +333,74 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->assertFalse( Plugin::instance()->jobs()->holds_site( $done ) );
 	}
 
+	public function test_the_checks_go_to_this_sites_own_address_whatever_address_the_backup_holds(): void {
+		global $wpdb;
+		$options = $wpdb->base_prefix . 'options';
+		$read    = static function ( string $name ) use ( $wpdb, $options ): string {
+			return (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM `{$options}` WHERE option_name = %s", $name ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the options table.
+		};
+		$write   = static function ( string $home, string $site ) use ( $wpdb, $options ): void {
+			$wpdb->update( $options, array( 'option_value' => $home ), array( 'option_name' => 'home' ) );
+			$wpdb->update( $options, array( 'option_value' => $site ), array( 'option_name' => 'siteurl' ) );
+			$wpdb->query( 'COMMIT' );
+		};
+		$was     = array( $read( 'home' ), $read( 'siteurl' ) );
+		$asked   = array();
+		$there   = array();
+
+		$this->real_checks                    = true;
+		$this->swap_parts['config_addresses'] = static function (): array {
+			return array( null, null ); // As on a site whose wp-config.php defines neither address.
+		};
+		$this->swap_parts['http']             = static function ( string $url ) use ( &$asked, &$there, $read ): array {
+			$asked[] = $url;
+			$there[] = $read( 'home' ); // What the options table in place says when the request is made.
+			return array(
+				'status'   => 0,
+				'body'     => '',
+				'location' => '',
+			);
+		};
+		try {
+			// The backup is of a site at another address than the one it is restored onto.
+			$write( 'http://backup.invalid', 'http://backup.invalid/core' );
+			$this->register_type();
+			$job    = $this->at_swap(
+				array(),
+				static function () use ( $write ): void {
+					$write( 'http://own.invalid/site', 'http://own.invalid/site/wp' );
+				}
+			);
+			$paused = $this->through( $job );
+			$this->assertSame( Job::PAUSED, $paused->status, (string) $paused->last_error );
+			$this->assertSame( SwapStep::UNVERIFIED_QUESTION, $paused->questions[0]['id'] ?? null );
+			$this->assertSame( array( 'http://backup.invalid' ), array_values( array_unique( $there ) ), 'the control: the options table in place was the backup\'s at every request' );
+			$this->assertGreaterThanOrEqual( SwapStep::CHECK_TRIES * 3, count( $asked ), 'the control: the checks made their requests' );
+			foreach ( $asked as $url ) {
+				$this->assertMatchesRegularExpression( '#\Ahttp://own\.invalid/site/(\?|wp/wp-login\.php\?)#', $url );
+			}
+			$this->assertStringNotContainsString( 'backup.invalid', implode( ' ', $asked ) );
+
+			// The site put back is checked at the same address, read from the table in place again.
+			$asked = array();
+			$there = array();
+			Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'undo' ) );
+			$undone = $this->through( $job );
+			$this->assertSame( Job::PAUSED, $undone->status, (string) $undone->last_error );
+			$this->assertSame( SwapStep::AFTER_UNDO_QUESTION, $undone->questions[0]['id'] ?? null );
+			$this->assertSame( array( 'http://own.invalid/site' ), array_values( array_unique( $there ) ), 'the control: the site\'s own table is in place again' );
+			$this->assertNotSame( array(), $asked );
+			foreach ( $asked as $url ) {
+				$this->assertMatchesRegularExpression( '#\Ahttp://own\.invalid/site/(\?|wp/wp-login\.php\?)#', $url );
+			}
+			Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::AFTER_UNDO_QUESTION => \WPCheckpoint\Jobs\RestoreJob::KEEP ) );
+			$this->through( $job );
+		} finally {
+			$write( $was[0], $was[1] );
+		}
+		$this->assertSame( $was, array( $read( 'home' ), $read( 'siteurl' ) ), 'the test site has its own address again' );
+	}
+
 	public function test_requests_that_all_fail_cannot_be_told_and_the_site_is_asked_about(): void {
 		$this->real_checks          = true;
 		$this->swap_parts['urls']   = static function (): array {
