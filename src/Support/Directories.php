@@ -1176,7 +1176,7 @@ final class Directories {
 	 * @return void
 	 */
 	private function select( string $token ): void {
-		$formal = $this->context['is_web_request'] && '' !== $this->context['document_root'];
+		$formal = $this->knows_root();
 
 		if ( $formal ) {
 			$outside = $this->candidate_outside( $token );
@@ -1195,6 +1195,18 @@ final class Directories {
 		}
 
 		$this->save_state();
+	}
+
+	/**
+	 * Whether this is a web request whose document root resolves. One that does not resolve says nothing about what
+	 * is outside it: the choice is then made as where there is no document root (in wp-content, provisional), not as
+	 * though the parent of ABSPATH were outside.
+	 *
+	 * @return bool
+	 */
+	private function knows_root(): bool {
+		$root = rtrim( $this->context['document_root'], '/\\' );
+		return $this->context['is_web_request'] && '' !== $root && false !== Paths::real( $root );
 	}
 
 	/**
@@ -1535,7 +1547,7 @@ final class Directories {
 		if ( ! $this->state['provisional'] || self::SOURCE_CONTENT !== $this->state['source'] ) {
 			return;
 		}
-		if ( ! $this->context['is_web_request'] || '' === $this->context['document_root'] ) {
+		if ( ! $this->knows_root() ) {
 			return;
 		}
 		if ( false !== $this->jobs_unfinished() ) {

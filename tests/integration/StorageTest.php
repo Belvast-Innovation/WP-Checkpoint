@@ -116,6 +116,32 @@ final class StorageTest extends WP_UnitTestCase {
 		$this->assertFalse( $dirs->state()['provisional'], 'a formal choice, even though it fell back' );
 	}
 
+	public function test_a_document_root_that_does_not_resolve_is_not_taken_for_one_the_parent_is_outside_of(): void {
+		$abspath = $this->fake_root . '/htdocs/wp/';
+		$missing = $this->fake_root . '/no-such-root';
+		$context = array( 'abspath' => $abspath, 'document_root' => $missing, 'is_web_request' => true );
+		$this->assertFalse( realpath( $missing ) );
+		$dirs = new Directories( $context );
+		$base = $dirs->base();
+
+		$this->assertStringStartsWith( WP_CONTENT_DIR . '/wp-checkpoint-', $base, $dirs->last_error() );
+		$this->assertSame( Directories::SOURCE_CONTENT, $dirs->state()['source'] );
+		$this->assertTrue( $dirs->state()['provisional'], 'nothing was learnt about the root: the choice is still to be made' );
+		$this->assertSame( array(), glob( $this->fake_root . '/htdocs/wp-checkpoint-*' ) ?: array(), 'nothing was made next to WordPress' );
+
+		// Another request that cannot resolve it leaves the choice where it is.
+		$again = new Directories( $context );
+		$this->assertSame( $base, $again->base() );
+		$this->assertSame( Directories::SOURCE_CONTENT, $again->state()['source'] );
+		$this->assertTrue( $again->state()['provisional'] );
+		$this->assertSame( array(), glob( $this->fake_root . '/htdocs/wp-checkpoint-*' ) ?: array() );
+
+		// The control: a request whose root resolves, with WordPress's parent outside it, makes the choice.
+		$web = new Directories( array( 'abspath' => $abspath, 'document_root' => $this->fake_root . '/htdocs/wp', 'is_web_request' => true ) );
+		$this->assertStringStartsWith( $this->fake_root . '/htdocs/wp-checkpoint-', $web->base() );
+		$this->assertSame( Directories::SOURCE_OUTSIDE, $web->state()['source'] );
+	}
+
 	public function test_provisional_choice_migrates_on_the_next_web_request_while_empty(): void {
 		$cli  = new Directories( $this->cli_context( array( 'abspath' => $this->fake_root . '/htdocs/wp/' ) ) );
 		$old  = $cli->base();
