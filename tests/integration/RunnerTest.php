@@ -1014,7 +1014,7 @@ final class RunnerTest extends WP_UnitTestCase {
 		$asked  = array();
 		$job    = $this->repo->create( 'plain' );
 		$result = $this->runner( 20, 32 * 1048576, $options + array( 'cli' => true ) )->tick( $job->id, $this->now );
-		$this->assertSame( TickResult::DONE, $result->status );
+		$this->assertSame( TickResult::COMPLETED, $result->status );
 		$this->assertSame( array( 'own' ), $asked );
 		$this->assertSame( array( 32 * 1048576 ), $seen );
 	}
