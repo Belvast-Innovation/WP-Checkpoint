@@ -155,19 +155,25 @@ final class Redactor {
 			$text = str_replace( array_keys( $this->needles ), self::MASK, $text );
 		}
 
+		// Each pattern that begins with a run of some class of characters is tried once for a run, from the run's
+		// start (the lookbehind), and takes the run without giving any of it back: tried from every place in the run
+		// it finds the same matches (the run ends where it ends, whatever the place), in time that grows with the
+		// square of the run's length. A text is masked exactly as the patterns without this would mask it (tested
+		// against them on generated texts).
 		$patterns = array(
 			// user:password@host in URLs.
-			'#(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+(@)#i' => '$1' . self::MASK . '$2',
+			'#((?<![a-z0-9+.\-])(?>[a-z0-9+.\-]*?\b[a-z])[a-z0-9+.\-]*+://[^/\s:@]+:)[^@\s/]+(@)#i' => '$1' . self::MASK . '$2',
 			// Authorization headers and bare bearer/basic tokens.
 			'#\b(bearer|basic)\s+[A-Za-z0-9\-._~+/=]+#i' => '$1 ' . self::MASK,
 			// JSON: "key": "value" / "key": value.
-			'#("[^"]*' . self::KEY_PATTERN . '[^"]*"\s*:\s*)("(?:\\\\.|[^"\\\\])*"|[^,}\s\]]+)#i' => '$1"' . self::MASK . '"',
+			'#("(?=[^"]*?' . self::KEY_PATTERN . ')[^"]*+"\s*:\s*)("(?:\\\\.|[^"\\\\])*"|[^,}\s\]]+)#i' => '$1"' . self::MASK . '"',
 			// key=value, key: value, key => value (query strings, ini, logs).
-			'#(\b[A-Za-z0-9_.\-]*' . self::KEY_PATTERN . '[A-Za-z0-9_.\-]*\s*(?:=>|=|:)\s*)(?!\[redacted\])(?:"[^"]*"|\'[^\']*\'|[^\s&,;"\'\]\}]+)#i' => '$1' . self::MASK,
+			'#((?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?' . self::KEY_PATTERN . ')[A-Za-z0-9_.\-]++\s*(?:=>|=|:)\s*)(?!\[redacted\])(?:"[^"]*"|\'[^\']*\'|[^\s&,;"\'\]\}]+)#i' => '$1' . self::MASK,
 			// AWS access key IDs.
 			'#\b(?:AKIA|ASIA)[0-9A-Z]{16}\b#'            => self::MASK,
-			// E-mail: keep first character and domain.
-			'#\b([A-Za-z0-9])[A-Za-z0-9._%+\-]*@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b#' => '$1***@$2',
+			// E-mail: keep first character and domain. A match may end inside a run (a domain's characters are a
+			// local part's too), so the next one may also begin where the last ended (\G).
+			'#(?:(?<![A-Za-z0-9._%+\-])|\G)(?>([A-Za-z0-9._%+\-]*?)\b([A-Za-z0-9]))[A-Za-z0-9._%+\-]*+@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b#' => '$1$2***@$3',
 		);
 
 		foreach ( $patterns as $pattern => $replacement ) {

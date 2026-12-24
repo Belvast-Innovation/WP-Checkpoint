@@ -1,0 +1,39 @@
+<?php
+/**
+ * Run under php -d pcre.jit=0 (see MaskPatternsTest): the time the text pipeline takes for texts made of one piece
+ * repeated, the kind a pattern tried from every place in a run takes the square of the length for. Without the JIT,
+ * because that is where such a pattern is slowest and the JIT is not everywhere. Prints JSON: piece => milliseconds,
+ * and "pipeline" => true when the control text was masked.
+ *
+ * Usage: php mask-time-child.php
+ *
+ * @package WPCheckpoint
+ */
+
+require dirname( __DIR__, 2 ) . '/bootstrap.php';
+
+use WPCheckpoint\Support\Redactor;
+use WPCheckpoint\Support\TextMask;
+
+$mask = TextMask::redact_only( new Redactor() );
+// The piece, and how many bytes of it: each is long enough that the pattern it is for, tried from every place in the
+// run, takes many seconds here.
+$texts = array(
+	'key'    => str_repeat( 'auth-', 2000 ),
+	'name'   => str_repeat( 'a-', 64000 ),
+	'mail'   => str_repeat( 'aaaa.', 128000 ) . ' @x.org',
+	'scheme' => str_repeat( 'a.', 256000 ) . ' ://x:y@',
+	'quoted' => '"' . str_repeat( 'auth-', 128000 ) . ' "x":1',
+);
+$out   = array();
+foreach ( $texts as $which => $text ) {
+	$start         = microtime( true );
+	$mask->clean( $text );
+	$out[ $which ] = array(
+		'ms'    => (int) round( 1000 * ( microtime( true ) - $start ) ),
+		'bytes' => strlen( $text ),
+	);
+}
+$out['pipeline'] = 'password=[redacted] a***@example.com [backup]' === $mask->clean( 'password=hunter2 alice@example.com site-20260918-100000-a1b2' );
+$out['jit']      = (string) ini_get( 'pcre.jit' );
+echo json_encode( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- no WordPress here.
