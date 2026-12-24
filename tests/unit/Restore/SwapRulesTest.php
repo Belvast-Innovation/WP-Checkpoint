@@ -52,6 +52,51 @@ final class SwapRulesTest extends TestCase {
 		);
 	}
 
+	/**
+	 * A batch holds at most MAX_ENTRIES entries however many bytes it may take: a network's tables go in several
+	 * statements, every entry in one of them, in plan order.
+	 */
+	public function test_a_batch_holds_no_more_entries_than_the_most_whatever_the_bytes_allow(): void {
+		$entries = array();
+		for ( $i = 0; $i < 3 * SwapRules::MAX_ENTRIES + 7; $i++ ) {
+			$entries[] = 0 === $i % 5 ? self::move( $i, 't' . $i ) : self::table( $i, 't' . $i, 1 === $i % 2 );
+		}
+		$whole = SwapRules::batches( $entries, SwapRules::MAX_BATCH, PHP_INT_MAX );
+		$this->assertCount( 1, $whole, 'the control: by bytes alone they are one statement' );
+		$batches = SwapRules::batches( $entries, SwapRules::MAX_BATCH );
+		$this->assertSame( array( SwapRules::MAX_ENTRIES, SwapRules::MAX_ENTRIES, SwapRules::MAX_ENTRIES, 7 ), array_map( static function ( array $batch ): int {
+			return count( $batch['seqs'] );
+		}, $batches ) );
+		$this->assertSame( range( 0, count( $entries ) - 1 ), array_merge( ...array_column( $batches, 'seqs' ) ) );
+		$pairs = static function ( array $batches ): array {
+			$out = array();
+			foreach ( $batches as $batch ) {
+				preg_match_all( '/`[^`]+` TO `[^`]+`/', $batch['sql'], $m );
+				$out = array_merge( $out, $m[0] );
+			}
+			sort( $out );
+			return $out;
+		};
+		$this->assertSame( $pairs( $whole ), $pairs( $batches ), 'the same renames, in more statements' );
+		// The largest batch the count allows, of names as long as a name can be, is one the smallest packet share takes
+		// in more statements and the largest in one: the count is reached, not only the bytes.
+		$long = array();
+		for ( $i = 0; $i < SwapRules::MAX_ENTRIES; $i++ ) {
+			$name   = str_pad( 'wp_' . $i . '_', 64, 'x' );
+			$long[] = array(
+				'seq'      => $i,
+				'kind'     => SwapPlan::TABLE_OF,
+				'live'     => $name,
+				'stage'    => 'wcptmp' . substr( $name, 6 ),
+				'old'      => 'wcpold' . substr( $name, 6 ),
+				'had_live' => true,
+			);
+		}
+		$full = SwapRules::batches( $long, SwapRules::MAX_BATCH );
+		$this->assertCount( 1, $full );
+		$this->assertLessThan( SwapRules::MAX_BATCH, strlen( $full[0]['sql'] ) );
+	}
+
 	public function test_batches_stay_within_the_limit_and_never_split_an_entry(): void {
 		$entries = array();
 		for ( $i = 0; $i < 300; $i++ ) {

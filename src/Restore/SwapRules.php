@@ -41,6 +41,12 @@ final class SwapRules {
 	const MAX_BATCH    = 1048576;
 
 	/**
+	 * The most entries of a batch: a statement's time grows with the tables it renames, and the connection's read gives
+	 * up after Connection::READ_TIMEOUT. By bytes alone a network's few thousand tables went in one statement.
+	 */
+	const MAX_ENTRIES = 200;
+
+	/**
 	 * What an entry is: before the swap, after it, or neither.
 	 */
 	const BEFORE  = 'before';
@@ -62,9 +68,10 @@ final class SwapRules {
 	 *
 	 * @param array<int, array{seq: int, kind: string, live: string, stage: string, old: string, had_live: bool}> $entries The plan's table entries (TABLE_OF, MOVE), in plan order.
 	 * @param int                                                                                                 $limit   Most bytes of a statement (limit()).
+	 * @param int                                                                                                 $most    Most entries of a statement.
 	 * @return array<int, array{sql: string, seqs: int[]}>
 	 */
-	public static function batches( array $entries, int $limit ): array {
+	public static function batches( array $entries, int $limit, int $most = self::MAX_ENTRIES ): array {
 		$out   = array();
 		$aside = array();
 		$in    = array();
@@ -83,7 +90,7 @@ final class SwapRules {
 			foreach ( array_merge( $move, $enter ) as $part ) {
 				$size += strlen( $part ) + 2;
 			}
-			if ( array() !== $seqs && $bytes + $size > $limit ) {
+			if ( array() !== $seqs && ( $bytes + $size > $limit || count( $seqs ) >= max( 1, $most ) ) ) {
 				$out[] = self::batch( $aside, $in, $seqs );
 				$aside = array();
 				$in    = array();

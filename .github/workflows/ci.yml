@@ -655,6 +655,7 @@ jobs:
       - run: php tests/Fixtures/Restore/constraint-rules.php 127.0.0.1 33306 root password
       - run: php tests/Fixtures/Restore/meta-key-scan.php 127.0.0.1 33306 root password
       - run: php tests/Fixtures/Restore/rename-matrix.php 127.0.0.1 33306 root password
+      - run: php tests/Fixtures/Restore/earlier-rename.php 127.0.0.1 33306 root password
       - run: php tests/Fixtures/Jobs/fence-matrix.php 127.0.0.1 33306 root password
       - run: php tests/Fixtures/Jobs/job-fence-matrix.php 127.0.0.1 33306 root password
       - run: php tests/Fixtures/Restore/collation-matrix.php 127.0.0.1 33306 root password --check
