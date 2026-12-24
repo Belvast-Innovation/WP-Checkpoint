@@ -40,6 +40,28 @@ final class LoggerTest extends TestCase {
 		$this->assertStringContainsString( '"password":"[redacted]"', $lines[1] );
 	}
 
+	public function test_a_windows_path_in_the_context_is_masked_as_one_in_the_message_is(): void {
+		$mask   = new \WPCheckpoint\Support\TextMask( new Redactor(), array( '{abspath}' => 'D:\\sites\\shop' ), array(), array( 'paths' => array(), 'coarse' => false, 'network_root' => '' ) );
+		$logger = new Logger( $this->dir . '/x.log', $mask );
+		$logger->info(
+			'Reading D:\\sites\\shop\\wp-config.php for C:\\Users\\dave\\notes.txt',
+			array(
+				'file'  => 'D:\\sites\\shop\\wp-content\\uploads\\a.jpg',
+				'other' => 'C:\\Users\\dave\\Documents\\b.txt',
+				'kind'  => 'kept',
+			)
+		);
+		$line = (string) file_get_contents( $logger->path() );
+		// The control: the message, where the path stands as it is, is masked.
+		$this->assertStringContainsString( 'Reading {abspath}\\wp-config.php for C:\\Users\\***\\notes.txt', $line );
+		// The context holds each backslash doubled (JSON).
+		$this->assertStringContainsString( '"file":"{abspath}\\\\wp-content\\\\uploads\\\\a.jpg"', $line );
+		$this->assertStringContainsString( '"other":"C:\\\\Users\\\\***\\\\Documents\\\\b.txt"', $line );
+		$this->assertStringContainsString( '"kind":"kept"', $line );
+		$this->assertStringNotContainsString( 'dave', $line );
+		$this->assertStringNotContainsString( 'sites', $line );
+	}
+
 	public function test_invalid_utf8_in_context_and_message_is_scrubbed_not_dropped(): void {
 		$logger = new Logger( $this->dir . '/x.log', \WPCheckpoint\Support\TextMask::redact_only( new Redactor( array( 'Hunter2!x' ) ) ) );
 		$logger->info( "bad \xFF message pw=Hunter2!x", array( 'blob' => "\xB1\x31", 'nested' => array( "k\xFE" => "v\xD6\xD0" ), 'ok' => 1 ) );
