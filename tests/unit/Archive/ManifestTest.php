@@ -197,6 +197,101 @@ final class ManifestTest extends TestCase {
 		$this->assertSame( $runtime_only, $this->schema_accepts( $json ), $runtime_only ? 'a runtime-only rule: the schema must accept the document' : 'the schema rejects what the runtime rejects' );
 	}
 
+	/**
+	 * What from_json() says of a text.
+	 *
+	 * @param string $json Text.
+	 * @return string The error's message, or '' when the text was taken.
+	 */
+	private function refusal( string $json ): string {
+		try {
+			Manifest::from_json( $json );
+		} catch ( \WPCheckpoint\Archive\ManifestError $e ) {
+			return $e->getMessage();
+		}
+		return '';
+	}
+
+	public function test_a_text_of_more_parts_than_any_manifest_has_is_refused_before_it_is_decoded(): void {
+		$parts = 'The manifest holds more objects, lists or values than any manifest this plugin writes.';
+		$small = '[' . implode( ',', array_fill( 0, 40000, '{"a":1}' ) ) . ']';
+		$this->assertLessThan( Manifest::MAX_JSON_BYTES, strlen( $small ), 'far below the size limit' );
+		// The control: decoded, this text is many times its size.
+		$before  = memory_get_usage();
+		$decoded = json_decode( $small );
+		$this->assertGreaterThan( 20 * strlen( $small ), memory_get_usage() - $before );
+		unset( $decoded );
+		$this->assertStringContainsString( $parts, $this->refusal( $small ) );
+		// It is refused in less memory than decoding it takes.
+		$said =\WPCheckpoint\Tests\Fixtures\MemoryBudget::within(
+			4 * 1048576,
+			function () use ( $small ): string {
+				return $this->refusal( $small );
+			}
+		);
+		$this->assertStringContainsString( $parts, $said );
+
+		// Each count at its most is let through to the reading (which refuses a list for another reason), and one
+		// more is refused.
+		$objects = static function ( int $n ): string {
+			return '[' . implode( ',', array_fill( 0, $n, '{}' ) ) . ']';
+		};
+		$lists   = static function ( int $n ): string {
+			return '[' . implode( ',', array_fill( 0, $n - 1, '[]' ) ) . ']';
+		};
+		$values  = static function ( int $commas ): string {
+			return '[' . implode( ',', array_fill( 0, $commas + 1, '1' ) ) . ']';
+		};
+		foreach (
+			array(
+				'objects' => array( $objects, Manifest::MAX_JSON_OBJECTS ),
+				'lists'   => array( $lists, Manifest::MAX_JSON_LISTS ),
+				'values'  => array( $values, Manifest::MAX_JSON_VALUES ),
+			) as $what => $case
+		) {
+			$this->assertStringContainsString( 'not a JSON object', $this->refusal( $case[0]( $case[1] ) ), $what . ' at their most' );
+			$this->assertStringContainsString( $parts, $this->refusal( $case[0]( $case[1] + 1 ) ), 'one more of ' . $what );
+		}
+
+		// What stands inside a string is not counted, whatever it looks like.
+		$text = str_repeat( ',{[', Manifest::MAX_JSON_VALUES );
+		$this->assertStringContainsString( 'not a JSON object', $this->refusal( '["' . $text . '"]' ) );
+		$this->assertStringContainsString( 'not a JSON object', $this->refusal( '["a\\"' . $text . '"]' ), 'an escaped quote does not end the string' );
+		// And what follows a string that ends after an escaped backslash is.
+		$this->assertStringContainsString( $parts, $this->refusal( '["a\\\\",' . substr( $objects( Manifest::MAX_JSON_OBJECTS + 1 ), 1 ) ) );
+		// A string the pattern cannot get through is refused, not let through uncounted.
+		$this->assertStringContainsString( 'cannot be read', $this->refusal( '["' . str_repeat( 'x\\"', 1300000 ) . '"]' ) );
+	}
+
+	public function test_a_text_at_the_most_of_every_part_is_decoded_within_a_steps_memory(): void {
+		$members = array();
+		for ( $k = 0; $k < 11; $k++ ) {
+			$members[] = '"a' . $k . '":"v' . $k . '"';
+		}
+		$object  = '{' . implode( ',', $members ) . '}';
+		$objects = Manifest::MAX_JSON_OBJECTS - 1; // And the outer one.
+		$lists   = Manifest::MAX_JSON_LISTS - 3; // And the three that hold the parts.
+		$commas  = $objects * 10 + ( $objects - 1 ) + ( $lists - 1 ) + 2;
+		$strings = Manifest::MAX_JSON_VALUES - $commas + 1;
+		$json    = '{"o":[' . implode( ',', array_fill( 0, $objects, $object ) ) . '],"l":[' . implode( ',', array_fill( 0, $lists, '["x"]' ) ) . '],"s":[' . implode( ',', array_fill( 0, $strings, '"zz"' ) ) . ']}';
+		$this->assertLessThanOrEqual( Manifest::MAX_JSON_BYTES, strlen( $json ) );
+		// The control: the text is at each limit, as from_json() counts it.
+		$bare = (string) preg_replace( '/"[^"]*"/', '', $json );
+		$this->assertSame( Manifest::MAX_JSON_OBJECTS, substr_count( $bare, '{' ) );
+		$this->assertSame( Manifest::MAX_JSON_LISTS, substr_count( $bare, '[' ) );
+		$this->assertSame( Manifest::MAX_JSON_VALUES, substr_count( $bare, ',' ) );
+		unset( $bare );
+		$said = \WPCheckpoint\Tests\Fixtures\MemoryBudget::within(
+			32 * 1048576,
+			function () use ( $json ): string {
+				return $this->refusal( $json );
+			}
+		);
+		$this->assertNotSame( '', $said, 'it is no manifest' );
+		$this->assertStringNotContainsString( 'more objects', $said, 'and was decoded to find that out' );
+		$this->assertStringNotContainsString( 'not a JSON object', $said );
+	}
+
 	public function test_a_manifest_written_before_the_unread_entries_were_says_nothing_of_them(): void {
 		$base = Manifest::from_json( (string) file_get_contents( self::FIXTURES . '/valid/base.json' ) );
 		$this->assertNull( $base->unread(), 'not known: not "complete"' );

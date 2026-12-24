@@ -49,7 +49,16 @@ final class Manifest {
 	const MAX_CHUNK            = 1073741824;
 	const MAX_JSON_BYTES       = 4194304;
 	const MAX_DEPTH            = 32;
-	const MAX_STRING           = 4096;
+	/**
+	 * The most objects, lists and commas (outside strings) a manifest's text may hold, whatever they are: above what
+	 * the limits of the lists below add up to (MAX_TABLES and MAX_VOLUMES objects; a list of chunks for each volume;
+	 * the members of those, the hashes MAX_JSON_BYTES has room for, MAX_EXCLUSIONS and the smaller lists), and few
+	 * enough that decoding a text at all three stays within a step's memory (tested).
+	 */
+	const MAX_JSON_OBJECTS = 16384;
+	const MAX_JSON_LISTS   = 4096;
+	const MAX_JSON_VALUES  = 196608;
+	const MAX_STRING       = 4096;
 	/**
 	 * Largest count or byte size accepted: 2^53 - 1 (exact in JSON) on 64-bit
 	 * PHP, PHP_INT_MAX on 32-bit PHP where that literal would be a float.
@@ -152,6 +161,18 @@ final class Manifest {
 		if ( strlen( $json ) > self::MAX_JSON_BYTES ) {
 			throw new ManifestError( '', 'The manifest is larger than the maximum of 4 MB.' );
 		}
+		// What json_decode() builds is many times the text (an object of one member in 8 bytes of text is some
+		// hundreds of bytes of memory), so its parts are counted before it builds them: with the strings taken out,
+		// each "{" is an object, each "[" a list, and the values are at most one more than the commas. A text that
+		// is not JSON is counted the same way up to where a decoder would stop. Fails closed.
+		$bare = preg_replace( '/"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"/s', '', $json );
+		if ( ! is_string( $bare ) ) {
+			throw new ManifestError( '', 'The manifest cannot be read.' );
+		}
+		if ( substr_count( $bare, '{' ) > self::MAX_JSON_OBJECTS || substr_count( $bare, '[' ) > self::MAX_JSON_LISTS || substr_count( $bare, ',' ) > self::MAX_JSON_VALUES ) {
+			throw new ManifestError( '', 'The manifest holds more objects, lists or values than any manifest this plugin writes.' );
+		}
+		unset( $bare );
 		// Decoded once, as objects: a JSON object is a stdClass and a JSON array a PHP array, so
 		// the two stay distinguishable and no second tree is built.
 		$object = json_decode( $json, false, self::MAX_DEPTH );
