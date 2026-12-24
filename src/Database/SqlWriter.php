@@ -9,7 +9,8 @@ namespace WPCheckpoint\Database;
 
 /**
  * Pure formatting: identifiers in backticks, NULL as NULL, numeric
- * columns unquoted when the value looks like a number, binary columns as
+ * columns unquoted when the value looks like a number, BIT columns as the
+ * number their bits make, binary columns as
  * X'..' hex, everything else as a single-quoted string with backslash
  * escapes. Backslash escaping is byte-safe only when no continuation
  * byte of a multibyte character can be 0x5C or 0x27, which holds for
@@ -65,14 +66,21 @@ final class SqlWriter {
 	}
 
 	/**
-	 * Classify a column from its SHOW COLUMNS type: 'binary', 'numeric' or 'text'.
+	 * Classify a column from its SHOW COLUMNS type: 'binary', 'numeric', 'bit' or 'text'.
+	 *
+	 * A BIT column is a kind of its own: what a driver returns for it is not the same everywhere (mysqlnd turns
+	 * the bits into a decimal number, as text; a client library that does not returns the bytes), so the exporter
+	 * asks the server for the number (select_term()) and value() writes that number.
 	 *
 	 * @param string $type Column type as SHOW COLUMNS prints it ("bigint(20) unsigned", "varbinary(255)").
 	 * @return string
 	 */
 	public static function kind( string $type ): string {
 		$type = strtolower( $type );
-		if ( 1 === preg_match( '/\A(?:tiny|medium|long)?blob|\A(?:var)?binary|\Abit\b/', $type ) ) {
+		if ( 1 === preg_match( '/\Abit\b/', $type ) ) {
+			return 'bit';
+		}
+		if ( 1 === preg_match( '/\A(?:tiny|medium|long)?blob|\A(?:var)?binary/', $type ) ) {
 			return 'binary';
 		}
 		if ( 1 === preg_match( '/\A(?:tiny|small|medium|big)?int\b|\A(?:decimal|numeric|float|double|real|year)\b|\Abool(?:ean)?\b/', $type ) ) {
@@ -82,17 +90,39 @@ final class SqlWriter {
 	}
 
 	/**
+	 * How a column of a kind is selected for value(): by its name, except a BIT column, whose value is asked for
+	 * as a number ("col + 0": the server's own conversion, up to 18446744073709551615 for BIT(64)), whatever the
+	 * driver would have made of the bits.
+	 *
+	 * @param string $column Column name.
+	 * @param string $kind   Column kind (see kind()).
+	 * @return string
+	 */
+	public static function select_term( string $column, string $kind ): string {
+		return 'bit' === $kind ? '(' . self::identifier( $column ) . '+0)' : self::identifier( $column );
+	}
+
+	/**
 	 * One value as SQL.
 	 *
-	 * @param string|null $value Value as the driver returned it.
+	 * @param string|null $value Value as the driver returned it (a BIT column's as select_term() asks for it).
 	 * @param string      $kind  Column kind (see kind()).
 	 * @return string
+	 * @throws \UnexpectedValueException When a BIT column's value is not a number: it was not selected as select_term() has it.
 	 */
 	public function value( $value, string $kind ): string {
 		if ( null === $value ) {
 			return 'NULL';
 		}
 		$value = (string) $value;
+		if ( 'bit' === $kind ) {
+			// A number, written as one: the import stores its bits. Anything else would be bytes of unknown meaning
+			// ("0" as text is the byte 0x30, and as bits it is 48), and is not guessed at.
+			if ( 1 !== preg_match( '/\A[0-9]{1,20}\z/', $value ) ) {
+				throw new \UnexpectedValueException( 'A BIT column\'s value did not arrive as a number.' );
+			}
+			return $value;
+		}
 		if ( 'numeric' === $kind && 1 === preg_match( '/\A-?(?:\d+|\d*\.\d+)(?:[eE][-+]?\d+)?\z/', $value ) ) {
 			return $value;
 		}

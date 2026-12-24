@@ -11,8 +11,35 @@ final class SqlWriterTest extends TestCase {
 		foreach ( array( 'bigint(20) unsigned', 'int(11)', 'tinyint(1)', 'smallint', 'mediumint(9)', 'decimal(10,2)', 'numeric(5)', 'float', 'double', 'real', 'year(4)', 'boolean' ) as $t ) {
 			$this->assertSame( 'numeric', SqlWriter::kind( $t ), $t );
 		}
-		foreach ( array( 'blob', 'tinyblob', 'mediumblob', 'longblob', 'binary(16)', 'varbinary(255)', 'bit(1)' ) as $t ) {
+		foreach ( array( 'blob', 'tinyblob', 'mediumblob', 'longblob', 'binary(16)', 'varbinary(255)' ) as $t ) {
 			$this->assertSame( 'binary', SqlWriter::kind( $t ), $t );
+		}
+		foreach ( array( 'bit(1)', 'bit(64)', 'BIT(8)', 'bit' ) as $t ) {
+			$this->assertSame( 'bit', SqlWriter::kind( $t ), $t );
+		}
+		$this->assertSame( 'text', SqlWriter::kind( 'bitmap_like_name' ) );
+	}
+
+	public function test_a_bit_column_is_asked_for_as_a_number_and_written_as_one(): void {
+		$this->assertSame( '(`flag`+0)', SqlWriter::select_term( 'flag', 'bit' ) );
+		$this->assertSame( '(`a``b`+0)', SqlWriter::select_term( 'a`b', 'bit' ) );
+		foreach ( array( 'binary', 'numeric', 'text' ) as $kind ) {
+			$this->assertSame( '`flag`', SqlWriter::select_term( 'flag', $kind ), $kind );
+		}
+		foreach ( array( new SqlWriter( 'utf8mb4' ), new SqlWriter( 'gbk' ) ) as $w ) {
+			$this->assertSame( '0', $w->value( '0', 'bit' ), 'false stays false: not the byte of the character "0"' );
+			$this->assertSame( '1', $w->value( '1', 'bit' ) );
+			$this->assertSame( '18446744073709551615', $w->value( '18446744073709551615', 'bit' ), 'BIT(64), every bit set' );
+			$this->assertSame( 'NULL', $w->value( null, 'bit' ) );
+		}
+		$this->assertSame( "X'30'", ( new SqlWriter( 'utf8mb4' ) )->value( '0', 'binary' ), 'the control: what the same text is as bytes' );
+		foreach ( array( "\x00", "\x01", '', '-1', '1.0', 'A', '184467440737095516150' ) as $bytes ) {
+			try {
+				( new SqlWriter( 'utf8mb4' ) )->value( $bytes, 'bit' );
+				$this->fail( 'written: ' . bin2hex( $bytes ) );
+			} catch ( \UnexpectedValueException $e ) {
+				$this->assertStringContainsString( 'did not arrive as a number', $e->getMessage() );
+			}
 		}
 		foreach ( array( 'varchar(255)', 'text', 'longtext', 'datetime', 'timestamp', 'date', 'enum(\'a\',\'b\')', 'json', 'char(36)', 'integer_like_name', 'interval' ) as $t ) {
 			$this->assertSame( 'text', SqlWriter::kind( $t ), $t );
