@@ -44,7 +44,7 @@ final class Manifest {
 	const ALGORITHM            = 'sha256';
 	const DEFAULT_CHUNK        = Limits::CONTENT_CHUNK_BYTES;
 	const DEFAULT_VOLUME_CHUNK = 268435456;
-	const MAX_VOLUME_CHUNK     = 4294967296;
+	const MAX_VOLUME_CHUNK     = PHP_INT_SIZE >= 8 ? 4294967296 : PHP_INT_MAX; // As MAX_BYTES: the literal would be a float on 32-bit PHP.
 	const MIN_CHUNK            = 1048576;
 	const MAX_CHUNK            = 1073741824;
 	const MAX_JSON_BYTES       = 4194304;

@@ -258,7 +258,7 @@ final class ZipFormat {
 			'cd_size'   => (int) $eocd['size'],
 			'cd_offset' => (int) $eocd['offset'],
 		);
-		if ( self::LIMIT_16 !== $out['entries'] && self::LIMIT_32 !== $out['cd_size'] && self::LIMIT_32 !== $out['cd_offset'] ) {
+		if ( self::LIMIT_16 !== $out['entries'] && ! self::full( $out['cd_size'] ) && ! self::full( $out['cd_offset'] ) ) {
 			return $out;
 		}
 		// zip64: the locator sits right before the end of central directory.
@@ -308,22 +308,22 @@ final class ZipFormat {
 		$usize = (int) $h['usize'];
 		$csize = (int) $h['csize'];
 		$off   = (int) $h['offset'];
-		if ( self::LIMIT_32 === $usize || self::LIMIT_32 === $csize || self::LIMIT_32 === $off ) {
+		if ( self::full( $usize ) || self::full( $csize ) || self::full( $off ) ) {
 			$z = self::find_zip64_extra( $extra );
 			if ( null === $z ) {
 				return null;
 			}
 			try {
 				$p = 0;
-				if ( self::LIMIT_32 === $usize ) {
+				if ( self::full( $usize ) ) {
 					$usize = self::read_u64( $z, $p );
 					$p    += 8;
 				}
-				if ( self::LIMIT_32 === $csize ) {
+				if ( self::full( $csize ) ) {
 					$csize = self::read_u64( $z, $p );
 					$p    += 8;
 				}
-				if ( self::LIMIT_32 === $off ) {
+				if ( self::full( $off ) ) {
 					$off = self::read_u64( $z, $p );
 				}
 			} catch ( \RuntimeException $e ) {
@@ -370,18 +370,18 @@ final class ZipFormat {
 		$extra = substr( $data, 30 + $h['namelen'], $h['extralen'] );
 		$usize = (int) $h['usize'];
 		$csize = (int) $h['csize'];
-		if ( self::LIMIT_32 === $usize || self::LIMIT_32 === $csize ) {
+		if ( self::full( $usize ) || self::full( $csize ) ) {
 			$z = self::find_zip64_extra( $extra );
 			if ( null === $z ) {
 				return null;
 			}
 			try {
 				$p = 0;
-				if ( self::LIMIT_32 === $usize ) {
+				if ( self::full( $usize ) ) {
 					$usize = self::read_u64( $z, $p );
 					$p    += 8;
 				}
-				if ( self::LIMIT_32 === $csize ) {
+				if ( self::full( $csize ) ) {
 					$csize = self::read_u64( $z, $p );
 				}
 			} catch ( \RuntimeException $e ) {
@@ -420,13 +420,30 @@ final class ZipFormat {
 	}
 
 	/**
-	 * Unsigned 64-bit little-endian.
+	 * Unsigned 64-bit little-endian. 32-bit PHP has no 64-bit format code: a non-negative integer there has no
+	 * high half.
 	 *
-	 * @param int $value Value (non-negative).
+	 * @param int $value    Value (non-negative).
+	 * @param int $int_size PHP_INT_SIZE to pack for (tests inject 4).
 	 * @return string
 	 */
-	public static function u64( int $value ): string {
-		return pack( 'P', $value );
+	public static function u64( int $value, int $int_size = PHP_INT_SIZE ): string {
+		if ( $int_size >= 8 ) {
+			return pack( 'P', $value );
+		}
+		return pack( 'V', $value ) . "\0\0\0\0";
+	}
+
+	/**
+	 * Whether a 32-bit field read with unpack( 'V' ) holds 0xFFFFFFFF, the mark that its value is in the zip64 extra
+	 * field. On 32-bit PHP unpack() gives that field as -1, and LIMIT_32 is a float no integer is identical to.
+	 *
+	 * @param int $value    The field as unpack() gave it.
+	 * @param int $int_size PHP_INT_SIZE the field was read under (tests inject 4).
+	 * @return bool
+	 */
+	public static function full( int $value, int $int_size = PHP_INT_SIZE ): bool {
+		return $int_size >= 8 ? self::LIMIT_32 === $value : -1 === $value;
 	}
 
 	/**
