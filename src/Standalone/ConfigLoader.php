@@ -255,8 +255,11 @@ final class ConfigLoader {
 			}
 		}
 		error_reporting( (int) $before['reporting'] ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.prevent_path_disclosure_error_reporting,WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_error_reporting -- putting back the caller's level, not changing it.
-		while ( ob_get_level() > $before['level'] ) {
-			ob_end_clean();
+		// Each buffer once: one wp-config.php started that cannot be removed stays, and nothing is tried again.
+		for ( $now = ob_get_level(); $now > $before['level']; $now = ob_get_level() ) {
+			if ( ! @ob_end_clean() || ob_get_level() >= $now ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- the notice of a buffer that cannot be removed; the result is acted on.
+				break;
+			}
 		}
 		while ( ob_get_level() < $before['level'] ) {
 			ob_start(); // Buffers it closed: the level is back, their content is not.
