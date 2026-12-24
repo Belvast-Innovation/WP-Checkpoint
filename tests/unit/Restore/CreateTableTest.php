@@ -5,6 +5,7 @@ namespace WPCheckpoint\Tests\Unit\Restore;
 use WPCheckpoint\Restore\ConstraintNames;
 use WPCheckpoint\Restore\CreateTable;
 use WPCheckpoint\Restore\Refused;
+use WPCheckpoint\Restore\ServerKind;
 use WPCheckpoint\Restore\SqlLexer;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase;
 
@@ -29,9 +30,37 @@ final class CreateTableTest extends TestCase {
 		};
 	}
 
-	private static function read( string $sql, string $table ): CreateTable {
+	/**
+	 * The servers a statement is resolved for in these tests: name => [MariaDB, version].
+	 */
+	const SERVERS = array(
+		'mysql-5.7'     => array( false, 50744 ),
+		'mysql-8.0'     => array( false, 80036 ),
+		'mysql-8.4'     => array( false, 80400 ),
+		'mariadb-10.6'  => array( true, 100621 ),
+		'mariadb-11.4'  => array( true, 110405 ),
+		'mariadb-lts'   => array( true, 120304 ),
+	);
+
+	private static function server( string $name ): ServerKind {
+		return new ServerKind( self::SERVERS[ $name ][0], self::SERVERS[ $name ][1] );
+	}
+
+	/**
+	 * @param ServerKind|null|false $server The server; false for none at all, null for MySQL 8.4.
+	 */
+	private static function read( string $sql, string $table, $server = null ): CreateTable {
 		$buffer = $sql . ';';
-		return CreateTable::read( $buffer, SqlLexer::tokens( $buffer, 0, true ), $table );
+		return CreateTable::read( $buffer, SqlLexer::tokens( $buffer, 0, true ), $table, false === $server ? null : ( $server ?? self::server( 'mysql-8.4' ) ) );
+	}
+
+	/**
+	 * The statement the server is sent for a table that keeps its name.
+	 *
+	 * @param ServerKind|null|false $server As for read().
+	 */
+	private static function sent( string $sql, string $table, $server = null ): string {
+		return self::read( $sql, $table, $server )->rewrite( $table, $table, 0, new ConstraintNames( '1a2b' ), self::map( array() ) )['sql'];
 	}
 
 	/**
@@ -255,6 +284,229 @@ final class CreateTableTest extends TestCase {
 		$this->expectException( Refused::class );
 		$this->expectExceptionMessage( $reason );
 		self::read( $sql, 'wp_a' );
+	}
+
+	/**
+	 * Statements that say one thing when a server runs the content of their comments and another when it does
+	 * not: each must be refused for every server, whichever way that server decides. The reason is not fixed
+	 * (it depends on the way), only that none is accepted.
+	 *
+	 * @return array<string, array{0: string, 1: bool}>
+	 */
+	public function two_readings(): array {
+		$out   = array();
+		$cases = array(
+			'a parenthesis only one reading has'      => 'CREATE TABLE `wp_a` (`id` int %1$s ( */ ) ENGINE=FEDERATED CONNECTION=\'mysql://x@h/db/t\' %1$s ) ENGINE=InnoDB */',
+			'a merge table over a live one'           => 'CREATE TABLE `wp_a` (`id` int %1$s ( */ ) ENGINE=MRG_MyISAM UNION=(`wp_users`) %1$s ) ENGINE=MyISAM */',
+			'a data directory'                        => 'CREATE TABLE `wp_a` (`id` int %1$s ( */ ) ENGINE=MyISAM DATA DIRECTORY=\'/tmp\' %1$s ) ENGINE=InnoDB */',
+			'an engine one reading skips'             => 'CREATE TABLE `wp_a` (`id` int) ENGINE=%1$s InnoDB */ FEDERATED',
+			'an engine only one reading has'          => 'CREATE TABLE `wp_a` (`id` int) %1$s ENGINE=InnoDB COMMENT= */ ENGINE=SPIDER',
+			'a foreign key to another database'       => 'CREATE TABLE `wp_a` (`id` int %1$s ( */ , CONSTRAINT `f` FOREIGN KEY (`id`) REFERENCES `other`.`t` (`id`) %1$s ) */ )',
+			'a string that ends the comment early'    => 'CREATE TABLE `wp_a` (`id` int) %1$s COMMENT=\' */ ENGINE=FEDERATED CONNECTION=\'x\' COMMENT=\' */',
+			'a copy of a query'                       => 'CREATE TABLE `wp_a` (`id` int %1$s ( */ ) SELECT * FROM `wp_users` %1$s ) */',
+		);
+		foreach ( $cases as $name => $sql ) {
+			// The last one is harmless with its comment dropped (nothing is left of what the comment held, as the
+			// lexer read it to its own end, the string included), so it is accepted there, comment-free.
+			$out[ $name ] = array( $sql, 'a string that ends the comment early' !== $name );
+		}
+		return $out;
+	}
+
+	/**
+	 * With the comments dropped each of these is a statement the restore refuses; with their content kept it
+	 * is another statement, with everything after the first parenthesis inside the column list, which the
+	 * server reads the same way (and refuses as a syntax error). Either way the server is sent the statement
+	 * that was judged.
+	 *
+	 * @dataProvider two_readings
+	 */
+	public function test_a_statement_with_two_readings_is_judged_as_the_one_the_server_is_sent( string $sql, bool $refused_when_dropped ): void {
+		$refused = 0;
+		$same    = 0;
+		foreach ( array( array( false, 99999 ), array( false, 50100 ), array( false, 100301 ), array( true, 100100 ), array( true, 999999 ), array( false, null ), array( true, null ) ) as $marker ) {
+			$text = sprintf( $sql, '/*' . ( $marker[0] ? 'M' : '' ) . '!' . (string) $marker[1] );
+			foreach ( array_keys( self::SERVERS ) as $name ) {
+				$server = self::server( $name );
+				try {
+					$first = self::read( $text, 'wp_a', $server );
+				} catch ( Refused $e ) {
+					++$refused;
+					continue;
+				}
+				$this->assertTrue( ! $refused_when_dropped || $server->runs( $marker[0], $marker[1] ), $name . ' drops the comments, and what is left must be refused: ' . $text );
+				$sent = $first->rewrite( 'wp_a', 'wp_a', 0, new ConstraintNames( '1a2b' ), self::map( array() ) )['sql'];
+				$this->assertStringNotContainsString( '/*', $sent, $text );
+				$this->assertSame( strlen( $text ), strlen( $sent ), $text );
+				$again = self::read( $sent, 'wp_a', false ); // Refuses a comment of any kind: none is left.
+				$this->assertSame( array( $first->columns(), $first->engine(), $first->foreign_keys() ), array( $again->columns(), $again->engine(), $again->foreign_keys() ), $text );
+				++$same;
+			}
+		}
+		$this->assertGreaterThan( $refused_when_dropped ? 0 : -1, $refused, 'some server drops the comments' );
+		$this->assertGreaterThan( 0, $refused + $same );
+	}
+
+	public function test_the_same_statements_without_what_they_hide_are_read(): void {
+		// The control for the refusals above: the shapes themselves are read, on every server.
+		foreach ( array_keys( self::SERVERS ) as $server ) {
+			foreach ( array( '/*!99999', '/*!50100', '/*!100301', '/*M!100100', '/*M!999999', '/*!', '/*M!' ) as $marker ) {
+				$create = self::read( 'CREATE TABLE `wp_a` (`id` int ' . $marker . ' COMMENT \'x */ y\' */ ) ' . $marker . ' ENGINE=InnoDB */', 'wp_a', self::server( $server ) );
+				$this->assertSame( array( 'id' ), $create->columns(), $server . ' ' . $marker );
+				$this->assertContains( $create->engine(), array( '', 'InnoDB' ), $server . ' ' . $marker );
+			}
+		}
+	}
+
+	public function test_a_versioned_comment_is_resolved_for_the_server_and_no_comment_is_sent(): void {
+		$sql  = "CREATE TABLE `wp_a` (`id` int NOT NULL, `s` int DEFAULT NULL /*!80023 INVISIBLE */, `c` text /*M!100301 COMPRESSED*/, PRIMARY KEY (`id`)) ENGINE=InnoDB /*!50100 PARTITION BY HASH (`id`) PARTITIONS 2 */";
+		$want = array(
+			'mysql-5.7'    => array( false, false, true ),
+			'mysql-8.0'    => array( true, false, true ),
+			'mysql-8.4'    => array( true, false, true ),
+			'mariadb-10.6' => array( false, true, true ),
+			'mariadb-lts'  => array( false, true, true ),
+		);
+		foreach ( $want as $server => $kept ) {
+			$sent = self::sent( $sql, 'wp_a', self::server( $server ) );
+			$this->assertSame( strlen( $sql ), strlen( $sent ), $server . ': every byte stays where it was' );
+			$this->assertStringNotContainsString( '/*', $sent, $server );
+			$this->assertStringNotContainsString( '*/', $sent, $server );
+			$this->assertSame( $kept[0], false !== strpos( $sent, ' INVISIBLE ' ), $server . ': a feature of MySQL 8.0.23' );
+			$this->assertSame( $kept[1], false !== strpos( $sent, ' COMPRESSED' ), $server . ': MariaDB\'s own form' );
+			$this->assertSame( $kept[2], false !== strpos( $sent, ' PARTITION BY HASH (`id`) PARTITIONS 2 ' ), $server . ': what every supported server runs' );
+			// What is sent is what was judged: read again, with no server to resolve anything, it says the same.
+			$again = self::read( $sent, 'wp_a', false );
+			$first = self::read( $sql, 'wp_a', self::server( $server ) );
+			$this->assertSame( $first->columns(), $again->columns(), $server );
+			$this->assertSame( $first->engine(), $again->engine(), $server );
+		}
+		$this->assertSame( "CREATE TABLE `wp_a` (`id` int          INVISIBLE    ) ENGINE=InnoDB", self::sent( 'CREATE TABLE `wp_a` (`id` int /*!80023 INVISIBLE */ ) ENGINE=InnoDB', 'wp_a', self::server( 'mysql-8.4' ) ), 'kept: spaces over the markers' );
+		$this->assertSame( "CREATE TABLE `wp_a` (`id` int                       ) ENGINE=InnoDB", self::sent( 'CREATE TABLE `wp_a` (`id` int /*!80023 INVISIBLE */ ) ENGINE=InnoDB', 'wp_a', self::server( 'mysql-5.7' ) ), 'dropped: spaces over all of it' );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public function comments(): array {
+		$columns = '(`id` int NOT NULL, PRIMARY KEY (`id`))';
+		return array(
+			'a plain comment'                      => array( 'CREATE TABLE `wp_a` ' . $columns . ' /* x */ ENGINE=InnoDB', 'holds a comment' ),
+			'a plain comment in a versioned one'   => array( 'CREATE TABLE `wp_a` ' . $columns . ' /*!50100 /* x */ ENGINE=InnoDB */', 'holds a comment' ),
+			'a hash comment'                       => array( "CREATE TABLE `wp_a` " . $columns . " # x\n ENGINE=InnoDB", 'holds a comment' ),
+			'a dash comment'                       => array( "CREATE TABLE `wp_a` " . $columns . " -- x\n ENGINE=InnoDB", 'holds a comment' ),
+			'a dash comment begun with DEL'        => array( "CREATE TABLE `wp_a` " . $columns . " --\x7F ENGINE=FEDERATED\n ENGINE=InnoDB", 'holds a comment' ),
+			'a control character'                  => array( "CREATE TABLE `wp_a` " . $columns . " \x01 ENGINE=InnoDB", 'control character' ),
+			'DEL'                                  => array( "CREATE TABLE `wp_a` " . $columns . " \x7F ENGINE=InnoDB", 'control character' ),
+			// Bytes a single-byte character set makes a space of (0xA0 under latin1), which this reader takes for words.
+			'a byte some servers read as a space'  => array( "CREATE TABLE `wp_a` " . $columns . "\xA0SELECT\xA0`user_pass`\xA0AS\xA0`id`\xA0FROM\xA0`wp_users`", 'not ASCII outside any string or name' ),
+			'an option split by such a byte'       => array( "CREATE TABLE `wp_a` " . $columns . " ENGINE=InnoDB DATA\xA0DIRECTORY='/x'", 'not ASCII outside any string or name' ),
+			'a dash comment begun with such a byte' => array( "CREATE TABLE `wp_a` (`id` int NOT NULL --\xA0 COMMENT '\n , PRIMARY KEY (`id`) --\xA0 ' ) ENGINE=InnoDB", 'not ASCII outside any string or name' ),
+			'such a byte alone'                    => array( "CREATE TABLE `wp_a` " . $columns . " \xA0 ENGINE=InnoDB", 'not ASCII outside any string or name' ),
+			'a word that is not ASCII'             => array( "CREATE TABLE `wp_a` " . $columns . " ENGINE=InnoDB caf\xC3\xA9", 'not ASCII outside any string or name' ),
+			'a version of four digits'             => array( 'CREATE TABLE `wp_a` ' . $columns . ' /*!5010 ENGINE=InnoDB */', 'does not start as SHOW CREATE TABLE writes one' ),
+			'a version of seven digits'            => array( 'CREATE TABLE `wp_a` ' . $columns . ' /*!5010012 ENGINE=InnoDB */', 'does not start as SHOW CREATE TABLE writes one' ),
+			'no space after the version'           => array( 'CREATE TABLE `wp_a` ' . $columns . ' /*!50100ENGINE=InnoDB */', 'does not start as SHOW CREATE TABLE writes one' ),
+			'no space after the mark'              => array( 'CREATE TABLE `wp_a` ' . $columns . ' /*!ENGINE=InnoDB */', 'does not start as SHOW CREATE TABLE writes one' ),
+			'a versioned comment in another'       => array( 'CREATE TABLE `wp_a` ' . $columns . ' /*!50100 /*!50100 ENGINE=InnoDB */ */', 'inside another' ),
+		);
+	}
+
+	/**
+	 * @dataProvider comments
+	 */
+	public function test_comments_show_create_table_does_not_write_are_refused( string $sql, string $reason ): void {
+		$this->expectException( Refused::class );
+		$this->expectExceptionMessage( $reason );
+		self::read( $sql, 'wp_a' );
+	}
+
+	public function test_bytes_that_are_not_ascii_are_read_inside_names_and_strings(): void {
+		// The control for the refusals above: the same bytes where SHOW CREATE TABLE does write them.
+		$create = self::read( "CREATE TABLE `wp_a` (`id\xA0x` int NOT NULL COMMENT 'caf\xC3\xA9\xA0', `caf\xC3\xA9` int, PRIMARY KEY (`id\xA0x`)) ENGINE=InnoDB COMMENT='\xA0'", 'wp_a' );
+		$this->assertSame( array( "id\xA0x", "caf\xC3\xA9" ), $create->columns() );
+		$this->assertSame( 'InnoDB', $create->engine() );
+	}
+
+	public function test_without_a_known_server_a_versioned_comment_is_refused_and_a_statement_without_one_is_read(): void {
+		$sql = 'CREATE TABLE `wp_a` (`id` int NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB';
+		$this->assertSame( 'InnoDB', self::read( $sql, 'wp_a', false )->engine(), 'the control: no comment, no server needed' );
+		$this->assertSame( 'InnoDB', self::read( $sql . ' /*! COMMENT=\'x\' */', 'wp_a', new ServerKind( false, 0 ) )->engine(), 'no number: nothing to compare a version with' );
+		foreach ( array( false, new ServerKind( false, 0 ), new ServerKind( true, 0 ) ) as $server ) {
+			try {
+				self::read( $sql . ' /*!50100 PARTITION BY HASH (`id`) */', 'wp_a', $server );
+				$this->fail( 'read' );
+			} catch ( Refused $e ) {
+				$this->assertStringContainsString( 'versioned comment', $e->getMessage() );
+			}
+		}
+	}
+
+	/**
+	 * Statements put together from pieces, with versioned comments anywhere between them, some closing
+	 * parentheses or naming engines only one reading has: whatever is not refused is sent without a comment and,
+	 * read again with nothing left to resolve, is judged the same. Fixed seed.
+	 */
+	public function test_whatever_is_accepted_is_sent_as_it_was_judged(): void {
+		mt_srand( 20261223 );
+		$pieces   = array( '`id` int', '(', ')', ',', '`b` text', 'ENGINE', '=', 'InnoDB', 'FEDERATED', 'MyISAM', 'CONNECTION', "'x'", "' */ '", 'PRIMARY KEY (`id`)', 'COMMENT', 'DEFAULT CHARSET=utf8mb4', 'CONSTRAINT `f` FOREIGN KEY (`id`) REFERENCES `t` (`id`)', '.', '`o`', 'UNION', 'AUTO_INCREMENT=5', 'PARTITION BY HASH (`id`)' );
+		$markers  = array( '/*!99999', '/*!50100', '/*!80023', '/*!100301', '/*M!100100', '/*M!999999', '/*!', '/*M!' );
+		$accepted = 0;
+		$refused  = 0;
+		$dropped  = 0;
+		$kept     = 0;
+		for ( $n = 0; $n < 4000; $n++ ) {
+			$sql   = 'CREATE TABLE `wp_a` (`id` int';
+			$open  = false;
+			$count = mt_rand( 1, 9 );
+			for ( $i = 0; $i < $count; $i++ ) {
+				$piece  = $pieces[ mt_rand( 0, count( $pieces ) - 1 ) ];
+				$marker = $markers[ mt_rand( 0, count( $markers ) - 1 ) ];
+				$toggle = mt_rand( 0, 2 );
+				if ( 0 === $toggle ) {
+					$sql .= $open ? ' */' : ' ' . $marker;
+					$open = ! $open;
+				}
+				$sql .= ' ' . $piece;
+			}
+			$tail   = mt_rand( 0, 1 );
+			$sql   .= $open ? ' */' : '';
+			$sql   .= 1 === $tail ? ' ) ENGINE=InnoDB' : '';
+			$names  = array_keys( self::SERVERS );
+			$server = self::server( $names[ mt_rand( 0, count( $names ) - 1 ) ] );
+			try {
+				$first = self::read( $sql, 'wp_a', $server );
+			} catch ( Refused $e ) {
+				++$refused;
+				continue;
+			}
+			++$accepted;
+			$sent = $first->rewrite( 'wp_a', 'wp_a', 0, new ConstraintNames( '1a2b' ), self::map( array() ) )['sql'];
+			$buffer = $sent . ';';
+			foreach ( SqlLexer::tokens( $buffer, 0, true ) as $token ) {
+				$this->assertNotContains( $token[0], array( 'vopen', 'vclose' ), 'a comment is sent: ' . $sql );
+			}
+			$again = self::read( $sent, 'wp_a', false );
+			$keys = static function ( CreateTable $create ): array {
+				// Without the names: the rewrite gave each constraint its own.
+				return array_map(
+					static function ( array $key ): array {
+						return array( $key['columns'], $key['references'], $key['referenced_columns'] );
+					},
+					$create->foreign_keys()
+				);
+			};
+			$this->assertSame( array( $first->columns(), $first->stored_columns(), $first->primary_key(), $keys( $first ), $first->engine(), $first->auto_increment(), $first->collations() ), array( $again->columns(), $again->stored_columns(), $again->primary_key(), $keys( $again ), $again->engine(), $again->auto_increment(), $again->collations() ), $sql );
+			$this->assertContains( strtolower( $again->engine() ), array_merge( array( '' ), CreateTable::ENGINES ), $sql );
+			if ( false !== strpos( $sql, '/*' ) ) {
+				strlen( trim( preg_replace( '/\s+/', ' ', $sent ) ) ) < strlen( trim( preg_replace( '/\s+/', ' ', str_replace( array_merge( $markers, array( '*/' ) ), '', $sql ) ) ) ) ? ++$dropped : ++$kept;
+			}
+		}
+		// The generator reaches each outcome: without these the invariants above could hold for no statement at all.
+		$this->assertGreaterThan( 200, $accepted, 'accepted' );
+		$this->assertGreaterThan( 200, $refused, 'refused' );
+		$this->assertGreaterThan( 20, $dropped, 'accepted with the content of a comment dropped' );
+		$this->assertGreaterThan( 20, $kept, 'accepted with the content of a comment kept' );
 	}
 
 	public function test_constraint_names(): void {

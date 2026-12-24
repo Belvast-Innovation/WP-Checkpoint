@@ -125,6 +125,15 @@ final class ImportSession implements Queries {
 	}
 
 	/**
+	 * The server's description of itself, as it gave it when the connection was made (no query).
+	 *
+	 * @return string
+	 */
+	public function server_info(): string {
+		return (string) mysqli_get_server_info( $this->mysqli );
+	}
+
+	/**
 	 * The timeouts the session was opened with (open()).
 	 *
 	 * @return array{connect: int, read: int}

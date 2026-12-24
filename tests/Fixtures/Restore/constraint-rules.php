@@ -32,6 +32,7 @@ spl_autoload_register(
 use WPCheckpoint\Database\SqlWriter;
 use WPCheckpoint\Restore\ConstraintNames;
 use WPCheckpoint\Restore\CreateTable;
+use WPCheckpoint\Restore\ServerKind;
 use WPCheckpoint\Restore\SqlLexer;
 
 mysqli_report( MYSQLI_REPORT_OFF );
@@ -107,7 +108,7 @@ foreach ( glob( __DIR__ . '/show-create/*.json' ) as $file ) {
 		$number    = 0;
 		foreach ( $temporary as $table => $temp ) {
 			$buffer  = cr_portable( $shown[ $table ] ) . ';';
-			$create  = CreateTable::read( $buffer, SqlLexer::tokens( $buffer, 0, true ), $table );
+			$create  = CreateTable::read( $buffer, SqlLexer::tokens( $buffer, 0, true ), $table, ServerKind::from_info( $version ) );
 			$rewrite = $create->rewrite(
 				$temp,
 				$table,
