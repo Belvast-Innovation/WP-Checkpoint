@@ -143,6 +143,24 @@ final class ChunkReaderTest extends TestCase {
 	}
 
 	/**
+	 * A column may be named by digits alone. The list an INSERT is held to is the one read from CREATE TABLE, as the
+	 * restore takes it (the statement's columns become the target's): the names are the same strings in both.
+	 */
+	public function test_a_table_whose_columns_are_named_by_digits_is_read_and_its_inserts_are_held_to_them(): void {
+		$create = "CREATE TABLE `wp_posts` (`1` int NOT NULL, `007` int DEFAULT NULL, `title` text, `2` int GENERATED ALWAYS AS (`1` + 1) VIRTUAL, PRIMARY KEY (`1`)) ENGINE=InnoDB;\n";
+		$insert = "INSERT INTO `wp_posts` (`1`, `007`, `title`) VALUES (1,7,'a');\n";
+		$made   = $this->read( $create )[0];
+		$this->assertSame( Statement::CREATE, $made->kind );
+		$this->assertSame( array( '1', '007', 'title' ), $made->columns, 'each name a string, as the INSERT lists it' );
+		$this->assertSame( array( '1', '007', 'title', '2' ), $made->create->columns() );
+
+		$rows = $this->read( $insert, ChunkReader::READ_BYTES, $made->columns );
+		$this->assertCount( 1, $rows );
+		$this->assertSame( Statement::INSERT, $rows[0]->kind );
+		$this->assert_refused( "INSERT INTO `wp_posts` (`1`, `7`, `title`) VALUES (1,7,'a');\n", 'lists other columns', $made->columns );
+	}
+
+	/**
 	 * @return array<string, array{0: string, 1: string}>
 	 */
 	public function refused_statements(): array {
