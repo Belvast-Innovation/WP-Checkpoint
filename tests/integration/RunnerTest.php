@@ -682,15 +682,17 @@ final class RunnerTest extends WP_UnitTestCase {
 	 * @param string $way How the step hands its cursor over.
 	 */
 	public function test_a_cursor_that_json_cannot_hold_fails_the_job_and_is_not_written_as_something_else( string $way ): void {
-		$make = static function ( string $name ) use ( $way ): ClosureStep {
+		$read = null;
+		$make = static function ( string $name ) use ( $way, &$read ): ClosureStep {
 			return new ClosureStep(
 				's',
-				static function ( JobContext $ctx ) use ( $way, $name ): StepResult {
+				static function ( JobContext $ctx ) use ( $way, $name, &$read ): StepResult {
 					$cursor = array(
 						'seen' => 1 + (int) ( $ctx->cursor()['seen'] ?? 0 ),
 						'name' => $name,
 					);
 					if ( $cursor['seen'] > 1 ) {
+						$read = $ctx->cursor()['name'] ?? null; // What the step is given back, in this tick or a later one.
 						return StepResult::done();
 					}
 					if ( 'checkpoint' === $way ) {
@@ -721,7 +723,10 @@ final class RunnerTest extends WP_UnitTestCase {
 		$this->register( 'named', array( $make( 'plain.txt' ) ) );
 		$job = $this->repo->create( 'named' );
 		$this->assertNotSame( TickResult::FAILED, $this->runner()->tick( $job->id )->status );
-		$this->assertSame( 'plain.txt', $this->repo->find( $job->id )->cursor['name'] );
+		// The step went on within the tick and was given the name back, or the tick ended (a wait, a question) and the
+		// row holds it.
+		$this->assertSame( 'plain.txt', $read ?? ( $this->repo->find( $job->id )->cursor['name'] ?? null ) );
+		$read = null;
 
 		$this->types = new JobTypes();
 		$this->register( 'named', array( $make( "bad\xff.txt" ) ) );
@@ -733,6 +738,7 @@ final class RunnerTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'Step "s": JsonException', $stored->last_error );
 		$this->assertArrayNotHasKey( 'name', $stored->cursor, 'nothing of the cursor was written' );
 		$this->assertArrayNotHasKey( 'seen', $stored->cursor );
+		$this->assertNull( $read, 'and the step was not run again on it' );
 		$this->assertSame( array(), $stored->questions );
 	}
 

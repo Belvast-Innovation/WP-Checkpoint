@@ -417,7 +417,8 @@ final class FileScanStepTest extends JobTestCase {
 		$dirs = static function ( string $uploads ) use ( $bad ): array {
 			return array(
 				'abspath'    => $bad . '/',
-				'content'    => $bad . '/wp-content',
+				'content'       => $bad . '/wp-content',
+				'other-content' => $bad . '/wp-content',
 				'plugins'    => $bad . '/wp-content/plugins',
 				'mu-plugins' => $bad . '/wp-content/mu-plugins',
 				'themes'     => $bad . '/wp-content/themes',
