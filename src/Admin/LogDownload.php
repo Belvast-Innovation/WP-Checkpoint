@@ -10,6 +10,7 @@ namespace WPCheckpoint\Admin;
 use WPCheckpoint\Jobs\JobActions;
 use WPCheckpoint\Jobs\JobPresenter;
 use WPCheckpoint\Support\Guard;
+use WPCheckpoint\Support\OutputBuffers;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -90,9 +91,7 @@ final class LogDownload {
 		Guard::require_admin_post( self::NONCE_ACTION );
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified by require_admin_post() above.
 		$id = isset( $_GET['job'] ) && is_string( $_GET['job'] ) ? absint( $_GET['job'] ) : 0;
-		while ( ob_get_level() > 0 ) {
-			ob_end_clean();
-		}
+		OutputBuffers::drop(); // One that cannot be removed stays: a log is small enough to go out through it.
 		nocache_headers();
 		$this->handle( $id, array( $this, 'send_header' ), fopen( 'php://output', 'wb' ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming to the client.
 		exit;

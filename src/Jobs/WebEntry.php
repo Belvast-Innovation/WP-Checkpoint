@@ -87,8 +87,11 @@ final class WebEntry {
 			call_user_func( $what );
 		} finally {
 			restore_error_handler();
-			while ( ob_get_level() > $level ) {
-				ob_end_clean();
+			// Each buffer once: one $what started that cannot be removed stays, and nothing is tried again.
+			for ( $now = ob_get_level(); $now > $level; $now = ob_get_level() ) {
+				if ( ! @ob_end_clean() || ob_get_level() >= $now ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- the notice of a buffer that cannot be removed; the result is acted on.
+					break;
+				}
 			}
 		}
 	}
