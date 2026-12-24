@@ -596,7 +596,7 @@ final class PackStep implements Step {
 		$packer->add_entry(
 			$source,
 			ArchiveVerifier::FILES_PREFIX . $p,
-			(int) $stat['mtime'],
+			IndexLine::time( (int) $stat['mtime'] ),
 			array(
 				'dev' => (int) $stat['dev'],
 				'ino' => (int) $stat['ino'],
@@ -937,7 +937,7 @@ final class PackStep implements Step {
 		$line   = array(
 			'p' => $file['p'],
 			'b' => (int) $file['size'],
-			'm' => (int) $file['mtime'],
+			'm' => IndexLine::time( (int) $file['mtime'] ), // The cursor keeps what stat() gave, to tell a change by.
 		);
 		if ( (int) $file['size'] > $this->chunk_bytes ) {
 			$line['h']  = ChunkHasher::list_hash( $hashes );

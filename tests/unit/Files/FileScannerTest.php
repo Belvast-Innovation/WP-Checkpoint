@@ -65,6 +65,30 @@ final class FileScannerTest extends TestCase {
 	}
 
 	/**
+	 * A file system may say a time before 1970, which an index line does not hold (IndexLine::files() refuses it, and
+	 * the pack step reads every line through it): the scan lists the file with the nearest time the format holds.
+	 */
+	public function test_a_file_whose_time_is_before_1970_is_listed_with_a_time_the_index_holds(): void {
+		$this->put( 'u/old.txt' );
+		$this->put( 'u/plain.txt' );
+		touch( $this->root . '/u/old.txt', -86400 );
+		touch( $this->root . '/u/plain.txt', 1700000000 );
+		clearstatcache();
+		if ( -86400 !== filemtime( $this->root . '/u/old.txt' ) ) {
+			$this->markTestSkipped( 'this file system does not keep a time before 1970' );
+		}
+		list( $lines ) = $this->run_all( new FileScanner( array( array( 'group' => 'uploads', 'path' => $this->root . '/u', 'prefix' => 'wp-content/uploads' ) ), new Exclusions( array(), array() ) ) );
+		$this->assertSame( array( 'wp-content/uploads/old.txt', 'wp-content/uploads/plain.txt' ), $this->paths( $lines ) );
+		$this->assertSame( 0, $lines[0]['m'] );
+		$this->assertSame( 1700000000, $lines[1]['m'], 'the control: an ordinary time is kept' );
+		foreach ( $lines as $line ) {
+			// As the pack step reads the line.
+			$this->assertSame( $line['m'], \WPCheckpoint\Archive\IndexLine::files( (string) json_encode( $line ), Manifest::DEFAULT_CHUNK )['m'] );
+		}
+		$this->assertSame( array( 0, 0, 5, Manifest::MAX_BYTES, Manifest::MAX_BYTES ), array_map( array( \WPCheckpoint\Archive\IndexLine::class, 'time' ), array( PHP_INT_MIN, -1, 5, Manifest::MAX_BYTES, PHP_INT_MAX ) ) );
+	}
+
+	/**
 	 * What the scan says of each group it was given a root for (the manifest's files.groups.<group>.state comes
 	 * of it): its directory was listed, with how many entries; it is positively not there; or it was not read.
 	 */
