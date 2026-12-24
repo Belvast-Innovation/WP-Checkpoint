@@ -401,6 +401,87 @@ final class SwapUncheckedTest extends SwapTestCase {
 		$this->assertSame( $was, array( $read( 'home' ), $read( 'siteurl' ) ), 'the test site has its own address again' );
 	}
 
+	/**
+	 * The table the swap moved aside is gone when the restore is undone: the rollback leaves the options table in
+	 * place as it is (it cannot tell whose it is), and the check after the undo makes no request at all.
+	 */
+	public function test_after_an_undo_that_cannot_tell_whose_options_table_is_in_place_no_request_is_made(): void {
+		global $wpdb;
+		$options = $wpdb->base_prefix . 'options';
+		$parked  = 'swt_parked_options';
+		$read    = static function ( string $name ) use ( $wpdb, $options ): string {
+			return (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM `{$options}` WHERE option_name = %s", $name ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the options table.
+		};
+		$write   = static function ( string $home, string $site ) use ( $wpdb, $options ): void {
+			$wpdb->update( $options, array( 'option_value' => $home ), array( 'option_name' => 'home' ) );
+			$wpdb->update( $options, array( 'option_value' => $site ), array( 'option_name' => 'siteurl' ) );
+			$wpdb->query( 'COMMIT' );
+		};
+		$back    = static function () use ( $wpdb, $options, $parked ): void {
+			// This site's own options table, parked by this test, takes its place again.
+			if ( $parked === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $parked ) ) ) ) {
+				$wpdb->query( "DROP TABLE IF EXISTS `{$options}`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the copy the restore put there.
+				$wpdb->query( "RENAME TABLE `{$parked}` TO `{$options}`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- fixed names.
+				wp_cache_flush();
+			}
+		};
+		$was     = array( $read( 'home' ), $read( 'siteurl' ) );
+		$asked   = array();
+
+		$this->real_checks                    = true;
+		$this->swap_parts['config_addresses'] = static function (): array {
+			return array( null, null );
+		};
+		$this->swap_parts['http']             = static function ( string $url ) use ( &$asked ): array {
+			$asked[] = $url;
+			return array(
+				'status'   => 0,
+				'body'     => '',
+				'location' => '',
+			);
+		};
+		try {
+			$write( 'http://backup.invalid', 'http://backup.invalid/core' );
+			$this->register_type();
+			$job    = $this->at_swap(
+				array(),
+				static function () use ( $write ): void {
+					$write( 'http://own.invalid/site', 'http://own.invalid/site/wp' );
+				}
+			);
+			$paused = $this->through( $job );
+			$this->assertSame( SwapStep::UNVERIFIED_QUESTION, $paused->questions[0]['id'] ?? null, (string) $paused->last_error );
+			$this->assertNotSame( array(), $asked, 'the control: a check\'s requests are seen here' );
+
+			// The moved-aside table goes (kept under another name, to come back when the test ends).
+			$old = '';
+			foreach ( $this->plan_of( $paused )['tables'] as $entry ) {
+				if ( $options === $entry['live'] ) {
+					$old = (string) $entry['old'];
+				}
+			}
+			$this->assertNotSame( '', $old, 'the control: the plan replaces the options table' );
+			$this->assertNotFalse( $wpdb->query( "RENAME TABLE `{$old}` TO `{$parked}`" ), $wpdb->last_error ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- names of the plan.
+
+			$asked = array();
+			Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::UNVERIFIED_QUESTION => 'undo' ) );
+			$undone = $this->through( $job );
+			$this->assertSame( SwapStep::AFTER_UNDO_QUESTION, $undone->questions[0]['id'] ?? null, (string) $undone->last_error );
+			$this->assertSame( 'http://backup.invalid', $read( 'home' ), 'the control: the table in place is still the backup\'s' );
+			$this->assertSame( array(), $asked, 'no request was made' );
+			$this->assertSame( \WPCheckpoint\Restore\SiteCheck::UNKNOWN, $undone->cursor['after_undo'] ?? null );
+			$this->assertTrue( $undone->cursor['own_unknown'] ?? null );
+
+			$back();
+			Plugin::instance()->job_actions()->answer( $job->id, array( SwapStep::AFTER_UNDO_QUESTION => \WPCheckpoint\Jobs\RestoreJob::KEEP ) );
+			$this->through( $job );
+		} finally {
+			$back();
+			$write( $was[0], $was[1] );
+		}
+		$this->assertSame( $was, array( $read( 'home' ), $read( 'siteurl' ) ), 'the test site has its own address again' );
+	}
+
 	public function test_requests_that_all_fail_cannot_be_told_and_the_site_is_asked_about(): void {
 		$this->real_checks          = true;
 		$this->swap_parts['urls']   = static function (): array {

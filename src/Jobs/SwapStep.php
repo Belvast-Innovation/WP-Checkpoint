@@ -1755,9 +1755,16 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		// now and not by what this run remembers of its own renames. Otherwise nothing is recorded: the next run puts
 		// back what it finds.
 		$now = $this->there( $db, $entries['tables'] );
+		$own = true;
 		foreach ( $entries['tables'] as $entry ) {
 			if ( array() !== SwapRules::table_back( $entry, $now, $this->stray_table( $context, $entry['live'] ) ) ) {
 				throw new TransientFailure( 'The tables are not all where they were before the swap after they were put back; the restore goes on from what is there.' );
+			}
+			// The main site's options table, where the check after an undo reads the site's address: this site's own
+			// only when the restored copy is seen under its staging name next to it. A table left as it is (above:
+			// neither its restored copy nor the moved-aside one is there) may be the backup's.
+			if ( $this->base_prefix() . 'options' === $entry['live'] && ! SwapRules::own_in_place( $entry, $now ) ) {
+				$own = false;
 			}
 		}
 		// Recorded as put back while the file is still held: from here on nothing is renamed, whatever is found later.
@@ -1770,6 +1777,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		) + self::redo_keys( $cursor ) + array_intersect_key( $cursor, array_flip( array( 'keep_work', 'ends' ) ) );
 		if ( $out ) {
 			$cursor['out'] = true; // Kept to the end: an undo after the site was let out ends the job as undone (ended()).
+		}
+		if ( ! $own ) {
+			$cursor['own_unknown'] = true; // The check after the undo makes no request (check_undone()).
 		}
 		$context->checkpoint( $cursor, 98, $this->host->as_before() );
 		$this->at( 'restored' );
@@ -2323,10 +2333,12 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			$this->let_through( $context, $file, hash( 'sha256', $key ) );
 			$this->at( 'undo_check_written' );
 			// The rollback is recorded as made ("restored"; its plan may be gone by now): the options table in place
-			// is this site's own again, and the address is read from it.
-			$found = $this->check_site( $context, $db, $key, $nonce, null );
+			// is this site's own again, and the address is read from it. Unless the rollback could not tell that
+			// of the table it found ("own_unknown"): then no request is made, and that is the finding, at once.
+			$unknown = ! empty( $cursor['own_unknown'] );
+			$found   = $unknown ? self::no_address() : $this->check_site( $context, $db, $key, $nonce, null );
 			$this->at( 'undo_checked' );
-			$tries = (int) ( $cursor['tries'] ?? 0 ) + 1;
+			$tries = $unknown ? self::CHECK_TRIES : (int) ( $cursor['tries'] ?? 0 ) + 1;
 			if ( SiteCheck::UNKNOWN === $found['verdict'] && $tries < self::CHECK_TRIES ) {
 				$cursor['tries'] = $tries;
 				$context->checkpoint( $cursor, 99, __( 'Checking the site after the undo', 'wp-checkpoint' ) );
@@ -3751,12 +3763,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		}
 		$urls = $this->check_urls( $context, $db, $cursor );
 		if ( null === $urls ) {
-			return array(
-				'verdict' => SiteCheck::UNKNOWN,
-				'check'   => 'home',
-				'why'     => 'no_address',
-				'status'  => 0,
-			);
+			return self::no_address();
 		}
 		// The lease is confirmed (and extended) before every request and every wait: a request may take its timeout,
 		// and the checks make a few dozen at most.
@@ -3772,6 +3779,20 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			}
 		);
 		return $check->check( $urls, $key, $nonce, SelfCheck::random() );
+	}
+
+	/**
+	 * What a check says that made no request, because the address to ask could not be read or told.
+	 *
+	 * @return array{verdict: string, check: string, why: string, status: int}
+	 */
+	private static function no_address(): array {
+		return array(
+			'verdict' => SiteCheck::UNKNOWN,
+			'check'   => 'home',
+			'why'     => 'no_address',
+			'status'  => 0,
+		);
 	}
 
 	/**
@@ -3804,6 +3825,12 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			return self::addresses( $given[0] ?? null, $given[1] ?? null, $read, substr( SelfCheck::random(), 0, 16 ) );
 		} catch ( NotHere $e ) {
 			throw $e; // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- rethrown unchanged: a run without WordPress leaves the job as it is (Runner).
+		} catch ( LockLost $e ) {
+			throw $e;
+		} catch ( StaleJob $e ) {
+			throw $e;
+		} catch ( TransientFailure $e ) {
+			throw $e; // A listing that fails for a moment is tried again by the Runner, not counted as a check.
 		} catch ( \RuntimeException $e ) {
 			$context->logger()->warning( 'This site\'s address could not be read for the checks', array( 'error' => $e->getMessage() ) );
 			return null;
@@ -3837,7 +3864,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			if ( ! empty( $entry['had_live'] ) && isset( $there[ $entry['old'] ] ) ) {
 				return $entry['old'];
 			}
-			if ( isset( $there[ $entry['live'] ], $there[ $entry['stage'] ] ) ) {
+			if ( SwapRules::own_in_place( $entry, $there ) ) {
 				return $name;
 			}
 			throw new \RuntimeException( 'Which options table is this site\'s own cannot be told from the tables there.' );
