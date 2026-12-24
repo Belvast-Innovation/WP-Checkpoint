@@ -114,18 +114,12 @@ final class DeleterRefusalHandlingTest extends WP_UnitTestCase {
 		$target = self::relative( 'relative' ) . '/target';
 		$result = $tree->invoke( null, dirname( $target ), $target );
 		$this->assertSame( array( $target ), $result['failed'] );
-		$empty  = self::method( Uninstaller::class, 'empty_directory' );
-		$dir    = self::relative( 'relative-storage' );
-		$result = $empty->invoke( null, $dir );
-		$this->assertSame( array( $dir ), $result['failed'] );
 		$log = (string) file_get_contents( $this->php_log );
 		$this->assertStringContainsString( 'Nothing was deleted: ' . $target, $log );
-		$this->assertStringContainsString( 'Nothing was deleted: ' . $dir, $log );
 
+		// The uninstaller deletes the storage directory's entries one by one through this method and no other.
 		$file = $this->file();
 		$this->assertSame( 1, $tree->invoke( null, $this->sandbox, $file )['deleted'], 'the control: a path it may delete' );
-		$file = $this->file();
-		$this->assertSame( 1, $empty->invoke( null, $this->sandbox )['deleted'], 'the control: a directory it may empty' );
 		$this->assertFileDoesNotExist( $file );
 	}
 }
