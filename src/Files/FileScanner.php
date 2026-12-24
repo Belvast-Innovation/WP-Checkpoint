@@ -9,6 +9,7 @@ namespace WPCheckpoint\Files;
 
 use WPCheckpoint\Archive\Completeness;
 use WPCheckpoint\Archive\EntryPath;
+use WPCheckpoint\Archive\IndexLine;
 use WPCheckpoint\Archive\Manifest;
 use WPCheckpoint\Archive\Packer;
 use WPCheckpoint\Support\Listing;
@@ -680,7 +681,7 @@ final class FileScanner {
 			array(
 				'p' => $p,
 				'b' => $size,
-				'm' => (int) $stat['mtime'],
+				'm' => IndexLine::time( (int) $stat['mtime'] ),
 			)
 		);
 		++$state['counts']['files'];

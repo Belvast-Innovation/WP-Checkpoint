@@ -110,6 +110,18 @@ final class IndexLine {
 	}
 
 	/**
+	 * A file's modification time as an index line holds it: files() takes 0 to Manifest::MAX_BYTES, and a file system
+	 * may say a time before 1970 (a negative number) or, damaged, one far beyond. Such a time is recorded as the
+	 * nearest the format holds; whoever writes "m" takes it from here, so no line is written that files() refuses.
+	 *
+	 * @param int $mtime The time stat() gave.
+	 * @return int
+	 */
+	public static function time( int $mtime ): int {
+		return max( 0, min( Manifest::MAX_BYTES, $mtime ) );
+	}
+
+	/**
 	 * Parse a files index line.
 	 *
 	 * @param string $line        Line without its newline.
