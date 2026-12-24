@@ -110,7 +110,7 @@ final class Uninstaller {
 		if ( UninstallFence::HELD === $fence ) {
 			// Another uninstall, on a site sharing this database, holds the fence and opens it when it is done: what
 			// this one removed after that would have nothing but the reads in between.
-			error_log( 'WP Checkpoint was uninstalled while it was being uninstalled on a site that shares this database (or such an uninstall stopped less than an hour ago); nothing was removed. Reinstall WP Checkpoint and uninstall it again once that is over.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
+			error_log( 'WP Checkpoint was uninstalled while it was being uninstalled on a site that shares this database (or such an uninstall stopped less than five minutes ago); nothing was removed. Reinstall WP Checkpoint and uninstall it again once that is over.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
 			return;
 		}
 		// Beaten and opened again only by the uninstall that closed it ('': no fence, a schema older than it).
@@ -253,7 +253,7 @@ final class Uninstaller {
 	 * @return string
 	 */
 	public static function fence_lost( array $removed ): string {
-		$why = 'the fence it had closed could not be confirmed to be still its own (it was opened after more than an hour without a heartbeat, or by hand, or closed by another uninstall, or the database refused the heartbeat)';
+		$why = 'the fence it had closed could not be confirmed to be still its own (it was opened after more than five minutes without a heartbeat, or by hand, or closed by another uninstall, or the database refused the heartbeat)';
 		if ( array() === $removed ) {
 			return sprintf( 'WP Checkpoint was being uninstalled when %s, before it had removed anything; nothing was removed. Reinstall WP Checkpoint and uninstall it again.', $why );
 		}
