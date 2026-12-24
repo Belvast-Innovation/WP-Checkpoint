@@ -155,6 +155,11 @@ final class FileScanStepTest extends JobTestCase {
 	 * goes on to the end.
 	 */
 	public function test_a_unit_is_not_started_when_the_time_left_does_not_cover_the_slowest_of_the_last_tick(): void {
+		// Entries for four units or more: a tick that does one unit leaves two.
+		mkdir( $this->site . '/wp-content/uploads/2025' );
+		for ( $i = 0; $i < 1500; $i++ ) {
+			touch( sprintf( '%s/wp-content/uploads/2025/g%04d.txt', $this->site, $i ) );
+		}
 		$this->types->add( new FixtureJobType( 'scan-only', array( $this->step() ) ) );
 		$job = $this->repo->create( 'scan-only' );
 
@@ -175,7 +180,7 @@ final class FileScanStepTest extends JobTestCase {
 		// That tick's unit took a second: the same budget now covers every unit that is left.
 		$result = $this->runner( 120 )->tick( $job->id, $this->now );
 		$this->assertSame( TickResult::COMPLETED, $result->status, 'the control: 120 seconds are enough for the whole scan' );
-		$this->assertSame( 1501, (int) $this->summary_of( $this->repo->find( $job->id ) )['counts']['files'] );
+		$this->assertSame( 3001, (int) $this->summary_of( $this->repo->find( $job->id ) )['counts']['files'] );
 	}
 
 	/**
