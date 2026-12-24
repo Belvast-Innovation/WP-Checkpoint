@@ -91,7 +91,12 @@ final class DirectoryNames {
 			++$count;
 			$bytes += strlen( $entry );
 			if ( $limit > 0 && 0 === $count % self::CHECK_EVERY ) {
-				// What is free is told by what PHP has taken from the system (the limit is held against that).
+				// What is free is told by what PHP has taken from the system (the limit is held against that), once it
+				// has given back what it only keeps for later: memory an earlier listing of this directory freed
+				// would count as taken otherwise, and a directory listed once would be refused on its next listing.
+				if ( function_exists( 'gc_mem_caches' ) ) {
+					gc_mem_caches();
+				}
 				if ( $limit - memory_get_usage( true ) < self::needed( $count, $bytes ) ) {
 					closedir( $handle );
 					throw new TooManyEntries( $dir, $count, $limit ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- a job error with a path; the presenter cleans it.
