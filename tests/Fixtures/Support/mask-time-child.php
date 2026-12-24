@@ -30,6 +30,10 @@ $texts = array(
 	// (With a password in the URL: without an "@" in the text the redactor's pattern is not tried at all.)
 	'digits' => str_repeat( '1_', 128000 ) . ' see http://u:p@h/',
 	'dates'  => str_repeat( '2026_12_24_', 24000 ) . ' see http://u:p@h/',
+	// One long word that is at no word's start for a scheme (after an underscore): passed over as one piece, or
+	// letter by letter it reaches PCRE's limit and the whole text is replaced.
+	// (Of a letter no key name begins with: the pattern of a key and its value has a limit of its own for those.)
+	'word'   => '_' . str_repeat( 'x', 500000 ) . ' see http://u:p@h/',
 );
 $out   = array();
 foreach ( $texts as $which => $text ) {

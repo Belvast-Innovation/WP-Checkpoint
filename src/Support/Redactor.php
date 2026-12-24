@@ -166,9 +166,9 @@ final class Redactor {
 		// limit. The quoted key is as it was: it reaches that limit before it takes long.
 		$patterns = array(
 			// user:password@host in URLs. A scheme begins with a letter at a word's start: signs, a digit with the
-			// letters and digits after it, and a letter that is not at a word's start are passed over, none of
+			// letters and digits after it, and letters and digits from a letter that is not at one, are passed over, none of
 			// them past the run's end (past it, what follows would be read once for each such piece).
-			'#((?<![a-z0-9+.\-])(?:[+.\-]++|[0-9][a-z0-9]*+|(?!\b[a-z])[a-z0-9+.\-])*+\b[a-z][a-z0-9+.\-]*+://[^/\s:@]+:)[^@\s/]+(@)#i' => '$1' . self::MASK . '$2',
+			'#((?<![a-z0-9+.\-])(?:[+.\-]++|[0-9][a-z0-9]*+|(?!\b[a-z])[a-z][a-z0-9]*+)*+\b[a-z][a-z0-9+.\-]*+://[^/\s:@]+:)[^@\s/]+(@)#i' => '$1' . self::MASK . '$2',
 			// Authorization headers and bare bearer/basic tokens.
 			'#\b(bearer|basic)\s+[A-Za-z0-9\-._~+/=]+#i' => '$1 ' . self::MASK,
 			// JSON: "key": "value" / "key": value.

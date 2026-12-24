@@ -173,7 +173,7 @@ final class Report {
 		// what stands in the run before the first letter at a word's start is passed over, in pieces that are not
 		// given back, and kept.
 		$result = preg_replace_callback(
-			'#(?<![a-z0-9+.\-])((?:[+.\-]++|[0-9][a-z0-9]*+|(?!\b[a-z])[a-z0-9+.\-])*+)\b([a-z][a-z0-9+.\-]*+://)((?:[^/\s:@"\'<>]+(?::[^/\s@"\'<>]*)?@)?)([^/\s:"\'<>?\#]+)#iu',
+			'#(?<![a-z0-9+.\-])((?:[+.\-]++|[0-9][a-z0-9]*+|(?!\b[a-z])[a-z][a-z0-9]*+)*+)\b([a-z][a-z0-9+.\-]*+://)((?:[^/\s:@"\'<>]+(?::[^/\s@"\'<>]*)?@)?)([^/\s:"\'<>?\#]+)#iu',
 			static function ( array $m ): string {
 				$host = $m[4];
 				if ( false !== strpos( $host, '{' ) ) {
