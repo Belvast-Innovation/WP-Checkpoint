@@ -59,7 +59,9 @@ defined( 'ABSPATH' ) || exit;
  *    index_path()), PAGE_LINES lines or PAGE_BYTES bytes per unit: every path
  *    is mapped (a path that belongs to no group is listed in UNMAPPED and not
  *    restored), its staged path must fit StagingLayout::MAX_PATH_BYTES, its
- *    bytes count for its parent's file system, a top-level entry of the
+ *    bytes count for its parent's file system, with StagingSpace::ENTRY_BYTES
+ *    for the file and for each directory the path before it is not in
+ *    (StagingSpace::entries()), a top-level entry of the
  *    content directory must be on the content directory's file system and
  *    must not hold the storage directory, and its name keys go to the KEYS
  *    buckets (NameClashes). Buckets and UNMAPPED are appended under lengths
@@ -1221,7 +1223,7 @@ final class RestoreFilesPreflightStep implements Step {
 		}
 		$check = StagingSpace::check( $staged, $free );
 		foreach ( $check['short'] as $fs => $short ) {
-			throw new CannotStage( sprintf( 'There is not enough free space on the disk of %1$s: the restore stages %2$s MB of files there and needs %3$s MB free with a margin, and %4$s MB are free. Free some space (or remove older backups), then try again.', $where[ $fs ], self::mb( ceil( $staged[ $fs ] / 1048576 ) ), self::mb( ceil( $short['need'] / 1048576 ) ), self::mb( floor( $short['free'] / 1048576 ) ) ) );
+			throw new CannotStage( sprintf( 'There is not enough free space on the disk of %1$s: the restore stages %2$s MB of files and their directory entries there and needs %3$s MB free with a margin, and %4$s MB are free. Free some space (or remove older backups), then try again.', $where[ $fs ], self::mb( ceil( $staged[ $fs ] / 1048576 ) ), self::mb( ceil( $short['need'] / 1048576 ) ), self::mb( floor( $short['free'] / 1048576 ) ) ) );
 		}
 		// Everything this phase may ask is asked at once: the free space that cannot be read, the backup's paths
 		// that belong to no group, and the groups that would be swapped for empty directories.
