@@ -689,6 +689,9 @@ final class JobStore {
 			$data['takeovers']      = 0; // A retry starts its counts over.
 			$data['takeover_mark']  = '';
 			$data['cron_deferrals'] = 0;
+			// Someone's decision to go on, as an answer is: the time without progress (JobRepository::reap() gives up a
+			// queued job after STALL_SECONDS of it) is counted from now, not from before the failure.
+			$data['progress_at'] = $now;
 			if ( Job::SITE_UNTOUCHED === $job->site_state ) {
 				// A cancel requested of a failure that holds the site changed is kept: the retry puts it back, then
 				// cancels. Of any other, it was for a run that is over.
@@ -723,7 +726,7 @@ final class JobStore {
 		}
 		$formats = array_fill( 0, count( $data ), '%s' );
 		foreach ( array_keys( $data ) as $i => $key ) {
-			if ( in_array( $key, array( 'updated_at', 'finished_at', 'locked_until', 'started_at', 'takeovers', 'cron_deferrals', 'cancel_requested', 'wp_run_at' ), true ) ) {
+			if ( in_array( $key, array( 'updated_at', 'finished_at', 'locked_until', 'started_at', 'takeovers', 'cron_deferrals', 'cancel_requested', 'wp_run_at', 'progress_at' ), true ) ) {
 				$formats[ $i ] = '%d';
 			}
 		}
