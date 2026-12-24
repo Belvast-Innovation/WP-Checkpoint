@@ -982,6 +982,43 @@ final class RunnerTest extends WP_UnitTestCase {
 		$this->assertSame( 1, $runner->cleanup( $this->repo->find( $job->id ) ) );
 	}
 
+	public function test_a_wp_cli_run_is_budgeted_from_its_own_process_and_a_web_run_from_the_probe(): void {
+		$seen = array();
+		$this->register( 'plain', array( new ClosureStep( 'p', static function ( JobContext $ctx ) use ( &$seen ): StepResult {
+			$seen[] = $ctx->budget()->memory_bytes;
+			return StepResult::done();
+		} ) ) );
+		$asked   = array();
+		$options = array(
+			'budget' => null,
+			// The web server's limit, as the probe found it: less than this process uses already.
+			'probe'  => static function ( int $usage ) use ( &$asked ): Budget {
+				$asked[] = 'probe';
+				return Budget::from_probe( array( 'memory_bytes' => 64 * 1048576, 'max_execution_time' => 30 ), $usage );
+			},
+			'own'    => static function ( int $usage ) use ( &$asked ): Budget {
+				$asked[] = 'own';
+				return Budget::of_process( $usage, array( 'memory_bytes' => 512 * 1048576, 'max_execution_time' => 0 ) );
+			},
+		);
+		$this->memory = 70 * 1048576;
+
+		// The control: a run that is not WP-CLI asks the probe, and its limit has no room.
+		$job    = $this->repo->create( 'plain' );
+		$result = $this->runner( 20, 32 * 1048576, $options + array( 'cli' => false ) )->tick( $job->id, $this->now );
+		$this->assertSame( TickResult::FAILED, $result->status );
+		$this->assertSame( array( 'probe' ), $asked );
+		$this->assertStringContainsString( 'memory limit of this server (64 MB)', $this->repo->find( $job->id )->last_error );
+		$this->assertSame( array(), $seen );
+
+		$asked  = array();
+		$job    = $this->repo->create( 'plain' );
+		$result = $this->runner( 20, 32 * 1048576, $options + array( 'cli' => true ) )->tick( $job->id, $this->now );
+		$this->assertSame( TickResult::DONE, $result->status );
+		$this->assertSame( array( 'own' ), $asked );
+		$this->assertSame( array( 32 * 1048576 ), $seen );
+	}
+
 	public function test_unknown_type_or_step_fails_the_job(): void {
 		$job    = $this->repo->create( 'nope' );
 		$result = $this->runner()->tick( $job->id );

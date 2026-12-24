@@ -153,6 +153,7 @@ final class WebPathScanTest extends TestCase {
 		'src/Jobs/Runner.php:__construct:WPCheckpoint\Jobs\Runner::to_php_log'             => 'WebRun gives php_log',
 		'src/Jobs/Runner.php:__construct:WPCheckpoint\Support\TextMask::for_installation' => 'WebRun gives mask',
 		'src/Jobs/Runner.php:__construct:WPCheckpoint\Jobs\Runner::probed_budget'          => 'WebRun gives a Budget: probe is never called',
+		'src/Jobs/Runner.php:__construct:WPCheckpoint\Jobs\Budget::of_process'             => 'WebRun gives a Budget: own is never called',
 	);
 
 	/**

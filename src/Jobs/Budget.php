@@ -117,6 +117,20 @@ final class Budget {
 	}
 
 	/**
+	 * Budget from the limits of the current process alone: for a process that is not a request to the web server
+	 * (WP-CLI), which the probe does not describe.
+	 *
+	 * @param int                     $current_usage Current memory usage in bytes.
+	 * @param array<string, int>|null $own           memory_bytes and max_execution_time of the process (null: read ini).
+	 * @return Budget
+	 * @throws BudgetExhausted When the limits leave no room for a step.
+	 */
+	public static function of_process( int $current_usage = 0, $own = null ): Budget {
+		$own = is_array( $own ) ? $own : self::current_runtime();
+		return self::compute( (int) $own['memory_bytes'], (int) $own['max_execution_time'], $current_usage );
+	}
+
+	/**
 	 * An ini size ("256M", "1G", "-1") in bytes, without WordPress.
 	 *
 	 * @param string $value Ini value.
