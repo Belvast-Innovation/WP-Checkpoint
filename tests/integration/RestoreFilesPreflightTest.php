@@ -259,7 +259,7 @@ final class RestoreFilesPreflightTest extends RestoreTestCase {
 		$job   = $this->run_restore( $this->job_for( $short, $base ) );
 		$this->assertSame( Job::FAILED, $job->status );
 		$this->assertStringContainsString( 'There is not enough free space on the disk of', (string) $job->last_error );
-		$this->assertStringContainsString( 'the restore stages 10 MB of files there and needs 110 MB free with a margin', (string) $job->last_error );
+		$this->assertStringContainsString( 'the restore stages 10 MB of files and their directory entries there and needs 110 MB free with a margin', (string) $job->last_error );
 	}
 
 	public function test_a_file_system_that_is_too_full_stops_the_restore_and_one_that_does_not_say_asks(): void {
@@ -283,7 +283,7 @@ final class RestoreFilesPreflightTest extends RestoreTestCase {
 		$this->assertSame( Job::FAILED, $job->status );
 		$this->assertStringContainsString( 'There is not enough free space on the disk of', (string) $job->last_error );
 		// 1000 bytes of the backup and 2 MiB of this plugin's copy on the one disk here; the margin is 100 MiB.
-		$this->assertStringContainsString( 'the restore stages 3 MB of files there and needs 103 MB free with a margin, and 1 MB are free', (string) $job->last_error );
+		$this->assertStringContainsString( 'the restore stages 3 MB of files and their directory entries there and needs 103 MB free with a margin, and 1 MB are free', (string) $job->last_error );
 
 		$enough = $this->type(
 			array(
