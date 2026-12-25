@@ -110,7 +110,7 @@ final class Uninstaller {
 		if ( UninstallFence::HELD === $fence ) {
 			// Another uninstall, on a site sharing this database, holds the fence and opens it when it is done: what
 			// this one removed after that would have nothing but the reads in between.
-			error_log( 'WP Checkpoint was uninstalled while it was being uninstalled on a site that shares this database (or such an uninstall stopped less than an hour ago); nothing was removed. Reinstall WP Checkpoint and uninstall it again once that is over.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
+			error_log( 'WP Checkpoint was uninstalled while it was being uninstalled on a site that shares this database (or such an uninstall stopped less than five minutes ago); nothing was removed. Reinstall WP Checkpoint and uninstall it again once that is over.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
 			return;
 		}
 		// Beaten and opened again only by the uninstall that closed it ('': no fence, a schema older than it).
@@ -233,8 +233,8 @@ final class Uninstaller {
 
 	/**
 	 * The uninstall stops: its heartbeat did not find the fence its own. The fence is opened again if it still is (the
-	 * heartbeat failed on the database, not on the row: restores on a site sharing the database are not refused for an
-	 * hour), never when another uninstall closed it since; the reason is logged.
+	 * heartbeat failed on the database, not on the row: restores on a site sharing the database are not refused until
+	 * it is healed), never when another uninstall closed it since; the reason is logged.
 	 *
 	 * @param string   $by      This uninstall's run.
 	 * @param string[] $removed What it had done, in order.
@@ -253,7 +253,7 @@ final class Uninstaller {
 	 * @return string
 	 */
 	public static function fence_lost( array $removed ): string {
-		$why = 'the fence it had closed could not be confirmed to be still its own (it was opened after more than an hour without a heartbeat, or by hand, or closed by another uninstall, or the database refused the heartbeat)';
+		$why = 'the fence it had closed could not be confirmed to be still its own (it was opened after more than five minutes without a heartbeat, or by hand, or closed by another uninstall, or the database refused the heartbeat)';
 		if ( array() === $removed ) {
 			return sprintf( 'WP Checkpoint was being uninstalled when %s, before it had removed anything; nothing was removed. Reinstall WP Checkpoint and uninstall it again.', $why );
 		}
@@ -289,7 +289,9 @@ final class Uninstaller {
 	 * by another), and a swap may have entered since. The reason is logged, with what was already done.
 	 *
 	 * The beat comes after the read: a swap that entered after the read did so through a fence opened before it,
-	 * which the beat finds; and the beat makes closed_at now, so the fence is not healed before the step ends.
+	 * which the beat finds; and the beat makes closed_at now, so the fence is not healed before the step ends, as long as
+	 * the step goes no longer than UninstallFence::STALE_SECONDS without a beat (the deletions beat as they go; the
+	 * others are a few statements, or bounded).
 	 *
 	 * @phpstan-impure It reads the database each time.
 	 * @param string   $by      This uninstall's run, when it closed the fence; '' for none.

@@ -123,6 +123,27 @@ final class Protection {
 	}
 
 	/**
+	 * Whether nothing says yet that the storage directory of this state is kept from the web: it is under the
+	 * WordPress web tree, and the check (verify()) has not been made since the directory was chosen. The check is a
+	 * request, which this plugin does not make by itself, so a new installation stands here until an administrator
+	 * asks for it; what is shown for it (Notices, ToolsTab) is the rule and where to ask.
+	 *
+	 * @param array<string, mixed> $state Storage state (Directories::state()).
+	 * @return bool
+	 */
+	public static function unchecked( array $state ): bool {
+		$verification = isset( $state['verification'] ) && is_array( $state['verification'] ) ? $state['verification'] : array();
+		$status       = isset( $verification['status'] ) ? (string) $verification['status'] : '';
+		if ( in_array( $status, array( self::STATUS_PROTECTED, self::STATUS_EXPOSED, self::STATUS_UNVERIFIED, self::STATUS_NOT_APPLICABLE ), true ) ) {
+			return false;
+		}
+		$path = isset( $state['path'] ) ? (string) $state['path'] : '';
+		return '' !== $path
+			&& in_array( isset( $state['source'] ) ? $state['source'] : '', array( Directories::SOURCE_CONTENT, Directories::SOURCE_CUSTOM ), true )
+			&& '' !== self::url_for( $path );
+	}
+
+	/**
 	 * Verify with a loopback request that a probe file in $dir is not served.
 	 *
 	 * @param string $dir Directory under the web tree.

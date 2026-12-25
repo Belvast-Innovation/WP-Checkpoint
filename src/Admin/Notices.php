@@ -197,6 +197,24 @@ final class Notices {
 				'extra'       => $this->server_hint( (string) $state['path'] ),
 				'dismissible' => true,
 			);
+		} elseif ( Protection::unchecked( $state ) ) {
+			// Not checked yet: the check is a request, made only when an administrator asks for it.
+			$notices['unchecked'] = array(
+				'type'        => 'warning',
+				'message'     => __( 'WP Checkpoint has not checked yet whether the storage directory is protected from direct download: the check is a request to your own site, made when you ask for it. Use "Re-verify directory protection" on the Tools tab. If your server is not Apache or LiteSpeed, it needs the rule below.', 'wp-checkpoint' ),
+				'extra'       => $this->server_hint( (string) $state['path'] ),
+				'dismissible' => true,
+				'link'        => array(
+					add_query_arg(
+						array(
+							'page' => Page::SLUG,
+							'tab'  => 'tools',
+						),
+						Page::base_url()
+					),
+					__( 'Open the Tools tab', 'wp-checkpoint' ),
+				),
+			);
 		}
 
 		// The newest backup is incomplete (something it should hold is not in it): an event, closed for that backup.
@@ -275,7 +293,7 @@ final class Notices {
 				continue;
 			}
 			// The Tools tab shows the same facts as rows with actions; avoid two copies of the server rule.
-			if ( $on_tools && in_array( $id, array( 'exposed', 'unverified', 'clone_detected' ), true ) ) {
+			if ( $on_tools && in_array( $id, array( 'exposed', 'unverified', 'unchecked', 'clone_detected' ), true ) ) {
 				continue;
 			}
 			?>

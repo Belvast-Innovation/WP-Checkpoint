@@ -292,7 +292,7 @@ final class ToolsTab implements Tab {
 	}
 
 	/**
-	 * Server rule shown when the directory is exposed or unverified.
+	 * Server rule shown when the directory is exposed or unverified, or under the web tree and not checked yet.
 	 *
 	 * @param array<string, mixed> $state Storage state.
 	 * @return void
@@ -300,7 +300,7 @@ final class ToolsTab implements Tab {
 	private function render_server_rule( array $state ): void {
 		$verification = is_array( $state['verification'] ) ? $state['verification'] : array();
 		$status       = isset( $verification['status'] ) ? (string) $verification['status'] : '';
-		if ( ! in_array( $status, array( Protection::STATUS_EXPOSED, Protection::STATUS_UNVERIFIED ), true ) || '' === (string) $state['path'] ) {
+		if ( '' === (string) $state['path'] || ( ! in_array( $status, array( Protection::STATUS_EXPOSED, Protection::STATUS_UNVERIFIED ), true ) && ! Protection::unchecked( $state ) ) ) {
 			return;
 		}
 		$server = Protection::server();

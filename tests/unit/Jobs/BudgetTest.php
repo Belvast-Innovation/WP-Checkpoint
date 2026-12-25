@@ -87,4 +87,33 @@ final class BudgetTest extends TestCase {
 		$this->assertFalse( $b->assumed );
 		$this->assertSame( 15, $b->seconds );
 	}
+
+	public function test_a_process_by_itself_is_budgeted_from_its_own_limits_and_nothing_is_assumed(): void {
+		$b = Budget::of_process( 200 * 1048576, array( 'memory_bytes' => 512 * 1048576, 'max_execution_time' => 0 ) );
+		$this->assertFalse( $b->assumed );
+		$this->assertSame( 20, $b->seconds );
+		$this->assertSame( 32 * 1048576, $b->memory_bytes );
+
+		$b = Budget::of_process( 200 * 1048576, array( 'memory_bytes' => 220 * 1048576, 'max_execution_time' => 12 ) );
+		$this->assertSame( 6, $b->seconds );
+		$this->assertSame( 12 * 1048576, $b->memory_bytes );
+
+		$b = Budget::of_process( 900 * 1048576, array( 'memory_bytes' => -1, 'max_execution_time' => 0 ) );
+		$this->assertSame( 32 * 1048576, $b->memory_bytes, 'no limit: the growth cap' );
+
+		// Without limits given it reads this process's: the same as computing from them.
+		$own  = Budget::current_runtime();
+		$same = Budget::compute( $own['memory_bytes'], $own['max_execution_time'], 1048576 );
+		$b    = Budget::of_process( 1048576 );
+		$this->assertFalse( $b->assumed );
+		$this->assertSame( $same->seconds, $b->seconds );
+		$this->assertSame( $same->memory_bytes, $b->memory_bytes );
+
+		try {
+			Budget::of_process( 60 * 1048576, array( 'memory_bytes' => 64 * 1048576, 'max_execution_time' => 0 ) );
+			$this->fail( 'a process with no room for a step is an error' );
+		} catch ( BudgetExhausted $e ) {
+			$this->assertStringContainsString( '(64 MB)', $e->getMessage() );
+		}
+	}
 }

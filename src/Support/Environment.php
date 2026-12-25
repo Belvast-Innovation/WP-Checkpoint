@@ -783,7 +783,8 @@ final class Environment {
 		if ( isset( $labels[ $vstatus ] ) ) {
 			list( $s, $v, $m ) = $labels[ $vstatus ];
 		} else {
-			list( $s, $v, $m ) = array( Check::INFO, __( 'not checked yet', 'wp-checkpoint' ), __( 'Use "Re-verify directory protection".', 'wp-checkpoint' ) );
+			// Under the web tree, nothing says yet that the directory is kept from it: a warning, not a note.
+			list( $s, $v, $m ) = array( Protection::unchecked( $state ) ? Check::WARNING : Check::INFO, __( 'not checked yet', 'wp-checkpoint' ), __( 'Use "Re-verify directory protection".', 'wp-checkpoint' ) );
 		}
 		$checks[] = new Check( 'storage.protection', self::GROUP_STORAGE, __( 'Direct HTTP access', 'wp-checkpoint' ), $v, $s, $m, __( 'Backups must not be downloadable without logging in.', 'wp-checkpoint' ) );
 
