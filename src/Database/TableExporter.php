@@ -395,15 +395,30 @@ final class TableExporter {
 		if ( array() === $create || ! isset( $create[0][1] ) || array() === $columns ) {
 			throw new \RuntimeException( sprintf( 'Table %s could not be described.', $table ) );
 		}
+		// Each column's collation (Field, Type, Collation, ...): what says which character set its text is in.
+		$charsets = array();
+		foreach ( $this->query( 'SHOW FULL COLUMNS FROM ' . $id ) as $column ) {
+			if ( isset( $column[0], $column[1] ) ) {
+				$charsets[ (string) $column[0] ] = SqlWriter::column_charset( (string) $column[1], $column[2] ?? null );
+			}
+		}
 		$names = array();
 		$kinds = array();
 		$shape = array();
+		$as    = array();
 		foreach ( $columns as $column ) {
 			if ( self::is_generated( isset( $column[5] ) ? (string) $column[5] : '' ) ) {
 				continue;
 			}
+			$kind = SqlWriter::kind( (string) $column[1] );
+			if ( 'text' === $kind ) {
+				$kind = SqlWriter::text_kind( $this->connection->charset(), $charsets[ (string) $column[0] ] ?? '' );
+			}
+			if ( 'text' !== $kind && '' !== SqlWriter::kind_charset( $kind ) ) {
+				$as[] = array( (string) $column[0], $kind );
+			}
 			$names[] = (string) $column[0];
-			$kinds[] = SqlWriter::kind( (string) $column[1] );
+			$kinds[] = $kind;
 			$shape[] = array( (string) $column[0], (string) $column[1], isset( $column[2] ) ? (string) $column[2] : '' ); // Name, full type, NULL allowed.
 		}
 		if ( array() === $names ) {
@@ -432,8 +447,11 @@ final class TableExporter {
 			}
 			$pk_index[] = (int) $at;
 		}
+		// The columns written with their own character set are part of the fingerprint when there are any (a key
+		// of such a column is kept as the column's bytes, see key_columns()); a table without one has the
+		// fingerprint it always had.
 		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- a hash input, never unserialized.
-		$this->shapes[ $table ]    = substr( hash( 'sha256', serialize( array( $shape, $pk ) ) ), 0, 16 );
+		$this->shapes[ $table ]    = substr( hash( 'sha256', serialize( array() === $as ? array( $shape, $pk ) : array( $shape, $pk, $as ) ) ), 0, 16 );
 		$this->described[ $table ] = array(
 			'create'   => (string) $create[0][1],
 			'columns'  => $names,
@@ -516,11 +534,11 @@ final class TableExporter {
 		if ( array() === $desc['pk'] ) {
 			$offset = ' OFFSET ' . $rows;
 		} elseif ( null !== $key ) {
-			list( $condition, $args ) = self::after_key( $desc['pk'], $key );
+			list( $condition, $args ) = self::after_key( $desc['pk'], $key, self::key_kinds( $desc ) );
 			$conditions[]             = '(' . $condition . ')';
 		}
 		if ( 'pk' === $bound['mode'] && array() !== $desc['pk'] ) {
-			list( $condition, $upper ) = self::up_to_key( $desc['pk'], (array) $bound['key'] );
+			list( $condition, $upper ) = self::up_to_key( $desc['pk'], (array) $bound['key'], self::key_kinds( $desc ) );
 			$conditions[]              = '(' . $condition . ')';
 			$args                      = array_merge( $args, $upper );
 		}
@@ -533,7 +551,7 @@ final class TableExporter {
 		if ( array() !== $desc['pk'] ) {
 			$where .= ' ORDER BY ' . implode( ', ', array_map( array( SqlWriter::class, 'identifier' ), $desc['pk'] ) );
 		}
-		$lengths = array_map( array( SqlWriter::class, 'identifier' ), $desc['pk'] );
+		$lengths = self::key_columns( $desc );
 		foreach ( $desc['columns'] as $column ) {
 			$lengths[] = 'LENGTH(' . SqlWriter::identifier( $column ) . ')';
 		}
@@ -556,8 +574,33 @@ final class TableExporter {
 				break;
 			}
 		}
-		$columns = implode( ', ', array_map( array( SqlWriter::class, 'select_term' ), $desc['columns'], $desc['kinds'] ) );
-		return $this->query( 'SELECT ' . $columns . $from . $where . ' LIMIT ' . $count . $offset, $args );
+		$columns = array_map( array( SqlWriter::class, 'select_term' ), $desc['columns'], $desc['kinds'] );
+		// A column read as its own bytes goes through a function, and a function's result larger than the server's
+		// max_allowed_packet is NULL with a warning, not an error. So each such column is also asked whether it
+		// is NULL, after the row's own columns: a value that came back NULL from a column that is not ends the
+		// export instead of being written as NULL.
+		$asked = array();
+		foreach ( $desc['kinds'] as $i => $kind ) {
+			if ( '' !== SqlWriter::kind_charset( $kind ) ) {
+				$asked[]   = $i;
+				$columns[] = '(' . SqlWriter::identifier( $desc['columns'][ $i ] ) . ' IS NULL)';
+			}
+		}
+		$rows = $this->query( 'SELECT ' . implode( ', ', $columns ) . $from . $where . ' LIMIT ' . $count . $offset, $args );
+		if ( array() === $asked ) {
+			return $rows;
+		}
+		$width = count( $desc['columns'] );
+		foreach ( $rows as $n => $row ) {
+			foreach ( $asked as $m => $i ) {
+				if ( null === $row[ $i ] && '1' !== (string) ( $row[ $width + $m ] ?? '' ) ) {
+					// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- internal message.
+					throw new \RuntimeException( sprintf( 'Table %s: the database server did not return the value of column %s of a row (larger than its max_allowed_packet setting allows a result to be). Raise max_allowed_packet, or exclude the table, then start again.', $table, $desc['columns'][ $i ] ) );
+				}
+			}
+			$rows[ $n ] = array_slice( $row, 0, $width );
+		}
+		return $rows;
 	}
 
 	/**
@@ -605,9 +648,21 @@ final class TableExporter {
 			}
 			$kind   = isset( $kinds[ $i ] ) ? $kinds[ $i ] : 'text';
 			$ratio  = self::estimate_ratio( $kind, $hex_all );
-			$bytes += intdiv( (int) $length * $ratio[0] + $ratio[1] - 1, $ratio[1] ) + self::ESTIMATE_COLUMN_BYTES;
+			$bytes += intdiv( (int) $length * $ratio[0] + $ratio[1] - 1, $ratio[1] ) + self::ESTIMATE_COLUMN_BYTES + self::estimate_extra( $kind );
 		}
 		return $bytes;
+	}
+
+	/**
+	 * The bytes a value of a kind takes besides its own: the "_<character set> " before the literal of a column
+	 * written with its own character set, none for the other kinds.
+	 *
+	 * @param string $kind Column kind.
+	 * @return int
+	 */
+	public static function estimate_extra( string $kind ): int {
+		$charset = SqlWriter::kind_charset( $kind );
+		return '' === $charset ? 0 : strlen( $charset ) + 2;
 	}
 
 	/**
@@ -620,7 +675,7 @@ final class TableExporter {
 	 */
 	public static function estimate_ratio( string $kind, bool $hex_all ): array {
 		// A BIT column's bytes (LENGTH: 1 to 8) become a number of up to 20 digits: within the binary ratio.
-		return 'binary' === $kind || 'bit' === $kind || ( $hex_all && 'numeric' !== $kind ) ? self::ESTIMATE_BINARY_RATIO : self::ESTIMATE_TEXT_RATIO;
+		return 'binary' === $kind || 'bit' === $kind || '' !== SqlWriter::kind_charset( $kind ) || ( $hex_all && 'numeric' !== $kind ) ? self::ESTIMATE_BINARY_RATIO : self::ESTIMATE_TEXT_RATIO;
 	}
 
 	/**
@@ -639,8 +694,9 @@ final class TableExporter {
 		$terms = array( (string) self::ESTIMATE_ROW_BYTES );
 		foreach ( $desc['columns'] as $i => $column ) {
 			$id      = SqlWriter::identifier( $column );
-			$ratio   = self::estimate_ratio( isset( $desc['kinds'][ $i ] ) ? $desc['kinds'][ $i ] : 'text', $this->hex_all() );
-			$terms[] = sprintf( 'CASE WHEN %1$s IS NULL THEN %2$d ELSE CEIL(LENGTH(%1$s) * %3$d / %4$d) + %5$d END', $id, self::ESTIMATE_NULL_BYTES, $ratio[0], $ratio[1], self::ESTIMATE_COLUMN_BYTES );
+			$kind    = isset( $desc['kinds'][ $i ] ) ? $desc['kinds'][ $i ] : 'text';
+			$ratio   = self::estimate_ratio( $kind, $this->hex_all() );
+			$terms[] = sprintf( 'CASE WHEN %1$s IS NULL THEN %2$d ELSE CEIL(LENGTH(%1$s) * %3$d / %4$d) + %5$d END', $id, self::ESTIMATE_NULL_BYTES, $ratio[0], $ratio[1], self::ESTIMATE_COLUMN_BYTES + self::estimate_extra( $kind ) );
 		}
 		return '((' . implode( ' + ', $terms ) . ') > ' . $this->row_limit() . ')';
 	}
@@ -651,22 +707,25 @@ final class TableExporter {
 	 * (a, b) > (?, ?) is not range-optimised before MySQL 8.0.14 and
 	 * would scan the table on every batch.
 	 *
-	 * @param string[] $pk  Key columns.
-	 * @param string[] $key Values.
+	 * A key column written with its own character set (kind "as:<character set>") is compared with its bytes as
+	 * a literal of that set, not with a placeholder: the key holds the column's bytes (key_columns()), which the
+	 * connection would read as its own character set.
+	 *
+	 * @param string[] $pk    Key columns.
+	 * @param string[] $key   Values.
+	 * @param string[] $kinds The key columns' kinds, in order (none: all compared by placeholder).
 	 * @return array{0: string, 1: string[]}
 	 */
-	public static function after_key( array $pk, array $key ): array {
+	public static function after_key( array $pk, array $key, array $kinds = array() ): array {
 		$parts = array();
 		$args  = array();
 		$count = count( $pk );
 		for ( $i = 0; $i < $count; $i++ ) {
 			$terms = array();
 			for ( $j = 0; $j < $i; $j++ ) {
-				$terms[] = SqlWriter::identifier( $pk[ $j ] ) . ' = ?';
-				$args[]  = (string) $key[ $j ];
+				$terms[] = SqlWriter::identifier( $pk[ $j ] ) . ' = ' . self::key_term( (string) $key[ $j ], $kinds[ $j ] ?? '', $args );
 			}
-			$terms[] = SqlWriter::identifier( $pk[ $i ] ) . ' > ?';
-			$args[]  = (string) $key[ $i ];
+			$terms[] = SqlWriter::identifier( $pk[ $i ] ) . ' > ' . self::key_term( (string) $key[ $i ], $kinds[ $i ] ?? '', $args );
 			$parts[] = '(' . implode( ' AND ', $terms ) . ')';
 		}
 		return array( implode( ' OR ', $parts ), $args );
@@ -677,27 +736,69 @@ final class TableExporter {
 	 * same range-friendly form as after_key(): (a < ?) OR (a = ? AND b < ?)
 	 * OR (a = ? AND b = ?).
 	 *
-	 * @param string[] $pk  Key columns.
-	 * @param string[] $key Values.
+	 * @param string[] $pk    Key columns.
+	 * @param string[] $key   Values.
+	 * @param string[] $kinds The key columns' kinds, in order (see after_key()).
 	 * @return array{0: string, 1: string[]}
 	 */
-	public static function up_to_key( array $pk, array $key ): array {
+	public static function up_to_key( array $pk, array $key, array $kinds = array() ): array {
 		$parts = array();
 		$args  = array();
 		$count = count( $pk );
 		for ( $i = 0; $i <= $count; $i++ ) {
 			$terms = array();
 			for ( $j = 0; $j < $i; $j++ ) {
-				$terms[] = SqlWriter::identifier( $pk[ $j ] ) . ' = ?';
-				$args[]  = (string) $key[ $j ];
+				$terms[] = SqlWriter::identifier( $pk[ $j ] ) . ' = ' . self::key_term( (string) $key[ $j ], $kinds[ $j ] ?? '', $args );
 			}
 			if ( $i < $count ) {
-				$terms[] = SqlWriter::identifier( $pk[ $i ] ) . ' < ?';
-				$args[]  = (string) $key[ $i ];
+				$terms[] = SqlWriter::identifier( $pk[ $i ] ) . ' < ' . self::key_term( (string) $key[ $i ], $kinds[ $i ] ?? '', $args );
 			}
 			$parts[] = '(' . implode( ' AND ', $terms ) . ')';
 		}
 		return array( implode( ' OR ', $parts ), $args );
+	}
+
+	/**
+	 * What a key value is compared with: a placeholder (its value added to the arguments), or, for a column
+	 * written with its own character set, its bytes as a literal of that set.
+	 *
+	 * @param string   $value Key value.
+	 * @param string   $kind  The column's kind ('' when not given).
+	 * @param string[] $args  Placeholder values (updated).
+	 * @return string
+	 */
+	private static function key_term( string $value, string $kind, array &$args ): string {
+		$charset = SqlWriter::kind_charset( $kind );
+		if ( '' !== $charset ) {
+			return SqlWriter::hex_as( $value, $charset );
+		}
+		$args[] = $value;
+		return '?';
+	}
+
+	/**
+	 * The kinds of the key columns, in the key's order.
+	 *
+	 * @param array{create: string, columns: string[], kinds: string[], pk: string[], pk_index: int[]} $desc Description.
+	 * @return string[]
+	 */
+	private static function key_kinds( array $desc ): array {
+		$kinds = array();
+		foreach ( $desc['pk_index'] as $at ) {
+			$kinds[] = $desc['kinds'][ $at ];
+		}
+		return $kinds;
+	}
+
+	/**
+	 * The key columns as they are selected: each as a row's value is (SqlWriter::select_term()), so a key read
+	 * on its own (the bound, the sizes ahead) is the same bytes as the key taken from a row.
+	 *
+	 * @param array{create: string, columns: string[], kinds: string[], pk: string[], pk_index: int[]} $desc Description.
+	 * @return string[]
+	 */
+	private static function key_columns( array $desc ): array {
+		return array_map( array( SqlWriter::class, 'select_term' ), $desc['pk'], self::key_kinds( $desc ) );
 	}
 
 	/**
@@ -727,7 +828,7 @@ final class TableExporter {
 		}
 		$columns = array_map( array( SqlWriter::class, 'identifier' ), $desc['pk'] );
 		$last    = $this->query(
-			'SELECT ' . implode( ', ', $columns ) . ' FROM ' . SqlWriter::identifier( $table ) . ' ORDER BY ' . implode(
+			'SELECT ' . implode( ', ', self::key_columns( $desc ) ) . ' FROM ' . SqlWriter::identifier( $table ) . ' ORDER BY ' . implode(
 				', ',
 				array_map(
 					static function ( string $column ): string {

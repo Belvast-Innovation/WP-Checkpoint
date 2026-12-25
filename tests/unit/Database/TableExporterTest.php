@@ -3,6 +3,7 @@
 namespace WPCheckpoint\Tests\Unit\Database;
 
 use WPCheckpoint\Archive\IndexLine;
+use WPCheckpoint\Database\SqlWriter;
 use WPCheckpoint\Database\TableExporter;
 use WPCheckpoint\Jobs\TransientFailure;
 use WPCheckpoint\Tests\Fixtures\Database\FakeConnection;
@@ -619,7 +620,7 @@ final class TableExporterTest extends TestCase {
 			}
 		}
 		$this->assertGreaterThanOrEqual( 59, $large_fetches, 'each large row was fetched on its own (the first one may share a batch with the last small rows) although the look-ahead after 600 small rows was hundreds of rows' );
-		$this->assertStringContainsString( ' LIMIT 500', $db->log[4], 'the first look-ahead (after describe and the bound) is INITIAL_ROWS' );
+		$this->assertStringContainsString( ' LIMIT 500', $db->log[5], 'the first look-ahead (after describe and the bound) is INITIAL_ROWS' );
 	}
 
 	public function test_generated_columns_are_left_out_and_invisible_columns_are_read_by_name(): void {
@@ -782,6 +783,86 @@ final class TableExporterTest extends TestCase {
 		} catch ( \RuntimeException $e ) {
 			$this->assertStringContainsString( '(1146)', $e->getMessage() );
 		}
+	}
+
+	/**
+	 * A table with a column in latin1, one in the connection's character set and a date.
+	 */
+	private function mixed( FakeConnection $db, ?string $collation ): void {
+		$db->add_table(
+			'wp_mixed',
+			array( array( 'id', 'int(11)' ), array( 'old', 'varchar(40)', '', $collation ), array( 'new', 'text' ), array( 'at', 'datetime' ) ),
+			array( 'id' ),
+			array( array( '1', "caf\xe9", 'plain', '2026-12-25 00:00:00' ), array( '2', '', '', null ), array( '3', null, 'x', null ) )
+		);
+	}
+
+	public function test_text_in_a_character_set_the_connection_does_not_carry_is_read_as_its_bytes_and_written_with_its_set(): void {
+		$db = new FakeConnection();
+		$this->mixed( $db, 'latin1_swedish_ci' );
+		$exporter = new TableExporter( $db, $this->dir );
+		$this->assertSame( array( 'numeric', 'as:latin1', 'text', 'text' ), $exporter->describe( 'wp_mixed' )['kinds'] );
+		list( $state ) = $this->run_all( $exporter, 'wp_mixed' );
+		$this->assertSame( 3, $state['rows'] );
+		$sql = $this->chunk( 'wp_mixed', 1 );
+		$this->assertStringContainsString( "(1,_latin1 X'636166e9','plain','2026-12-25 00:00:00'),(2,_latin1 X'','',NULL),(3,NULL,'x',NULL);", $sql );
+		$selects = array_values( array_filter( $db->log, static function ( string $sql ): bool {
+			return false !== strpos( $sql, 'CAST(`old` AS BINARY)' );
+		} ) );
+		$this->assertNotSame( array(), $selects );
+		$this->assertStringStartsWith( 'SELECT `id`, CAST(`old` AS BINARY), `new`, `at`, (`old` IS NULL) FROM `wp_mixed`', $selects[0], 'the column\'s own bytes, and whether it is NULL' );
+
+		// The control: the same table with the column in the connection's character set is written as it always was,
+		// and its fingerprint is the one a table had before a column could be of this kind.
+		$same = new FakeConnection();
+		$this->mixed( $same, null );
+		mkdir( $this->dir . '/same', 0700 );
+		$exporter      = new TableExporter( $same, $this->dir . '/same' );
+		list( $plain ) = $this->run_all( $exporter, 'wp_mixed' );
+		$this->assertStringContainsString( "(1,'caf\xe9','plain','2026-12-25 00:00:00'),(2,'','',NULL),(3,NULL,'x',NULL);", (string) file_get_contents( $exporter->chunk_path( 'wp_mixed', 1 ) ) );
+		$this->assertSame( array(), preg_grep( '/CAST\(|IS NULL\)/', $same->log ) );
+		$shape = array( array( 'id', 'int(11)', 'YES' ), array( 'old', 'varchar(40)', 'YES' ), array( 'new', 'text', 'YES' ), array( 'at', 'datetime', 'YES' ) );
+		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- a hash input.
+		$this->assertSame( substr( hash( 'sha256', serialize( array( $shape, array( 'id' ) ) ) ), 0, 16 ), $plain['shape'] );
+		$this->assertNotSame( $plain['shape'], $state['shape'], 'a table with such a column has another' );
+	}
+
+	public function test_a_value_that_comes_back_null_from_a_column_that_is_not_ends_the_export(): void {
+		$db = new FakeConnection();
+		$this->mixed( $db, 'latin1_swedish_ci' );
+		$db->lost = array( 'old' );
+		try {
+			$this->run_all( new TableExporter( $db, $this->dir ), 'wp_mixed' );
+			$this->fail( 'written as NULL' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'did not return the value of column old', $e->getMessage() );
+			$this->assertStringContainsString( 'max_allowed_packet', $e->getMessage() );
+		}
+		$this->assertStringNotContainsString( 'INSERT', $this->chunk( 'wp_mixed', 1 ) );
+		// The control is the test above: the same table, nothing lost, exports its three rows (one of them NULL).
+	}
+
+	public function test_a_key_of_such_a_column_is_compared_as_a_literal_of_its_set_and_the_estimate_counts_the_set(): void {
+		list( $where, $args ) = TableExporter::after_key( array( 'a', 'b' ), array( "\xe9", '2' ), array( 'as:latin1', 'numeric' ) );
+		$this->assertSame( "(`a` > _latin1 X'e9') OR (`a` = _latin1 X'e9' AND `b` > ?)", $where );
+		$this->assertSame( array( '2' ), $args );
+		list( $where, $args ) = TableExporter::up_to_key( array( 'a', 'b' ), array( '', '2' ), array( 'as:utf8mb4', 'text' ) );
+		$this->assertSame( "(`a` < _utf8mb4 X'') OR (`a` = _utf8mb4 X'' AND `b` < ?) OR (`a` = _utf8mb4 X'' AND `b` = ?)", $where );
+		$this->assertSame( array( '2', '2' ), $args );
+
+		// The estimate is still an upper bound of the value as SQL: twice the bytes, and the set's name before it.
+		$writer = new SqlWriter( 'utf8mb4' );
+		foreach ( array( 0, 1, 7, 1000 ) as $length ) {
+			$value = str_repeat( "\xe9", $length );
+			$this->assertGreaterThanOrEqual( strlen( $writer->tuple( array( $value ), array( 'as:latin1' ) ) ), TableExporter::estimate_row_bytes( array( $length ), array( 'as:latin1' ), false ), (string) $length );
+		}
+		$this->assertSame( TableExporter::ESTIMATE_BINARY_RATIO, TableExporter::estimate_ratio( 'as:latin1', false ) );
+		$this->assertSame( 8, TableExporter::estimate_extra( 'as:latin1' ) );
+		$this->assertSame( 0, TableExporter::estimate_extra( 'text' ) );
+		$db = new FakeConnection();
+		$this->mixed( $db, 'latin1_swedish_ci' );
+		$exporter = new TableExporter( $db, $this->dir );
+		$this->assertStringContainsString( 'CEIL(LENGTH(`old`) * 22 / 10) + 12 END', $exporter->oversize_predicate( $exporter->describe( 'wp_mixed' ) ), 'the SQL form of the same sum' );
 	}
 
 	public function test_a_gbk_connection_writes_strings_as_hex_and_adaptive_batches_stay_bounded(): void {
