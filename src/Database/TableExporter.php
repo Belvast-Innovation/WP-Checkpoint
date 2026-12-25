@@ -575,10 +575,10 @@ final class TableExporter {
 			}
 		}
 		$columns = array_map( array( SqlWriter::class, 'select_term' ), $desc['columns'], $desc['kinds'] );
-		// A column read as its own bytes goes through a function, and a function's result larger than the server's
-		// max_allowed_packet is NULL with a warning, not an error. So each such column is also asked whether it
-		// is NULL, after the row's own columns: a value that came back NULL from a column that is not ends the
-		// export instead of being written as NULL.
+		// A column read as its own bytes goes through a function, and on MariaDB a function's result larger than
+		// the server's max_allowed_packet is NULL with a warning, not an error (MySQL returns the value). So each
+		// such column is also asked whether it is NULL, after the row's own columns: a value that came back NULL
+		// from a column that is not ends the export instead of being written as NULL.
 		$asked = array();
 		foreach ( $desc['kinds'] as $i => $kind ) {
 			if ( '' !== SqlWriter::kind_charset( $kind ) ) {

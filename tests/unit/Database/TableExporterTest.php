@@ -842,6 +842,34 @@ final class TableExporterTest extends TestCase {
 		// The control is the test above: the same table, nothing lost, exports its three rows (one of them NULL).
 	}
 
+	public function test_each_such_column_is_judged_by_its_own_answer_when_a_table_has_two(): void {
+		$table = static function ( FakeConnection $db ): void {
+			$db->add_table(
+				'wp_two',
+				array( array( 'id', 'int(11)' ), array( 'first', 'varchar(40)', '', 'gbk_chinese_ci' ), array( 'second', 'varchar(40)', '', 'gbk_chinese_ci' ) ),
+				array( 'id' ),
+				array( array( '1', null, 'kept' ) )
+			);
+		};
+		// The control: the row's first column is NULL, and it is written so.
+		$db = new FakeConnection();
+		$table( $db );
+		$this->run_all( new TableExporter( $db, $this->dir ), 'wp_two' );
+		$this->assertStringContainsString( "(1,NULL,_gbk X'6b657074');", $this->chunk( 'wp_two', 1 ) );
+
+		// The second column's value is lost beside a first column that is NULL: the first one's answer is not the second's.
+		$lost = new FakeConnection();
+		$table( $lost );
+		$lost->lost = array( 'second' );
+		mkdir( $this->dir . '/two', 0700 );
+		try {
+			$this->run_all( new TableExporter( $lost, $this->dir . '/two' ), 'wp_two' );
+			$this->fail( 'written as NULL' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'did not return the value of column second', $e->getMessage() );
+		}
+	}
+
 	public function test_a_key_of_such_a_column_is_compared_as_a_literal_of_its_set_and_the_estimate_counts_the_set(): void {
 		list( $where, $args ) = TableExporter::after_key( array( 'a', 'b' ), array( "\xe9", '2' ), array( 'as:latin1', 'numeric' ) );
 		$this->assertSame( "(`a` > _latin1 X'e9') OR (`a` = _latin1 X'e9' AND `b` > ?)", $where );

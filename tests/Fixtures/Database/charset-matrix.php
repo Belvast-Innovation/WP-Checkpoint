@@ -20,6 +20,13 @@
  * was); the table of latin1's bytes is quoted text over the UTF-8 connections and literals of latin1 over gbk;
  * the tables hold the rows they were given (a comparison of two empty tables would pass).
  *
+ * A table in the three-byte utf8 of older sites, its key text, is there for the name its literal carries
+ * ("_utf8mb3", which MySQL 8 reads with a note that the name is deprecated: warning 1287 is let by, the rows are
+ * compared all the same).
+ *
+ * Last, a value larger than max_allowed_packet in a column read as its own bytes: MariaDB answers NULL for it and
+ * the export must end saying so; MySQL returns it and the export must write it. The server's setting is put back.
+ *
  * Not covered, and not what the exporter does anything about: the CREATE TABLE statement itself is read through
  * the connection, so an ENUM or SET member, a default or a comment with a character the connection's set does not
  * have is already changed in the statement the backup holds. The members here are characters every connection
@@ -194,6 +201,9 @@ function csm_round_trip( mysqli $db, string $charset, string $dir, string $table
 				// Of the rows only: DROP TABLE IF EXISTS notes a table that is not there, SET NAMES utf8 its coming change.
 				$warned = 0 === strpos( $statement->sql, 'INSERT' ) ? mysqli_query( $db, 'SHOW WARNINGS' ) : false;
 				foreach ( $warned ? mysqli_fetch_all( $warned, MYSQLI_NUM ) : array() as $w ) {
+					if ( 1287 === (int) $w[1] ) {
+						continue; // MySQL 8 says a name is deprecated ("utf8mb3"); the value is read all the same, and compared below.
+					}
 					return array( 'import warning: ' . $w[1] . ' ' . substr( (string) $w[2], 0, 120 ), $text );
 				}
 			}
@@ -238,7 +248,11 @@ try {
 	csm_run( $utf8, "INSERT INTO `wp_e` VALUES (1, 'á', 'á,é', '中 ', '2026-12-25 01:02:03'), (2, 'é', 'x', '', NULL), (3, NULL, '', NULL, '1999-01-01 00:00:00')" );
 	csm_run( $utf8, 'CREATE TABLE `wp_k` (`k` varchar(40) NOT NULL, `n` int NOT NULL, `v` varchar(40) DEFAULT NULL, PRIMARY KEY (`k`, `n`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin' );
 	csm_run( $utf8, "INSERT INTO `wp_k` VALUES ('', 1, 'empty key'), ('plain', 1, 'a'), ('plain', 2, 'b'), ('中文', 1, 'c'), ('中文', 2, 'd'), ('乗', 1, 'e'), ('😀', 1, 'f'), ('😀', 2, 'g'), ('ก', 1, 'h'), ('it''s \\\\', 1, 'i'), ('é', 1, 'j'), ('è', 1, 'k')" );
+	// The three-byte UTF-8 of older sites, with a text key: its literal is named utf8mb3 on every server.
+	csm_run( $utf8, 'CREATE TABLE `wp_t` (`k` varchar(40) NOT NULL, `n` int NOT NULL, `v` varchar(40) DEFAULT NULL, PRIMARY KEY (`k`, `n`)) ENGINE=InnoDB DEFAULT CHARSET=utf8 COLLATE=utf8_bin' );
+	csm_run( $utf8, "INSERT INTO `wp_t` VALUES ('', 1, 'empty key'), ('plain', 1, 'a'), ('plain', 2, 'b'), ('中文', 1, 'c'), ('中文', 2, '乗'), ('ก', 1, 'h'), ('it''s \\\\', 1, 'i'), ('é', 1, NULL)" );
 	$tables = array(
+		'wp_t' => 8,
 		'wp_g' => 6,
 		'wp_u' => 7,
 		'wp_l' => 6,
@@ -299,6 +313,55 @@ try {
 	}
 	if ( substr_count( (string) ( $chunks['gbk']['wp_k'] ?? '' ), TableExporter::MARKER ) < 6 ) {
 		$failed[] = 'control: the table with a text key was not exported in several batches';
+	}
+	foreach ( array( 'gbk', 'latin1' ) as $told ) {
+		if ( false === strpos( (string) ( $chunks[ $told ]['wp_t'] ?? '' ), "_utf8mb3 X'" ) || substr_count( (string) ( $chunks[ $told ]['wp_t'] ?? '' ), TableExporter::MARKER ) < 4 ) {
+			$failed[] = 'control: the utf8 table over the ' . $told . ' connection holds no literal named utf8mb3, or was not exported in several batches';
+		}
+	}
+
+	// A value larger than max_allowed_packet, read as its own bytes. MariaDB answers NULL with a warning for the
+	// function the column goes through, and the export must end with the reason; MySQL returns the value. The
+	// value read as the column itself comes back from both (the first query, the control).
+	$packet = (int) mysqli_fetch_row( csm_run( $utf8, 'SELECT @@global.max_allowed_packet' ) )[0];
+	try {
+		csm_run( $utf8, 'CREATE TABLE `wp_p` (`id` int NOT NULL, `v` longtext, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=gbk' );
+		csm_run( $utf8, "INSERT INTO `wp_p` VALUES (1, 'small'), (2, REPEAT('a', 1500000))" );
+		csm_run( $utf8, 'SET GLOBAL max_allowed_packet = 1048576' );
+		$db = csm_connect( $argv, 'utf8mb4' );
+		mysqli_select_db( $db, $schema );
+		$whole = mysqli_fetch_row( csm_run( $db, 'SELECT `v` FROM `wp_p` WHERE `id` = 2' ) );
+		if ( 1500000 !== strlen( (string) $whole[0] ) ) {
+			$failed[] = 'control: the large value, read as the column itself, did not come back whole';
+		}
+		foreach ( (array) glob( $dir . '/*' ) as $old ) {
+			Sandbox::remove( (string) $old );
+		}
+		$wrong = '';
+		$bytes = 0;
+		try {
+			$exporter = new TableExporter( new CsmConnection( $db, 'utf8mb4' ), $dir, 8388608, 96 );
+			$state    = TableExporter::initial_state( 'wp_p' );
+			for ( $units = 0; empty( $state['done'] ) && $units < 50; $units++ ) {
+				$state = $exporter->step( $state );
+			}
+			for ( $chunk = 1; $chunk <= (int) ( $state['chunks'] ?? 0 ); $chunk++ ) {
+				$bytes += (int) filesize( $exporter->chunk_path( 'wp_p', $chunk ) );
+			}
+		} catch ( Throwable $e ) {
+			$wrong = $e->getMessage();
+		}
+		mysqli_close( $db );
+		++$ran;
+		$maria = false !== stripos( $info, 'mariadb' );
+		if ( $maria && false === strpos( $wrong, 'max_allowed_packet' ) ) {
+			$failed[] = 'a value larger than max_allowed_packet: the export did not end with the reason on MariaDB (' . ( '' === $wrong ? 'it ended with ' . $bytes . ' bytes written' : $wrong ) . ')';
+		}
+		if ( ! $maria && ( '' !== $wrong || $bytes < 3000000 ) ) {
+			$failed[] = 'a value larger than max_allowed_packet: MySQL returns it, and the export did not write it (' . ( '' === $wrong ? $bytes . ' bytes written' : $wrong ) . ')';
+		}
+	} finally {
+		mysqli_query( $utf8, 'SET GLOBAL max_allowed_packet = ' . $packet );
 	}
 } catch ( Throwable $e ) {
 	$failed[] = get_class( $e ) . ': ' . $e->getMessage();
