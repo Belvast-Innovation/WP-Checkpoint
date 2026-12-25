@@ -365,21 +365,22 @@ final class DatabaseExportStepTest extends JobTestCase {
 	}
 
 	/**
-	 * Over wpdb's own connection (utf8mb4 here): a latin1 table whose key is text, holding what a conversion to
-	 * the connection's character set and back does not keep apart from what it keeps (UTF-8 bytes stored as
-	 * latin1 among them), exported a row or two a unit, read back by the restore's reader into a copy.
+	 * Over wpdb's own connection (utf8mb4 here): a gbk table whose key is text, exported a row or two a unit as
+	 * the columns' own bytes, each unit after the key of the one before, and read back by the restore's reader
+	 * into a copy. (That a connection loses what it cannot carry is shown on the servers, over connections in
+	 * other character sets: tests/Fixtures/Database/charset-matrix.php.)
 	 */
 	public function test_a_table_in_another_character_set_than_the_connection_comes_back_byte_for_byte_over_wpdb(): void {
 		global $wpdb;
-		$table          = self::PREFIX . 'latin';
-		$copy           = self::PREFIX . 'latin_copy';
+		$table          = self::PREFIX . 'gbk';
+		$copy           = self::PREFIX . 'gbk_copy';
 		$this->tables[] = $table;
 		$this->tables[] = $copy;
 		$wpdb->query( "DROP TABLE IF EXISTS `{$table}`" );
 		$wpdb->query( "DROP TABLE IF EXISTS `{$copy}`" );
-		$wpdb->query( "CREATE TABLE `{$table}` (`k` varchar(20) NOT NULL, `n` int NOT NULL, `v` text, PRIMARY KEY (`k`, `n`)) ENGINE=InnoDB DEFAULT CHARSET=latin1 COLLATE=latin1_bin" );
-		// Keys and values as bytes: plain, a latin1 letter, UTF-8 bytes kept in latin1, a quote and a backslash, the empty key.
-		$wpdb->query( "INSERT INTO `{$table}` VALUES (_latin1 X'', 1, _latin1 X''), (_latin1 X'706c61696e', 1, NULL), (_latin1 X'706c61696e', 2, _latin1 X'e9'), (_latin1 X'e9', 1, _latin1 X'c3a9e4b8ad'), (_latin1 X'c3a9', 1, _latin1 X'275c'), (_latin1 X'c3a9', 2, _latin1 X'f09f9880'), (_latin1 X'ff', 1, _latin1 X'ff')" );
+		$wpdb->query( "CREATE TABLE `{$table}` (`k` varchar(20) NOT NULL, `n` int NOT NULL, `v` text, PRIMARY KEY (`k`, `n`)) ENGINE=InnoDB DEFAULT CHARSET=gbk COLLATE=gbk_bin" );
+		// Keys and values as bytes: the empty key, plain, a character whose second byte is a backslash, others, a quote and a backslash.
+		$wpdb->query( "INSERT INTO `{$table}` VALUES (_gbk X'', 1, _gbk X''), (_gbk X'706c61696e', 1, NULL), (_gbk X'706c61696e', 2, _gbk X'd6d0'), (_gbk X'815c', 1, _gbk X'd6d0cec4'), (_gbk X'a8a2', 1, _gbk X'275c'), (_gbk X'a8a2', 2, _gbk X'815c27'), (_gbk X'd6d0', 1, _gbk X'a8a2')" );
 		$this->assertSame( '', $wpdb->last_error );
 		$rows = static function ( string $of ) use ( $wpdb ): array {
 			return $wpdb->get_col( "SELECT CONCAT(HEX(`k`), '|', `n`, '|', IFNULL(HEX(`v`), 'NULL')) FROM `{$of}` ORDER BY 1" );
@@ -399,8 +400,8 @@ final class DatabaseExportStepTest extends JobTestCase {
 			$this->assertGreaterThan( 4, $units, 'the table is read in several units, each after the key of the one before' );
 			$path = $exporter->chunk_path( $table, 1 );
 			$sql  = (string) file_get_contents( $path );
-			$this->assertStringContainsString( "(_latin1 X'e9',1,_latin1 X'c3a9e4b8ad')", $sql, 'the column\'s own bytes, with its character set' );
-			$this->assertStringContainsString( 'pk=[{"h":"ff"},"1"]', $sql, 'the key of a batch is the column\'s bytes' );
+			$this->assertStringContainsString( "(_gbk X'815c',1,_gbk X'd6d0cec4')", $sql, 'the column\'s own bytes, with its character set' );
+			$this->assertStringContainsString( 'pk=[{"h":"d6d0"},"1"]', $sql, 'the key of a batch is the column\'s bytes' );
 
 			$target = new \WPCheckpoint\Restore\ImportTarget( $table, $copy, $copy, 0, new \WPCheckpoint\Restore\ConstraintNames( '1a2b' ), 'strval' );
 			$reader = new \WPCheckpoint\Restore\ChunkReader( $path, 0, $target, 1 );

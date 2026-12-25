@@ -12,9 +12,13 @@
  * stored in a latin1 column, the empty string and NULL. The table with a text key is exported in batches of a
  * row or two, so the key of each batch is compared with the next one's rows.
  *
+ * One table holds each of latin1's 256 bytes: over the utf8mb3 and utf8mb4 connections it is written as quoted
+ * text (the one conversion the exporter takes to lose nothing), and must come back the same there too.
+ *
  * The controls: the chunk of the utf8mb4 table over the gbk connection holds a literal of the column's character
  * set ("_utf8mb4 X'"), and the same table over the utf8mb4 connection holds none (it is written as it always
- * was); the tables hold the rows they were given (a comparison of two empty tables would pass).
+ * was); the table of latin1's bytes is quoted text over the UTF-8 connections and literals of latin1 over gbk;
+ * the tables hold the rows they were given (a comparison of two empty tables would pass).
  *
  * Not covered, and not what the exporter does anything about: the CREATE TABLE statement itself is read through
  * the connection, so an ENUM or SET member, a default or a comment with a character the connection's set does not
@@ -221,6 +225,13 @@ try {
 	csm_run( $utf8, 'UPDATE `wp_u` SET `t` = REPEAT(`v`, 40)' );
 	csm_run( $utf8, 'CREATE TABLE `wp_l` (`id` int NOT NULL, `v` varchar(100) DEFAULT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=latin1' );
 	csm_run( $utf8, "INSERT INTO `wp_l` VALUES (1, 'plain'), (2, 'café'), (3, _latin1 X'C3A9E4B8ADE69687'), (4, 'it''s a \\\\ é'), (6, ''), (7, NULL)" );
+	// Each of latin1's 256 bytes, after a letter: what a UTF-8 connection is taken to carry without loss (SqlWriter::carries()).
+	csm_run( $utf8, 'CREATE TABLE `wp_b` (`id` int NOT NULL, `v` varchar(4) DEFAULT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=latin1' );
+	$bytes = array();
+	for ( $byte = 0; $byte < 256; $byte++ ) {
+		$bytes[] = '(' . $byte . ", _latin1 X'61" . bin2hex( chr( $byte ) ) . "')";
+	}
+	csm_run( $utf8, 'INSERT INTO `wp_b` VALUES ' . implode( ', ', $bytes ) );
 	// The members are characters every connection here has: a member's text is part of the CREATE TABLE statement,
 	// which is read through the connection (see "Not covered" above).
 	csm_run( $utf8, "CREATE TABLE `wp_e` (`id` int NOT NULL, `e` enum('á','é','plain') DEFAULT NULL, `s` set('á','é','x') DEFAULT NULL, `c` char(6) DEFAULT NULL, `d` datetime DEFAULT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
@@ -231,6 +242,7 @@ try {
 		'wp_g' => 6,
 		'wp_u' => 7,
 		'wp_l' => 6,
+		'wp_b' => 256,
 		'wp_e' => 3,
 		'wp_k' => 12,
 	);
@@ -276,6 +288,14 @@ try {
 	}
 	if ( false !== strpos( (string) ( $chunks['utf8mb4']['wp_u'] ?? '' ), '_utf8mb4 ' ) || false === strpos( (string) ( $chunks['utf8mb4']['wp_u'] ?? '' ), "'中文'" ) ) {
 		$failed[] = 'control: the utf8mb4 table over the utf8mb4 connection is not written as quoted text';
+	}
+	foreach ( array( 'utf8', 'utf8mb4' ) as $told ) {
+		if ( false !== strpos( (string) ( $chunks[ $told ]['wp_b'] ?? '' ), '_latin1 ' ) || false === strpos( (string) ( $chunks[ $told ]['wp_b'] ?? '' ), "(65,'aA')" ) ) {
+			$failed[] = 'control: the latin1 table over the ' . $told . ' connection is not written as quoted text (it is what shows that such a connection loses none of latin1\'s bytes)';
+		}
+	}
+	if ( false === strpos( (string) ( $chunks['gbk']['wp_b'] ?? '' ), "_latin1 X'" ) ) {
+		$failed[] = 'control: the latin1 table over the gbk connection holds no literal of the column\'s character set';
 	}
 	if ( substr_count( (string) ( $chunks['gbk']['wp_k'] ?? '' ), TableExporter::MARKER ) < 6 ) {
 		$failed[] = 'control: the table with a text key was not exported in several batches';

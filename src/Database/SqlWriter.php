@@ -18,7 +18,7 @@ namespace WPCheckpoint\Database;
  * Big5 or Shift_JIS; on such a connection every string goes out as hex
  * (hex_all), correct at the cost of readability.
  *
- * A text column whose character set the connection does not carry byte for byte (carries()) is a kind of its
+ * A text column whose character set the connection does not carry without loss (carries()) is a kind of its
  * own, "as:<character set>" (text_kind()): the server would convert its values to the connection's character
  * set on the way out, losing every character that set does not have, and a literal without a character set
  * is read back as the connection's. The exporter asks for such a column's own bytes (select_term()) and
@@ -83,9 +83,10 @@ final class SqlWriter {
 	}
 
 	/**
-	 * Whether a connection in one character set returns and takes the values of a column in another byte for
-	 * byte: the same set, or a column whose every character has the same bytes in the connection's (ascii in a
-	 * set that keeps ASCII, utf8mb3 in utf8mb4). Nothing else: what a conversion keeps is not judged here.
+	 * Whether a connection in one character set returns and takes the values of a column in another without
+	 * loss: the same set, a column whose every character has the same bytes in the connection's (ascii in a
+	 * set that keeps ASCII, utf8mb3 in utf8mb4), and latin1 through a UTF-8 connection. Nothing else: what
+	 * another conversion keeps is not judged here.
 	 *
 	 * @param string $connection Connection character set ('' when unknown).
 	 * @param string $column     Column character set.
@@ -102,6 +103,12 @@ final class SqlWriter {
 		}
 		if ( 'ascii' === $column ) {
 			return in_array( $connection, array( 'utf8mb3', 'utf8mb4', 'latin1' ), true );
+		}
+		if ( 'latin1' === $column ) {
+			// Not the same bytes, but a conversion that loses nothing: each of latin1's 256 bytes is a character of
+			// its own in both, and comes back as that byte (every one of them is run on every supported server,
+			// tests/Fixtures/Database/charset-matrix.php). The tables of an older site are written as they always were.
+			return in_array( $connection, array( 'utf8mb3', 'utf8mb4' ), true );
 		}
 		return 'utf8mb3' === $column && 'utf8mb4' === $connection;
 	}

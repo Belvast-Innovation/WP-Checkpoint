@@ -102,12 +102,12 @@ final class SqlWriterTest extends TestCase {
 		$this->assertSame( '', SqlWriter::column_charset( 'text', 'not a name_ci' ) );
 
 		// Carried: the same set, and the sets whose every character has the same bytes in the connection's.
-		$carried = array( array( 'utf8mb4', 'utf8mb4' ), array( 'utf8', 'utf8mb3' ), array( 'utf8mb3', 'utf8' ), array( 'gbk', 'gbk' ), array( 'UTF8MB4', 'utf8mb4' ), array( 'utf8mb4', 'utf8mb3' ), array( 'utf8mb4', 'utf8' ), array( 'utf8mb4', 'ascii' ), array( 'utf8', 'ascii' ), array( 'latin1', 'ascii' ) );
+		$carried = array( array( 'utf8mb4', 'utf8mb4' ), array( 'utf8', 'utf8mb3' ), array( 'utf8mb3', 'utf8' ), array( 'gbk', 'gbk' ), array( 'UTF8MB4', 'utf8mb4' ), array( 'utf8mb4', 'utf8mb3' ), array( 'utf8mb4', 'utf8' ), array( 'utf8mb4', 'ascii' ), array( 'utf8', 'ascii' ), array( 'latin1', 'ascii' ), array( 'utf8mb4', 'latin1' ), array( 'utf8', 'latin1' ) );
 		foreach ( $carried as $pair ) {
 			$this->assertTrue( SqlWriter::carries( $pair[0], $pair[1] ), implode( ' carries ', $pair ) );
 			$this->assertSame( 'text', SqlWriter::text_kind( $pair[0], $pair[1] ) );
 		}
-		$not = array( array( 'utf8mb4', 'latin1' ), array( 'utf8mb4', 'gbk' ), array( 'utf8mb3', 'utf8mb4' ), array( 'latin1', 'utf8mb4' ), array( 'gbk', 'utf8mb4' ), array( 'gbk', 'ascii' ), array( 'gbk', 'latin1' ), array( '', 'utf8mb4' ), array( '', 'ascii' ), array( 'not a name', 'utf8mb4' ) );
+		$not = array( array( 'utf8mb4', 'latin2' ), array( 'utf8mb4', 'cp1252' ), array( 'utf8mb4', 'gbk' ), array( 'gbk', 'latin1' ), array( 'ascii', 'latin1' ), array( 'utf8mb3', 'utf8mb4' ), array( 'latin1', 'utf8mb4' ), array( 'gbk', 'utf8mb4' ), array( 'gbk', 'ascii' ), array( 'gbk', 'latin1' ), array( '', 'utf8mb4' ), array( '', 'ascii' ), array( 'not a name', 'utf8mb4' ) );
 		foreach ( $not as $pair ) {
 			$this->assertFalse( SqlWriter::carries( $pair[0], $pair[1] ), implode( ' does not carry ', $pair ) );
 			$this->assertSame( 'as:' . SqlWriter::charset_name( $pair[1] ), SqlWriter::text_kind( $pair[0], $pair[1] ) );

@@ -786,7 +786,7 @@ final class TableExporterTest extends TestCase {
 	}
 
 	/**
-	 * A table with a column in latin1, one in the connection's character set and a date.
+	 * A table with a column in a collation of its own (or the connection's), one in the connection's character set and a date.
 	 */
 	private function mixed( FakeConnection $db, ?string $collation ): void {
 		$db->add_table(
@@ -799,13 +799,13 @@ final class TableExporterTest extends TestCase {
 
 	public function test_text_in_a_character_set_the_connection_does_not_carry_is_read_as_its_bytes_and_written_with_its_set(): void {
 		$db = new FakeConnection();
-		$this->mixed( $db, 'latin1_swedish_ci' );
+		$this->mixed( $db, 'gbk_chinese_ci' );
 		$exporter = new TableExporter( $db, $this->dir );
-		$this->assertSame( array( 'numeric', 'as:latin1', 'text', 'text' ), $exporter->describe( 'wp_mixed' )['kinds'] );
+		$this->assertSame( array( 'numeric', 'as:gbk', 'text', 'text' ), $exporter->describe( 'wp_mixed' )['kinds'] );
 		list( $state ) = $this->run_all( $exporter, 'wp_mixed' );
 		$this->assertSame( 3, $state['rows'] );
 		$sql = $this->chunk( 'wp_mixed', 1 );
-		$this->assertStringContainsString( "(1,_latin1 X'636166e9','plain','2026-12-25 00:00:00'),(2,_latin1 X'','',NULL),(3,NULL,'x',NULL);", $sql );
+		$this->assertStringContainsString( "(1,_gbk X'636166e9','plain','2026-12-25 00:00:00'),(2,_gbk X'','',NULL),(3,NULL,'x',NULL);", $sql );
 		$selects = array_values( array_filter( $db->log, static function ( string $sql ): bool {
 			return false !== strpos( $sql, 'CAST(`old` AS BINARY)' );
 		} ) );
@@ -829,7 +829,7 @@ final class TableExporterTest extends TestCase {
 
 	public function test_a_value_that_comes_back_null_from_a_column_that_is_not_ends_the_export(): void {
 		$db = new FakeConnection();
-		$this->mixed( $db, 'latin1_swedish_ci' );
+		$this->mixed( $db, 'gbk_chinese_ci' );
 		$db->lost = array( 'old' );
 		try {
 			$this->run_all( new TableExporter( $db, $this->dir ), 'wp_mixed' );
@@ -860,9 +860,9 @@ final class TableExporterTest extends TestCase {
 		$this->assertSame( 8, TableExporter::estimate_extra( 'as:latin1' ) );
 		$this->assertSame( 0, TableExporter::estimate_extra( 'text' ) );
 		$db = new FakeConnection();
-		$this->mixed( $db, 'latin1_swedish_ci' );
+		$this->mixed( $db, 'gbk_chinese_ci' );
 		$exporter = new TableExporter( $db, $this->dir );
-		$this->assertStringContainsString( 'CEIL(LENGTH(`old`) * 22 / 10) + 12 END', $exporter->oversize_predicate( $exporter->describe( 'wp_mixed' ) ), 'the SQL form of the same sum' );
+		$this->assertStringContainsString( 'CEIL(LENGTH(`old`) * 22 / 10) + 9 END', $exporter->oversize_predicate( $exporter->describe( 'wp_mixed' ) ), 'the SQL form of the same sum' );
 	}
 
 	public function test_a_gbk_connection_writes_strings_as_hex_and_adaptive_batches_stay_bounded(): void {
