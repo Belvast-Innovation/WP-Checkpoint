@@ -222,6 +222,19 @@ final class SwapRulesTest extends TestCase {
 		);
 	}
 
+	public function test_the_table_in_place_is_the_sites_own_only_with_the_restored_copy_seen_next_to_it(): void {
+		$entry = self::table( 0, 'options', true );
+		$this->assertTrue( SwapRules::own_in_place( $entry, self::there( array( 'wp_options', 'wcptmpa1b2c3_7_beef_options' ) ) ), 'not swapped in, or put back' );
+		$this->assertFalse( SwapRules::own_in_place( $entry, self::there( array( 'wp_options', 'wcpolda1b2c3_7_beef_options' ) ) ), 'swapped: the one in place is the backup\'s' );
+		$this->assertFalse( SwapRules::own_in_place( $entry, self::there( array( 'wp_options' ) ) ), 'neither there: it may be either (table_back() leaves it alone)' );
+		$this->assertSame( array(), SwapRules::table_back( $entry, self::there( array( 'wp_options' ) ), 'stray' ), 'the control: that is the state left alone' );
+		$this->assertFalse( SwapRules::own_in_place( $entry, self::there( array( 'wcptmpa1b2c3_7_beef_options' ) ) ), 'nothing in place' );
+		$move = self::move( 1, 'x' );
+		$this->assertTrue( SwapRules::own_in_place( $move, self::there( array( 'wp_x' ) ) ), 'a live table never moved, or moved back' );
+		$this->assertFalse( SwapRules::own_in_place( $move, self::there( array( 'wp_x', 'wcpolda1b2c3_7_beef_x' ) ) ), 'the live one is aside: what is in place is someone else\'s' );
+		$this->assertFalse( SwapRules::own_in_place( $move, self::there( array( 'wcpolda1b2c3_7_beef_x' ) ) ) );
+	}
+
 	public function test_a_directory_unit_is_put_back_from_what_is_there(): void {
 		$had = array(
 			'live'     => '/s/uploads',
