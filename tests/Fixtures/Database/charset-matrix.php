@@ -201,7 +201,7 @@ function csm_round_trip( mysqli $db, string $charset, string $dir, string $table
 				// Of the rows only: DROP TABLE IF EXISTS notes a table that is not there, SET NAMES utf8 its coming change.
 				$warned = 0 === strpos( $statement->sql, 'INSERT' ) ? mysqli_query( $db, 'SHOW WARNINGS' ) : false;
 				foreach ( $warned ? mysqli_fetch_all( $warned, MYSQLI_NUM ) : array() as $w ) {
-					if ( 1287 === (int) $w[1] ) {
+					if ( 1287 === (int) $w[1] && false !== strpos( (string) $w[2], 'utf8mb3' ) ) {
 						continue; // MySQL 8 says a name is deprecated ("utf8mb3"); the value is read all the same, and compared below.
 					}
 					return array( 'import warning: ' . $w[1] . ' ' . substr( (string) $w[2], 0, 120 ), $text );
@@ -334,6 +334,9 @@ try {
 		if ( 1500000 !== strlen( (string) $whole[0] ) ) {
 			$failed[] = 'control: the large value, read as the column itself, did not come back whole';
 		}
+		if ( 1048576 !== (int) mysqli_fetch_row( csm_run( $db, 'SELECT @@session.max_allowed_packet' ) )[0] ) {
+			$failed[] = 'control: the connection of the export does not have the smaller max_allowed_packet';
+		}
 		foreach ( (array) glob( $dir . '/*' ) as $old ) {
 			Sandbox::remove( (string) $old );
 		}
@@ -354,7 +357,7 @@ try {
 		mysqli_close( $db );
 		++$ran;
 		$maria = false !== stripos( $info, 'mariadb' );
-		if ( $maria && false === strpos( $wrong, 'max_allowed_packet' ) ) {
+		if ( $maria && false === strpos( $wrong, 'did not return the value of column v' ) ) {
 			$failed[] = 'a value larger than max_allowed_packet: the export did not end with the reason on MariaDB (' . ( '' === $wrong ? 'it ended with ' . $bytes . ' bytes written' : $wrong ) . ')';
 		}
 		if ( ! $maria && ( '' !== $wrong || $bytes < 3000000 ) ) {
