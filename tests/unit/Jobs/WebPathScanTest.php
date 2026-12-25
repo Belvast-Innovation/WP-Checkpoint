@@ -80,7 +80,7 @@ final class WebPathScanTest extends TestCase {
 		'src/Jobs/Runner.php:run_steps'            => array( 'WPCheckpoint\Jobs\PlainJson::encode' ), // encode.
 		'src/Jobs/Runner.php:left'                 => array( 'WPCheckpoint\Jobs\WebRun::runner' ), // on_left.
 		'src/Jobs/Runner.php:logger_for'           => array( 'WPCheckpoint\Jobs\WebRun::runner' ), // php_log, mask.
-		'src/Jobs/Runner.php:budget_for'           => array(), // budget: WebRun gives a Budget, so neither a callable budget nor probe is called.
+		'src/Jobs/Runner.php:budget_for'           => array(), // budget: WebRun gives a Budget, so neither a callable budget nor probe nor own is called.
 		'src/Jobs/Runner.php:persist'              => array(), // on_persist: a test seam; WebRun gives none.
 		// JobContext: the Runner's clock and memory (its defaults) and the lease, checkpoint and record it makes.
 		'src/Jobs/JobContext.php:__construct'      => array( 'WPCheckpoint\Jobs\Runner::__construct' ),
@@ -153,6 +153,7 @@ final class WebPathScanTest extends TestCase {
 		'src/Jobs/Runner.php:__construct:WPCheckpoint\Jobs\Runner::to_php_log'             => 'WebRun gives php_log',
 		'src/Jobs/Runner.php:__construct:WPCheckpoint\Support\TextMask::for_installation' => 'WebRun gives mask',
 		'src/Jobs/Runner.php:__construct:WPCheckpoint\Jobs\Runner::probed_budget'          => 'WebRun gives a Budget: probe is never called',
+		'src/Jobs/Runner.php:__construct:WPCheckpoint\Jobs\Budget::of_process'             => 'WebRun gives a Budget: own is never called',
 	);
 
 	/**
