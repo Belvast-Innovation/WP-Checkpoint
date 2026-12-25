@@ -48,9 +48,13 @@ final class UninstallFence {
 	/**
 	 * A fence with no heartbeat (beat(): the uninstall that holds it beats before each step, and every BEAT_SECONDS
 	 * while it deletes its staging and its storage) for longer than this is taken to be left by an uninstall that did not finish:
-	 * Schema::ensure() opens it again where the request may upgrade (the page, activation, WP-CLI), logged.
+	 * Schema::ensure() opens it again where the request may upgrade (the page, activation, WP-CLI), logged, and the
+	 * next uninstall does before it closes it. Ten of the longest time between two beats of the deletions: an
+	 * uninstall still alive that is taken for one that died stops at its next beat (the fence is no longer its own),
+	 * so the cost of this being short is an uninstall to run again, and of it being long, an uninstall run again
+	 * that removes nothing while WordPress deletes the plugin's files.
 	 */
-	const STALE_SECONDS = 3600;
+	const STALE_SECONDS = 300;
 
 	/**
 	 * How often, at most, the uninstall beats while it deletes its staging and its storage directory (before each
