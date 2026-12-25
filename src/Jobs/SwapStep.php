@@ -377,7 +377,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * string} ): true|string|array (in place of the checks, given the run's pass key and the one-time value of the
 	 * self-check row: true passed; a string, the id of the check that failed (CHECKS), reverses the swap; an array
 	 * is SiteCheck's result), "http" function( string $url, array $headers ): array (in place of http(), each request
-	 * of the checks), "urls" function(): array (in place of check_urls(), where the checks go), "left" function(
+	 * of the checks), "urls" function(): array (in place of check_urls(), where the checks go), "config_addresses" function():
+	 * array{0: string|null, 1: string|null} (in place of what wp-config.php's WP_HOME and WP_SITEURL give
+	 * check_urls(); null: not defined), "left" function(
 	 * string $dir, callable $lease ): array (in place of JobActions::release_left()), "mu_dir" (the must-use plugins
 	 * directory, in place of the site's; with "abspath" given and no "mu_dir", there is none: a stand-in for the
 	 * WordPress directory never has the real site's must-use plugins written to), "users" function(): array{0:
@@ -1753,9 +1755,16 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		// now and not by what this run remembers of its own renames. Otherwise nothing is recorded: the next run puts
 		// back what it finds.
 		$now = $this->there( $db, $entries['tables'] );
+		$own = true;
 		foreach ( $entries['tables'] as $entry ) {
 			if ( array() !== SwapRules::table_back( $entry, $now, $this->stray_table( $context, $entry['live'] ) ) ) {
 				throw new TransientFailure( 'The tables are not all where they were before the swap after they were put back; the restore goes on from what is there.' );
+			}
+			// The main site's options table, where the check after an undo reads the site's address: this site's own
+			// only when the restored copy is seen under its staging name next to it. A table left as it is (above:
+			// neither its restored copy nor the moved-aside one is there) may be the backup's.
+			if ( $this->base_prefix() . 'options' === $entry['live'] && ! SwapRules::own_in_place( $entry, $now ) ) {
+				$own = false;
 			}
 		}
 		// Recorded as put back while the file is still held: from here on nothing is renamed, whatever is found later.
@@ -1768,6 +1777,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 		) + self::redo_keys( $cursor ) + array_intersect_key( $cursor, array_flip( array( 'keep_work', 'ends' ) ) );
 		if ( $out ) {
 			$cursor['out'] = true; // Kept to the end: an undo after the site was let out ends the job as undone (ended()).
+		}
+		if ( ! $own ) {
+			$cursor['own_unknown'] = true; // The check after the undo makes no request (check_undone()).
 		}
 		$context->checkpoint( $cursor, 98, $this->host->as_before() );
 		$this->at( 'restored' );
@@ -2320,9 +2332,13 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			SelfCheck::put( $db, $fence, SelfCheck::table( $this->base_prefix() ), SelfCheck::value( $fence['id'], $nonce, hash( 'sha256', $key ) ) );
 			$this->let_through( $context, $file, hash( 'sha256', $key ) );
 			$this->at( 'undo_check_written' );
-			$found = $this->check_site( $context, $db, $key, $nonce );
+			// The rollback is recorded as made ("restored"; its plan may be gone by now): the options table in place
+			// is this site's own again, and the address is read from it. Unless the rollback could not tell that
+			// of the table it found ("own_unknown"): then no request is made, and that is the finding, at once.
+			$unknown = ! empty( $cursor['own_unknown'] );
+			$found   = $unknown ? self::no_address() : $this->check_site( $context, $db, $key, $nonce, null );
 			$this->at( 'undo_checked' );
-			$tries = (int) ( $cursor['tries'] ?? 0 ) + 1;
+			$tries = $unknown ? self::CHECK_TRIES : (int) ( $cursor['tries'] ?? 0 ) + 1;
 			if ( SiteCheck::UNKNOWN === $found['verdict'] && $tries < self::CHECK_TRIES ) {
 				$cursor['tries'] = $tries;
 				$context->checkpoint( $cursor, 99, __( 'Checking the site after the undo', 'wp-checkpoint' ) );
@@ -3236,7 +3252,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 						SelfCheck::put( $db, $fence, SelfCheck::table( $this->base_prefix() ), SelfCheck::value( $fence['id'], $nonce, hash( 'sha256', $key ) ) );
 						$this->let_through( $context, $this->maintenance( $cursor ), hash( 'sha256', $key ) );
 						$this->at( 'self_check_written' );
-						$found = $this->check_site( $context, $db, $key, $nonce );
+						$found = $this->check_site( $context, $db, $key, $nonce, $cursor );
 						$this->at( 'verified' );
 						$tries = (int) ( $cursor['tries'] ?? 0 ) + 1;
 						if ( SiteCheck::UNKNOWN === $found['verdict'] && $tries < self::CHECK_TRIES ) {
@@ -3711,13 +3727,15 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	 * Check the restored site (Restore\SiteCheck), or ask the "verify" part (tests: true passed, a check id failed,
 	 * or SiteCheck's own result).
 	 *
-	 * @param JobContext $context Context.
-	 * @param Queries    $db      Connection.
-	 * @param string     $key     The pass key.
-	 * @param string     $nonce   The one-time value of the self-check row.
+	 * @param JobContext                $context Context.
+	 * @param Queries                   $db      Connection.
+	 * @param string                    $key     The pass key.
+	 * @param string                    $nonce   The one-time value of the self-check row.
+	 * @param array<string, mixed>|null $cursor  Cursor (its attempt: where this site's own options table is,
+	 *                                           own_options()); null when the site is recorded as put back.
 	 * @return array{verdict: string, check: string, why: string, status: int}
 	 */
-	private function check_site( JobContext $context, Queries $db, string $key, string $nonce ): array {
+	private function check_site( JobContext $context, Queries $db, string $key, string $nonce, ?array $cursor ): array {
 		$this->cli_only( 'check_site' );
 		if ( isset( $this->parts['verify'] ) ) {
 			$said = call_user_func(
@@ -3743,14 +3761,9 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 				'status'  => 0,
 			);
 		}
-		$urls = $this->check_urls( $db );
+		$urls = $this->check_urls( $context, $db, $cursor );
 		if ( null === $urls ) {
-			return array(
-				'verdict' => SiteCheck::UNKNOWN,
-				'check'   => 'home',
-				'why'     => 'no_address',
-				'status'  => 0,
-			);
+			return self::no_address();
 		}
 		// The lease is confirmed (and extended) before every request and every wait: a request may take its timeout,
 		// and the checks make a few dozen at most.
@@ -3769,40 +3782,104 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 	}
 
 	/**
-	 * Where the checks go (addresses()), from the options table swapped in unless wp-config.php defines WP_HOME or
-	 * WP_SITEURL (WordPress then answers those options with the constants: _config_wp_home()). Null when the options
-	 * cannot be read.
+	 * What a check says that made no request, because the address to ask could not be read or told.
 	 *
-	 * @param Queries $db Connection.
+	 * @return array{verdict: string, check: string, why: string, status: int}
+	 */
+	private static function no_address(): array {
+		return array(
+			'verdict' => SiteCheck::UNKNOWN,
+			'check'   => 'home',
+			'why'     => 'no_address',
+			'status'  => 0,
+		);
+	}
+
+	/**
+	 * Where the checks go (addresses()): this site's own address, as it was before the restore, never the one the
+	 * backup holds. The requests carry the pass key, and the options table swapped in is the backup's content; the
+	 * address is read from this site's own options table (own_options()) unless wp-config.php defines WP_HOME or
+	 * WP_SITEURL (WordPress then answers those options with the constants: _config_wp_home()). A backup of another
+	 * address (a production site restored onto its staging copy) is so checked where this site answers; when the
+	 * restored site redirects from there to its own address, the check cannot tell and says so ("other_host").
+	 * Null when the options cannot be read, or where this site's own table is cannot be told.
+	 *
+	 * @param JobContext                $context Context.
+	 * @param Queries                   $db      Connection.
+	 * @param array<string, mixed>|null $cursor  Cursor (its attempt); null when the site is recorded as put back.
 	 * @return array{home: string, login: string, self: string}|null
 	 * @throws NotHere When a run without WordPress cannot go on here (rethrown unchanged).
 	 */
-	private function check_urls( Queries $db ) {
+	private function check_urls( JobContext $context, Queries $db, ?array $cursor ) {
 		if ( isset( $this->parts['urls'] ) ) {
 			return (array) call_user_func( $this->parts['urls'] );
 		}
-		$table = SqlWriter::identifier( $this->base_prefix() . 'options' );
-		$read  = static function ( string $name ) use ( $db, $table ): string {
-			$rows = $db->rows( 'SELECT option_value FROM ' . $table . ' WHERE option_name = ?', array( $name ) );
+		$read = function ( string $name ) use ( $context, $db, $cursor ): string {
+			static $table = null;
+			$table        = $table ?? SqlWriter::identifier( $this->own_options( $context, $db, $cursor ) );
+			$rows         = $db->rows( 'SELECT option_value FROM ' . $table . ' WHERE option_name = ?', array( $name ) );
 			return (string) ( $rows[0][0] ?? '' );
 		};
 		try {
-			return self::addresses( defined( 'WP_HOME' ) ? (string) get_option( 'home' ) : null, defined( 'WP_SITEURL' ) ? (string) get_option( 'siteurl' ) : null, $read, substr( SelfCheck::random(), 0, 16 ) );
+			$given = isset( $this->parts['config_addresses'] ) ? (array) call_user_func( $this->parts['config_addresses'] ) : array( defined( 'WP_HOME' ) ? (string) get_option( 'home' ) : null, defined( 'WP_SITEURL' ) ? (string) get_option( 'siteurl' ) : null );
+			return self::addresses( $given[0] ?? null, $given[1] ?? null, $read, substr( SelfCheck::random(), 0, 16 ) );
 		} catch ( NotHere $e ) {
 			throw $e; // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- rethrown unchanged: a run without WordPress leaves the job as it is (Runner).
+		} catch ( LockLost $e ) {
+			throw $e;
+		} catch ( StaleJob $e ) {
+			throw $e;
+		} catch ( TransientFailure $e ) {
+			throw $e; // A listing that fails for a moment is tried again by the Runner, not counted as a check.
 		} catch ( \RuntimeException $e ) {
+			$context->logger()->warning( 'This site\'s address could not be read for the checks', array( 'error' => $e->getMessage() ) );
 			return null;
 		}
 	}
 
 	/**
-	 * The home page and wp-login.php of the restored site, and the self-check route (?rest_route=, whatever the
+	 * The options table of this site as it was before the restore (the main site's): the one this attempt's swap
+	 * moved aside while it is there (the swap is made: the table in place is the backup's), else the one in place
+	 * (the plan does not replace it, or it is not swapped in, or it was put back: the restored copy is under its
+	 * staging name again). Told from one listing of the plan entry's three names, by what is there.
+	 *
+	 * @param JobContext                $context Context.
+	 * @param Queries                   $db      Connection.
+	 * @param array<string, mixed>|null $cursor  Cursor (its attempt); null when the site is recorded as put back
+	 *                                           (the table in place).
+	 * @return string Table name.
+	 * @throws \RuntimeException When the names there are neither of those (which table is this site's cannot be told).
+	 */
+	private function own_options( JobContext $context, Queries $db, ?array $cursor ): string {
+		$name = $this->base_prefix() . 'options';
+		if ( null === $cursor ) {
+			return $name;
+		}
+		$entries = $this->entries( $context, $db, $cursor );
+		foreach ( $entries['tables'] as $entry ) {
+			if ( $name !== $entry['live'] ) {
+				continue;
+			}
+			$there = $this->there( $db, array( $entry ) );
+			if ( ! empty( $entry['had_live'] ) && isset( $there[ $entry['old'] ] ) ) {
+				return $entry['old'];
+			}
+			if ( SwapRules::own_in_place( $entry, $there ) ) {
+				return $name;
+			}
+			throw new \RuntimeException( 'Which options table is this site\'s own cannot be told from the tables there.' );
+		}
+		return $name;
+	}
+
+	/**
+	 * The home page and wp-login.php of this site, and the self-check route (?rest_route=, whatever the
 	 * permalinks), each with a parameter no cache has seen; the constants' values when they are given (WP_HOME,
 	 * WP_SITEURL), else the options read. Null when either is not an http(s) address.
 	 *
 	 * @param string|null $home  WP_HOME's value, or null when it is not defined.
 	 * @param string|null $site  WP_SITEURL's value, or null when it is not defined.
-	 * @param callable    $read  function( string $option ): string, from the options table swapped in.
+	 * @param callable    $read  function( string $option ): string, from this site's own options table.
 	 * @param string      $fresh The cache-busting value.
 	 * @return array{home: string, login: string, self: string}|null
 	 */
@@ -3907,7 +3984,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			case 'old_answer':
 				return __( 'the plugin\'s self-check gave an answer to an earlier question (a cache in front of the site)', 'wp-checkpoint' );
 			case 'no_address':
-				return __( 'the restored site\'s address could not be read (home and siteurl)', 'wp-checkpoint' );
+				return __( 'this site\'s address, as it was before the restore, could not be read (home and siteurl)', 'wp-checkpoint' );
 			case 'status':
 				/* translators: 1: the page checked, 2: HTTP status */
 				return sprintf( __( '%1$s answered HTTP %2$d', 'wp-checkpoint' ), $what, $status );
