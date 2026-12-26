@@ -110,6 +110,15 @@ final class ToolsTab implements Tab {
 			}
 			?>
 		</p>
+		<p class="description">
+			<?php
+			printf(
+				/* translators: %d: number of hours */
+				esc_html__( 'For these checks this site sends a request to its own address: when this page is opened and no result from the last %d hours is kept, and when one of the two buttons below is pressed. WP Checkpoint sends no request to any other server.', 'wp-checkpoint' ),
+				(int) ( Environment::CACHE_TTL / HOUR_IN_SECONDS )
+			);
+			?>
+		</p>
 
 		<div class="wpcheckpoint-actions">
 			<?php $this->render_action_form( EnvironmentActions::ACTION_RECHECK, EnvironmentActions::NONCE_RECHECK, __( 'Re-check', 'wp-checkpoint' ), EnvironmentActions::seconds_locked( 'recheck' ) ); ?>
