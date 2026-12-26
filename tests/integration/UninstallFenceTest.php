@@ -377,6 +377,46 @@ final class UninstallFenceTest extends SwapTestCase {
 		}
 	}
 
+	public function test_an_uninstall_turned_away_by_the_fence_ends_the_request_and_any_other_does_not(): void {
+		global $wpdb;
+		UninstallSetting::save( false );
+		// The control: with the fence open, the entry WordPress runs returns, and so WordPress goes on to the files.
+		$this->logged( array( Uninstaller::class, 'from_wordpress' ) );
+		$this->assertSame( UninstallFence::OPEN, UninstallFence::row()['state'] );
+		// Another uninstall holds the fence: the request ends there, with what to do, and nothing was removed.
+		$job = $this->running_job();
+		$this->autocommit(
+			static function (): void {
+				UninstallFence::close( 'another-uninstall' );
+			}
+		);
+		$said = null;
+		try {
+			$this->logged( array( Uninstaller::class, 'from_wordpress' ) );
+		} catch ( \WPDieException $e ) {
+			$said = $e->getMessage();
+		}
+		$this->assertIsString( $said, 'the request ended: WordPress does not go on to delete the files' );
+		$this->assertStringContainsString( 'Try again in five minutes.', $said );
+		$this->assertSame( Uninstaller::turned_away(), html_entity_decode( $said, ENT_QUOTES ) );
+		$this->assertSame( Job::RUNNING, Plugin::instance()->jobs()->find( $job->id )->status, 'nothing cancelled' );
+		$this->assertSame( UninstallFence::CLOSED, UninstallFence::row()['state'], 'the fence is left to the other uninstall' );
+		$answers = array();
+		$routine = static function () use ( &$answers ): void {
+			$answers[] = Uninstaller::run();
+		};
+		$this->logged( $routine );
+		$this->assertSame( array( Uninstaller::TURNED_AWAY ), $answers, 'the routine under it says so without ending anything' );
+		// A fence nobody has beaten for longer than the stale time is taken over: that uninstall is not turned away.
+		$wpdb->update( UninstallFence::name(), array( 'closed_at' => time() - UninstallFence::STALE_SECONDS - 60 ), array( 'id' => UninstallFence::ROW ) );
+		$wpdb->query( 'COMMIT' );
+		$this->logged( array( Uninstaller::class, 'from_wordpress' ) );
+		$this->assertSame( UninstallFence::OPEN, UninstallFence::row()['state'] );
+		// And the routine's answer for an uninstall that was not turned away.
+		$this->logged( $routine );
+		$this->assertSame( array( Uninstaller::TURNED_AWAY, '' ), $answers );
+	}
+
 	public function test_a_step_that_fails_opens_the_fence_again(): void {
 		UninstallSetting::save( false );
 		$this->seam(
