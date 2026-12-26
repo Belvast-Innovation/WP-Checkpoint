@@ -3,8 +3,24 @@
 #
 # Version updates are not asked for: the limit of 0 is on them alone, and the weekly interval the file must name is
 # theirs. Security updates are opened as advisories come in; the group puts those that are open at one time together.
+#
+# The actions the workflows use are pinned to commits (the tag stays as a comment beside each). Their version updates
+# are asked for, once a week and as one pull request: a pin nothing moves would stay at the commit of the day it was
+# written. Their security updates come in the same way, together.
 version: 2
 updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
+      actions-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
   - package-ecosystem: "npm"
     directory: "/"
     schedule:

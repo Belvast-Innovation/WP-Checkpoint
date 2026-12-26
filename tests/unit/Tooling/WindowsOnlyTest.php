@@ -253,8 +253,8 @@ final class WindowsOnlyTest extends TestCase {
 		list( , $part, $required ) = $jobs;
 		$file                      = '${{ runner.temp }}/junit-unit-windows-${{ matrix.part }}.xml';
 		$this->assertStringContainsString( "\n      - run: php vendor/bin/phpunit --testsuite unit-windows-\${{ matrix.part }} --log-junit " . $file . "\n", $part, 'every part writes each test\'s result' );
-		$this->assertSame( 1, preg_match( '/\n      - uses: actions\/upload-artifact@v\d+\n        if: always\(\)\n        with:\n          name: junit-unit-windows-\$\{\{ matrix\.part \}\}\n          path: ' . preg_quote( $file, '/' ) . '\n/', $part ), 'and hands it on under the name the check downloads' );
-		$this->assertSame( 1, preg_match( '/\n      - uses: actions\/download-artifact@v\d+\n        with:\n          pattern: junit-unit-windows-\*\n          path: ([^\n]+)\n/', $required, $got ), 'the required job takes the results of every part' );
+		$this->assertSame( 1, preg_match( '/\n      - uses: actions\/upload-artifact@[0-9a-f]{40} # v\d+\n        if: always\(\)\n        with:\n          name: junit-unit-windows-\$\{\{ matrix\.part \}\}\n          path: ' . preg_quote( $file, '/' ) . '\n/', $part ), 'and hands it on under the name the check downloads' );
+		$this->assertSame( 1, preg_match( '/\n      - uses: actions\/download-artifact@[0-9a-f]{40} # v\d+\n        with:\n          pattern: junit-unit-windows-\*\n          path: ([^\n]+)\n/', $required, $got ), 'the required job takes the results of every part' );
 		$check = "\n        run: php tests/Fixtures/windows-only-check.php \"" . $got[1] . "\"\n";
 		$this->assertStringContainsString( $check, $required, 'and runs the check on them' );
 		$this->assertLessThan( strpos( $required, $check ), strpos( $required, 'actions/download-artifact@' ) );

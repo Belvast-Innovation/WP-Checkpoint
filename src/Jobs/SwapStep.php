@@ -3469,7 +3469,7 @@ final class SwapStep implements Step, HoldsSite, MarksSite, CliOnly {
 			// The entry's name by prefix, not basename() / dirname() (locale-dependent): byte for byte what the check built.
 			$prefix = $layout->stage_dir( $other ) . '/';
 			$name   = 0 === strncmp( $entry['stage'], $prefix, strlen( $prefix ) ) ? (string) substr( $entry['stage'], strlen( $prefix ) ) : '';
-			if ( null === $want && in_array( $other, $staged, true ) && '' !== $name && false === strpos( $name, '/' ) && ! in_array( $name, SwapCheckStep::DROP_INS, true ) ) {
+			if ( null === $want && in_array( $other, $staged, true ) && '' !== $name && false === strpos( $name, '/' ) && ! SwapCheckStep::is_drop_in( $name ) ) {
 				$want    = array( $layout->live_dir( $other ) . '/' . $name, $layout->root( $other ) . '/old/' . $other . '/' . $name );
 				$names[] = $name;
 			}
