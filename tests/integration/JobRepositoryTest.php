@@ -167,7 +167,21 @@ final class JobRepositoryTest extends WP_UnitTestCase {
 
 	public function test_cursor_must_not_contain_credentials(): void {
 		$this->expectException( \InvalidArgumentException::class );
-		$this->repo->create( 'export', 0, array( 'note' => 'db password is ' . DB_PASSWORD ) );
+		// The whole value: a password that is an ordinary word is not looked for inside a longer one.
+		$this->repo->create( 'export', 0, array( 'note' => DB_PASSWORD ) );
+	}
+
+	public function test_a_secret_that_is_an_ordinary_word_does_not_refuse_ordinary_cursors_and_options(): void {
+		$secrets = array( 'data', 'file' );
+		JobRepository::assert_cursor_has_no_secrets( array( 'contents' => array( 'database' => true, 'files' => array( 'uploads' ) ), 'table' => 'wp_data', 'file' => 'files.index.jsonl' ), $secrets );
+		foreach ( $secrets as $secret ) {
+			try {
+				JobRepository::assert_cursor_has_no_secrets( array( 'note' => $secret ), $secrets );
+				$this->fail( 'the control, a value that is the secret: ' . $secret );
+			} catch ( \InvalidArgumentException $e ) {
+				$this->assertSame( 'Cursor must not contain credentials.', $e->getMessage() );
+			}
+		}
 	}
 
 	public function test_cursor_check_sees_every_escaped_form_of_a_secret(): void {
