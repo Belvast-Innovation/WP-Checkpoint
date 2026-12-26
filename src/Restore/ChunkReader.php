@@ -34,7 +34,9 @@ defined( 'ABSPATH' ) || exit;
  * - "CREATE TABLE" of the table, read by CreateTable, which also decides its
  *   end: the first semicolon outside strings, quoted names and comments;
  * - "INSERT INTO" the table with a column list and VALUES, whose rows hold
- *   literals only: NULL, a number, a quoted string, X'hex'. The rows are
+ *   literals only: NULL, a number, a quoted string, X'hex', and X'hex' of
+ *   a character set ("_utf8mb4 X'hex'": "_", a plain name in small letters
+ *   and digits, one space). The rows are
  *   read by that grammar, one value at a time, so a semicolon or a quote
  *   inside a string (escaped with a backslash or doubled) is part of the
  *   string, a row may span lines, and the statement ends at the semicolon
@@ -464,7 +466,7 @@ final class ChunkReader {
 	}
 
 	/**
-	 * Read one literal: NULL, a number, a quoted string, X'hex'.
+	 * Read one literal: NULL, a number, a quoted string, X'hex', _<character set> X'hex'.
 	 *
 	 * @param string $buffer Buffer.
 	 * @param int    $at     Position.
@@ -482,6 +484,23 @@ final class ChunkReader {
 				throw new Refused( sprintf( 'A quoted string under the character set %s, where the backup writes every string as hexadecimal.', $this->charset ) );
 			}
 			return SqlLexer::quoted( $buffer, $at );
+		}
+		if ( '_' === $byte ) {
+			// A hexadecimal literal of a character set, as the exporter writes the text of a column whose character
+			// set the connection does not carry: "_", the set's plain name, one space, X'hex'. Nothing else may
+			// follow the name (a quoted string after it would be read under the session's character set).
+			$name = strspn( $buffer, 'abcdefghijklmnopqrstuvwxyz0123456789', $at + 1 );
+			if ( ! isset( $buffer[ $at + 1 + $name + 1 ] ) ) {
+				if ( $name > 32 ) {
+					throw new Refused( 'INSERT with something other than literal values.' );
+				}
+				throw new NeedMoreBytes();
+			}
+			if ( 0 === $name || $name > 32 || ' ' !== $buffer[ $at + 1 + $name ] || 'X' !== $buffer[ $at + 1 + $name + 1 ] ) {
+				throw new Refused( 'INSERT with something other than literal values.' );
+			}
+			$at  += 1 + $name + 1;
+			$byte = 'X';
 		}
 		if ( 'X' === $byte || 'x' === $byte ) {
 			if ( ! isset( $buffer[ $at + 1 ] ) ) {
