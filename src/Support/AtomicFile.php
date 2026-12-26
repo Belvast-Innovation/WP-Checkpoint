@@ -82,7 +82,8 @@ final class AtomicFile {
 	 *                                       "at" (tests): function( string $stage ): void at "written" (before the
 	 *                                       rename) and "renamed" (before the read-back), where throwing stands in
 	 *                                       for a process that dies there; "sync" (tests): function( resource ):
-	 *                                       bool in place of sync() (null: none).
+	 *                                       bool in place of sync() (null: none); "identity" (tests): function(
+	 *                                       string $path ): string|null in place of identity().
 	 * @return string The final path.
 	 * @throws \InvalidArgumentException When the name is not a registered file name or the contents are too large.
 	 * @throws AtomicWriteFailed When the file could not be put in place as written.
@@ -143,7 +144,8 @@ final class AtomicFile {
 				throw $e;
 			}
 		}
-		$made = self::identity( $temp );
+		$identity = isset( $options['identity'] ) && is_callable( $options['identity'] ) ? $options['identity'] : array( self::class, 'identity' );
+		$made     = call_user_func( $identity, $temp );
 		if ( ! @rename( $temp, $final ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
 			@unlink( $temp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
 			throw new AtomicWriteFailed( 'The file could not be moved into place.' );
@@ -160,7 +162,7 @@ final class AtomicFile {
 			// Removed without asking the lease first, when it is the file this call renamed here: a file of unknown
 			// contents must not stay where it may be loaded (a loader probe in mu-plugins). Another file under this
 			// name was renamed here by another run and is left.
-			if ( null !== $made && self::identity( $final ) === $made ) {
+			if ( null !== $made && call_user_func( $identity, $final ) === $made ) {
 				@unlink( $final ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
 			}
 			throw new AtomicWriteFailed( 'The file did not read back as written.' );
@@ -175,7 +177,7 @@ final class AtomicFile {
 	 * @param string $path Path.
 	 * @return string|null Null when they cannot be told (nothing there, lstat() fails, or no inode number is reported).
 	 */
-	private static function identity( string $path ) {
+	public static function identity( string $path ) {
 		clearstatcache( true, $path );
 		$stat = @lstat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
 		if ( ! is_array( $stat ) || ! isset( $stat['dev'], $stat['ino'] ) || 0 === (int) $stat['ino'] ) {
