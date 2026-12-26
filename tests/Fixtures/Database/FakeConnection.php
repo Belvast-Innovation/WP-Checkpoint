@@ -64,6 +64,13 @@ final class FakeConnection implements Connection {
 	/** @var string */
 	private $charset;
 
+	/**
+	 * Columns whose own bytes (CAST AS BINARY) come back NULL though the value is not.
+	 *
+	 * @var string[]
+	 */
+	public $lost = array();
+
 	public function __construct( string $charset = 'utf8mb4' ) {
 		$this->charset = $charset;
 	}
@@ -120,6 +127,17 @@ final class FakeConnection implements Connection {
 			$out = array();
 			foreach ( $this->table( $m[1] )['columns'] as $c ) {
 				$out[] = array( $c[0], $c[1], 'YES', '', null, isset( $c[2] ) ? $c[2] : '' );
+			}
+			return $out;
+		}
+		if ( 1 === preg_match( '/\ASHOW FULL COLUMNS FROM `(.+)`\z/', $sql, $m ) ) {
+			// Field, Type, Collation, Null, Key, Default, Extra, Privileges, Comment. A text column's collation is
+			// the one given with it (fourth element), else one of the connection's character set.
+			$out = array();
+			foreach ( $this->table( $m[1] )['columns'] as $c ) {
+				$text      = 1 === preg_match( '/\A(?:var)?char|\A(?:tiny|medium|long)?text|\Aenum|\Aset\b/i', $c[1] );
+				$collation = isset( $c[3] ) ? $c[3] : ( $text && '' !== $this->charset ? $this->charset . '_general_ci' : null );
+				$out[]     = array( $c[0], $c[1], $collation, 'YES', '', null, isset( $c[2] ) ? $c[2] : '', '', '' );
 			}
 			return $out;
 		}
@@ -348,6 +366,10 @@ final class FakeConnection implements Connection {
 					$terms[] = array( 'len', $mm[1] );
 				} elseif ( 1 === preg_match( '/\A\(`(.+)`\+0\)\z/', $term, $mm ) ) {
 					$terms[] = array( 'num', $mm[1] ); // A BIT column's bytes as the number they make.
+				} elseif ( 1 === preg_match( '/\ACAST\(`(.+)` AS BINARY\)\z/', $term, $mm ) ) {
+					$terms[] = array( 'bytes', $mm[1] ); // The column's own bytes: what the fake's rows hold.
+				} elseif ( 1 === preg_match( '/\A\(`(.+)` IS NULL\)\z/', $term, $mm ) ) {
+					$terms[] = array( 'null', $mm[1] );
 				} elseif ( 1 === preg_match( '/\A`(.+)`\z/', $term, $mm ) ) {
 					$terms[] = array( 'col', $mm[1] );
 				} else {
@@ -364,6 +386,14 @@ final class FakeConnection implements Connection {
 					throw new \RuntimeException( 'No such column in the fake table: ' . $term[1] );
 				}
 				$value = $row[ $at ];
+				if ( 'null' === $term[0] ) {
+					$projected[] = null === $value ? '1' : '0';
+					continue;
+				}
+				if ( 'bytes' === $term[0] && in_array( $term[1], $this->lost, true ) ) {
+					$projected[] = null; // As the server answers for a function's result larger than max_allowed_packet.
+					continue;
+				}
 				if ( 'num' === $term[0] && null !== $value ) {
 					// Decimal digits, least significant first, times 256 plus the next byte (no extension needed).
 					$digits = array( 0 );
