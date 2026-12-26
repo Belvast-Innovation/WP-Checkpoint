@@ -447,10 +447,11 @@ final class AskStepTest extends WP_UnitTestCase {
 		$seen = array();
 		$this->types->add( new FixtureJobType( 'ask', array( $this->asking_step( $seen, $runs ) ) ) );
 		$this->types->add( new FixtureJobType( 'leaky', array( new ClosureStep( 'leak', static function () use ( $secret ): StepResult {
-			return StepResult::ask( array(), array( array( 'id' => 'x', 'file' => $secret . '.json' ) ), 'leak' );
+			return StepResult::ask( array(), array( array( 'id' => 'x', 'file' => $secret ) ), 'leak' );
 		} ) ) ) );
+		// The secret is the whole value each time: a password that is an ordinary word is not looked for inside a longer one.
 		try {
-			$this->repo->create( 'ask', 0, array(), array( 'exclude' => 'prefix-' . $secret ) );
+			$this->repo->create( 'ask', 0, array(), array( 'exclude' => $secret ) );
 			$this->fail( 'options are checked like a cursor' );
 		} catch ( \InvalidArgumentException $e ) {
 			$this->assertStringContainsString( 'credentials', $e->getMessage() );

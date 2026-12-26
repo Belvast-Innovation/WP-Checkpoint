@@ -33,10 +33,17 @@ defined( 'ABSPATH' ) || exit;
  *
  * The rename cannot be undone: the "confirm" option (a job's lease check)
  * is called right before it, as for any irreversible step. A final file
- * that does not read back as written is removed without asking (its name
- * is this call's alone, and a file of unknown contents must not stay
- * where it may be loaded). A read-back that fails (the file could not be
- * opened) leaves the file: no evidence that it is wrong.
+ * that does not read back as written is removed without asking, when it
+ * is the file this call renamed there (a file of unknown contents must
+ * not stay where it may be loaded). Whether it is that file is told by
+ * the device and inode numbers the temporary file had before the rename:
+ * a fixed name (the maintenance file, a staging root's protection files)
+ * may by then hold the file another run renamed there, which is whole
+ * and not this call's to remove. A file with other numbers, or one whose
+ * numbers cannot be told (lstat() fails or reports no inode), is left.
+ * Known limit: the look and the removal are two calls, and a file renamed
+ * there between them is removed. A read-back that fails (the file could
+ * not be opened) leaves the file: no evidence that it is wrong.
  */
 final class AtomicFile {
 
@@ -75,7 +82,8 @@ final class AtomicFile {
 	 *                                       "at" (tests): function( string $stage ): void at "written" (before the
 	 *                                       rename) and "renamed" (before the read-back), where throwing stands in
 	 *                                       for a process that dies there; "sync" (tests): function( resource ):
-	 *                                       bool in place of sync() (null: none).
+	 *                                       bool in place of sync() (null: none); "identity" (tests): function(
+	 *                                       string $path ): string|null in place of identity().
 	 * @return string The final path.
 	 * @throws \InvalidArgumentException When the name is not a registered file name or the contents are too large.
 	 * @throws AtomicWriteFailed When the file could not be put in place as written.
@@ -136,6 +144,8 @@ final class AtomicFile {
 				throw $e;
 			}
 		}
+		$identity = isset( $options['identity'] ) && is_callable( $options['identity'] ) ? $options['identity'] : array( self::class, 'identity' );
+		$made     = call_user_func( $identity, $temp );
 		if ( ! @rename( $temp, $final ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
 			@unlink( $temp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
 			throw new AtomicWriteFailed( 'The file could not be moved into place.' );
@@ -149,12 +159,31 @@ final class AtomicFile {
 			throw new AtomicWriteFailed( 'The file could not be read back.' );
 		}
 		if ( $back !== $contents ) {
-			// Removed without asking the lease first: the name is random and this call's alone, and a file of unknown
-			// contents must not stay where it may be loaded (a loader probe in mu-plugins).
-			@unlink( $final ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
+			// Removed without asking the lease first, when it is the file this call renamed here: a file of unknown
+			// contents must not stay where it may be loaded (a loader probe in mu-plugins). Another file under this
+			// name was renamed here by another run and is left.
+			if ( null !== $made && call_user_func( $identity, $final ) === $made ) {
+				@unlink( $final ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
+			}
 			throw new AtomicWriteFailed( 'The file did not read back as written.' );
 		}
 		return $final;
+	}
+
+	/**
+	 * What tells one file from another under the same name: the device and inode numbers of the entry itself (a
+	 * link is not followed), which a rename keeps.
+	 *
+	 * @param string $path Path.
+	 * @return string|null Null when they cannot be told (nothing there, lstat() fails, or no inode number is reported).
+	 */
+	public static function identity( string $path ) {
+		clearstatcache( true, $path );
+		$stat = @lstat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a warning would put the path into the error log.
+		if ( ! is_array( $stat ) || ! isset( $stat['dev'], $stat['ino'] ) || 0 === (int) $stat['ino'] ) {
+			return null;
+		}
+		return $stat['dev'] . ':' . $stat['ino'];
 	}
 
 	/**
