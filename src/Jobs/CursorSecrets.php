@@ -19,7 +19,8 @@ defined( 'ABSPATH' ) || exit;
  * How a secret is looked for depends on whether it could be there by chance:
  *
  * - A distinctive secret (distinctive()): at least LONG bytes, or at least MIXED bytes with a byte that is not one
- *   of PLAIN (an upper-case letter, a space, another sign, a non-ASCII byte). Each of its forms is looked for
+ *   of PLAIN (an upper-case letter, a space, another sign, a non-ASCII byte) or with letters and digits together
+ *   (a generated password in lower case). Each of its forms is looked for
  *   anywhere in the encoded text, keys and numbers included, as a part of a longer value too (a URL with the
  *   password in it).
  * - Any other secret of at least MIN_LENGTH bytes (a word such as "data", "password" or "wp-checkpoint", a short
@@ -95,7 +96,14 @@ final class CursorSecrets {
 	 */
 	public static function distinctive( string $secret ): bool {
 		$length = strlen( $secret );
-		return $length >= self::LONG || ( $length >= self::MIXED && strspn( $secret, self::PLAIN ) !== $length );
+		if ( $length >= self::LONG ) {
+			return true;
+		}
+		if ( $length < self::MIXED ) {
+			return false;
+		}
+		// A byte that is not one of PLAIN, or letters and digits together (a generated password in lower case).
+		return strspn( $secret, self::PLAIN ) !== $length || ( strcspn( $secret, '0123456789' ) !== $length && strcspn( $secret, 'abcdefghijklmnopqrstuvwxyz' ) !== $length );
 	}
 
 	/**
@@ -106,7 +114,7 @@ final class CursorSecrets {
 	 * @throws \InvalidArgumentException When it does not decode.
 	 */
 	private static function values( string $json ): array {
-		$decoded = json_decode( $json, true, 512 );
+		$decoded = json_decode( $json, true, 1024 ); // Deeper than either encoder goes (512).
 		if ( null === $decoded && JSON_ERROR_NONE !== json_last_error() ) {
 			throw new \InvalidArgumentException( 'Cursor cannot be encoded.' );
 		}

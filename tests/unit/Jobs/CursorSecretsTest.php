@@ -52,7 +52,7 @@ final class CursorSecretsTest extends TestCase {
 	}
 
 	public function test_a_distinctive_secret_is_found_anywhere_in_every_escaped_form(): void {
-		$secrets = array( 'Ab/cd123', 'x"y12345678', 'back\\slash1', 'pässwörd123', 'pass word', 'abcdefghijklmnop' );
+		$secrets = array( 'Ab/cd123', 'x"y12345678', 'back\\slash1', 'pässwörd123', 'pass word', 'abcdefghijklmnop', 'k3j9x7q2', 'ab.cd-12_x' );
 		foreach ( $secrets as $secret ) {
 			$this->assertTrue( CursorSecrets::distinctive( $secret ), $secret );
 			$this->assertTrue( self::refused( array( 'url' => 'mysql://user:' . $secret . '@host/name' ), $secrets ), 'inside a value: ' . $secret );
@@ -63,7 +63,7 @@ final class CursorSecretsTest extends TestCase {
 		$this->assertTrue( self::refused( array( 'offset' => 1234567890123456 ), array( '1234567890123456' ) ), 'a long secret inside a number' );
 		$this->assertFalse( self::refused( array( 'table' => 'wp_posts', 'offset' => 500 ), $secrets ), 'the control: identifiers pass' );
 		// Where the line is: one byte shorter, or without the byte that sets it apart, only a whole value is compared.
-		foreach ( array( 'Ab/cd12', 'abcdefghijklmno', 'ab.cd-12_x' ) as $secret ) {
+		foreach ( array( 'Ab/cd12', 'k3j9x7q', 'abcdefghijklmno', 'ab.cd-ef_x', '123456789012345' ) as $secret ) {
 			$this->assertFalse( CursorSecrets::distinctive( $secret ), $secret );
 			$this->assertFalse( self::refused( array( 'url' => 'mysql://user:' . $secret . '@host/name' ), array( $secret ) ), 'inside a value: ' . $secret );
 			$this->assertTrue( self::refused( array( 'url' => $secret ), array( $secret ) ), 'the control, a whole value: ' . $secret );
