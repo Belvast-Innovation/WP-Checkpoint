@@ -4,9 +4,12 @@ namespace WPCheckpoint\Tests\Integration;
 
 use WPCheckpoint\Jobs\Budget;
 use WPCheckpoint\Jobs\Job;
+use WPCheckpoint\Jobs\Residue;
+use WPCheckpoint\Jobs\RestorePreflightStep;
 use WPCheckpoint\Jobs\Runner;
 use WPCheckpoint\Jobs\SwapCheckStep;
 use WPCheckpoint\Jobs\SwapStep;
+use WPCheckpoint\Jobs\TempTables;
 use WPCheckpoint\Jobs\TickResult;
 use WPCheckpoint\Plugin;
 use WPCheckpoint\Restore\Maintenance;
@@ -102,6 +105,30 @@ final class SwapTest extends SwapTestCase {
 		$this->assertSame( Job::FAILED, $done->status );
 		$this->assertSame( Job::FAILURE_FINAL, $done->failure_kind, (string) $done->last_error );
 		$this->assertStringContainsString( 'was changed after the import', (string) $done->last_error );
+		$this->assertSame( Job::SITE_UNTOUCHED, $done->site_state );
+		$this->assertSame( $before, $this->site(), 'nothing of the site changed' );
+		$this->assertNotContains( 'entered', $this->seams );
+	}
+
+	public function test_a_table_whose_record_of_the_imported_rows_is_gone_ends_the_job_with_the_site_untouched(): void {
+		global $wpdb;
+		$job    = $this->at_swap();
+		$before = $this->site();
+		$loaded = RestorePreflightStep::load_plan( Residue::work_dir( $job->storage_path, $job->id ) );
+		$ledger = TempTables::ledger( $job->storage_token, $job->id, (string) $loaded['random'] );
+		$number = null;
+		foreach ( $loaded['plan']->tables() as $table ) {
+			if ( $wpdb->prefix . 'swt_keep' === $table['table'] ) {
+				$number = (int) $table['number'];
+			}
+		}
+		$this->assertNotNull( $number, 'the control: the table is one the restore planned' );
+		$this->assertSame( 1, $wpdb->query( $wpdb->prepare( "DELETE FROM `{$ledger}` WHERE n = %d", $number ) ), 'the control: its record was there, and now is not' ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the ledger's own name.
+		$wpdb->query( 'COMMIT' );
+		$done = $this->cli_run( $job );
+		$this->assertSame( Job::FAILED, $done->status );
+		$this->assertSame( Job::FAILURE_FINAL, $done->failure_kind, (string) $done->last_error );
+		$this->assertStringContainsString( 'record of the rows it imported', (string) $done->last_error );
 		$this->assertSame( Job::SITE_UNTOUCHED, $done->site_state );
 		$this->assertSame( $before, $this->site(), 'nothing of the site changed' );
 		$this->assertNotContains( 'entered', $this->seams );
