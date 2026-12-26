@@ -170,7 +170,7 @@ final class TempTableCount {
 		// whole or cut short): the same names the carry writes, from the same function. At the first count of such a
 		// table (before any carry) how many of them the import wrote is recorded, and taken off what is expected.
 		$owned = 0;
-		if ( isset( $this->own[ $table['table'] ] ) && null !== $state ) {
+		if ( isset( $this->own[ $table['table'] ] ) ) {
 			$how = $this->own[ $table['table'] ];
 			if ( ! isset( $this->names[ $table['temporary'] ] ) ) {
 				$this->names[ $table['temporary'] ] = StateCarry::own_names( $db, $table['temporary'], $how['sitemeta'], $how['site'] );

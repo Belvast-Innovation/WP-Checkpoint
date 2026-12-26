@@ -119,13 +119,14 @@ final class SwapCheckStep implements Step {
 	/**
 	 * Whether an entry of the content directory is one of DROP_INS, in any capitals: on a file system that folds
 	 * case "Object-Cache.php" is the live object-cache.php, and the rule is the same on one that does not (there
-	 * such a file of the backup stays in the staging root, and WordPress would not load it).
+	 * such a file of the backup stays in the staging root, and WordPress would not load it). The letters A to Z
+	 * are folded and nothing else, whatever the locale: the final check and the swap must agree on every name.
 	 *
 	 * @param string $name The entry's name.
 	 * @return bool
 	 */
 	public static function is_drop_in( string $name ): bool {
-		return in_array( strtolower( $name ), self::DROP_INS, true );
+		return in_array( strtr( $name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz' ), self::DROP_INS, true );
 	}
 
 	/**
