@@ -86,8 +86,10 @@ final class Uninstaller {
 	 * plugin is still there to be deleted again, and that uninstall removes what this one left. Without this the
 	 * files went and the tables, settings and storage stayed, with nothing left to remove them.
 	 *
-	 * Only that case: each other one that removes nothing is one where running it again soon changes nothing (a
-	 * restore holds the site, the fence cannot be closed), and stopping there would keep the plugin from being deleted.
+	 * Only that case. The other uninstalls that remove nothing return as before, and WordPress deletes the files:
+	 * a restore that holds the site may do so for good, and ending there would keep the plugin from being deleted.
+	 * Two of them could pass on a second try and are left as they were all the same (whether a job holds the site
+	 * could not be read; the fence could not be closed): what they leave is said in PHP's error log only.
 	 *
 	 * @return void
 	 * @throws \Throwable What run() throws.
@@ -112,7 +114,7 @@ final class Uninstaller {
 	 * @return string
 	 */
 	public static function turned_away(): string {
-		return __( 'WP Checkpoint was not deleted, and nothing of it was removed: another uninstall of it is under way (on this site or on one that shares its database), or one stopped less than five minutes ago. Try again in five minutes.', 'wp-checkpoint' );
+		return __( 'WP Checkpoint was not deleted, and its backups, tables and settings were left as they are: another uninstall of it is under way (on this site or on one that shares its database), or one stopped less than five minutes ago. Try again in five minutes.', 'wp-checkpoint' );
 	}
 
 	/**
