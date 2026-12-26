@@ -32,6 +32,11 @@ final class FileScanStep implements Step {
 	const SUMMARY = 'scan.summary.json';
 
 	/**
+	 * The kind of its unit (FileScanner::scan_unit()), for JobContext::may_start_unit().
+	 */
+	const UNIT = 'scan.unit';
+
+	/**
 	 * Every entry the scan found not to be in the backup, by list (Manifest::ENTRY_LISTS), one JSON string of its
 	 * path a line, in the order recorded: the manifest step takes the first of each into files.<list>. Each is written
 	 * and cut back to the checkpoint's length as the index is (the cursor holds each length under the list's name).
@@ -280,6 +285,13 @@ final class FileScanStep implements Step {
 		$since   = 0;
 		try {
 			while ( empty( $state['done'] ) ) {
+				// A unit lists a directory whole, and how long that takes is the directory's: one is started only
+				// while the time left covers the slowest so far (the tick's first always goes).
+				if ( ! $context->may_start_unit( self::UNIT ) ) {
+					self::flush( $handle, $handles );
+					return StepResult::progress( $cursor, $this->percent( $state ), $this->message( $state ) );
+				}
+				$started = $context->elapsed();
 				$written = 0;
 				$state   = $scanner->scan_unit(
 					$state,
@@ -295,6 +307,7 @@ final class FileScanStep implements Step {
 						$written += $bytes;
 					}
 				);
+				$context->unit_took( self::UNIT, $context->elapsed() - $started );
 				$length += $written;
 				$since  += $written;
 				foreach ( $listed as $list => $bytes ) {

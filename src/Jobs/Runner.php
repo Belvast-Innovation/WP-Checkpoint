@@ -211,6 +211,13 @@ final class Runner {
 	private $probe;
 
 	/**
+	 * The budget when none is given and this process is WP-CLI: function( int $memory_at_start ): Budget.
+	 *
+	 * @var callable
+	 */
+	private $own;
+
+	/**
 	 * The units of the tick under way (TickUnits) and the job it is for: kept with the job's cursor by persist()
 	 * (UNITS_KEY), so the next tick judges by what this one measured.
 	 *
@@ -229,7 +236,7 @@ final class Runner {
 	 * @param RunnerRepository     $repository Repository.
 	 * @param JobTypes             $types      Job types.
 	 * @param Redactor             $redactor   Redactor.
-	 * @param array<string, mixed> $options    clock (callable: float), memory (callable: int), budget (Budget|callable), lease (int), memory_limit (int bytes), paths (placeholder => path), cli (bool: whether this process is WP-CLI; by default whether WP_CLI is defined and true), clean (callable: string => string; by default the plugin's JobPresenter::clean()), texts (RunnerTexts; by default translated), encode (callable: mixed => string, which throws for a value it cannot hold; by default PlainJson::encode()), hr_to_bytes (callable: string => int, how memory_limit is read when it is not given; by default wp_convert_hr_to_bytes()), web (bool: a run made without WordPress, see $web; by default false), on_left (callable: Job|null, string => void).
+	 * @param array<string, mixed> $options    clock (callable: float), memory (callable: int), budget (Budget|callable), lease (int), memory_limit (int bytes), paths (placeholder => path), cli (bool: whether this process is WP-CLI; by default whether WP_CLI is defined and true), clean (callable: string => string; by default the plugin's JobPresenter::clean()), texts (RunnerTexts; by default translated), encode (callable: mixed => string, which throws for a value it cannot hold; by default PlainJson::encode()), hr_to_bytes (callable: string => int, how memory_limit is read when it is not given; by default wp_convert_hr_to_bytes()), web (bool: a run made without WordPress, see $web; by default false), probe (callable: int => Budget, the budget when none is given; by default from the probed runtime), own (callable: int => Budget, the same when this process is WP-CLI; by default Budget::of_process()), on_left (callable: Job|null, string => void).
 	 */
 	public function __construct( RunnerRepository $repository, JobTypes $types, Redactor $redactor, array $options = array() ) {
 		$this->cli        = isset( $options['cli'] ) ? (bool) $options['cli'] : ( defined( 'WP_CLI' ) && constant( 'WP_CLI' ) );
@@ -260,6 +267,7 @@ final class Runner {
 		$this->php_log = isset( $options['php_log'] ) && is_callable( $options['php_log'] ) ? $options['php_log'] : array( self::class, 'to_php_log' );
 		$this->mask    = isset( $options['mask'] ) && is_callable( $options['mask'] ) ? $options['mask'] : array( TextMask::class, 'for_installation' );
 		$this->probe   = isset( $options['probe'] ) && is_callable( $options['probe'] ) ? $options['probe'] : array( self::class, 'probed_budget' );
+		$this->own     = isset( $options['own'] ) && is_callable( $options['own'] ) ? $options['own'] : array( Budget::class, 'of_process' );
 		$this->texts   = isset( $options['texts'] ) && $options['texts'] instanceof RunnerTexts ? $options['texts'] : new RunnerTexts();
 		$this->encode  = isset( $options['encode'] ) && is_callable( $options['encode'] ) ? $options['encode'] : array( PlainJson::class, 'encode' );
 		$this->web     = ! empty( $options['web'] );
@@ -926,6 +934,11 @@ final class Runner {
 			if ( $budget instanceof Budget ) {
 				return $budget;
 			}
+		}
+		// The probe describes a request to the web server. A WP-CLI process has limits of its own, and its usage is
+		// taken from those, not from the web server's.
+		if ( $this->cli ) {
+			return call_user_func( $this->own, $memory_at_start );
 		}
 		return call_user_func( $this->probe, $memory_at_start );
 	}

@@ -262,7 +262,7 @@ final class UninstallFenceTest extends SwapTestCase {
 		Schema::ensure( true );
 		$this->assertSame( UninstallFence::OPEN, UninstallFence::row()['state'], 'an uninstall that did not finish: opened again' );
 		$log = Plugin::instance()->directories()->base() . '/logs/storage.log';
-		$this->assertStringContainsString( 'The uninstall fence was closed for more than an hour', (string) file_get_contents( $log ) );
+		$this->assertStringContainsString( 'The uninstall fence was closed for more than five minutes without a heartbeat', (string) file_get_contents( $log ) );
 	}
 
 	public function test_the_log_says_only_what_was_left(): void {
@@ -357,12 +357,20 @@ final class UninstallFenceTest extends SwapTestCase {
 			$this->assertStringContainsString( 'while it was being uninstalled on a site that shares this database', $log );
 			$this->assertSame( Job::RUNNING, Plugin::instance()->jobs()->find( $job->id )->status, 'nothing cancelled' );
 			$this->assertSame( UninstallFence::CLOSED, UninstallFence::row()['state'], 'not opened under the other uninstall' );
-			// Closed for more than an hour (an uninstall that did not finish): opened first, then this one closes it.
+			// Its last beat four minutes ago, several of the longest time between two: still taken for alive.
 			global $wpdb;
-			$wpdb->update( UninstallFence::name(), array( 'closed_at' => time() - UninstallFence::STALE_SECONDS - 60 ), array( 'id' => UninstallFence::ROW ) );
+			$wpdb->update( UninstallFence::name(), array( 'closed_at' => time() - 240 ), array( 'id' => UninstallFence::ROW ) );
+			$wpdb->query( 'COMMIT' );
+			$log = $this->logged( array( Uninstaller::class, 'run' ) );
+			$this->assertSame( array( UninstallFence::DONE, UninstallFence::HELD, UninstallFence::HELD ), $found );
+			$this->assertStringContainsString( 'less than five minutes ago', $log );
+			$this->assertSame( UninstallFence::CLOSED, UninstallFence::row()['state'] );
+			// Six minutes ago (an uninstall that did not finish, run again by an administrator who waited that long, not
+			// an hour): opened first, then this one closes it.
+			$wpdb->update( UninstallFence::name(), array( 'closed_at' => time() - 360 ), array( 'id' => UninstallFence::ROW ) );
 			$wpdb->query( 'COMMIT' );
 			$this->logged( array( Uninstaller::class, 'run' ) );
-			$this->assertSame( array( UninstallFence::DONE, UninstallFence::HELD, UninstallFence::DONE ), $found );
+			$this->assertSame( array( UninstallFence::DONE, UninstallFence::HELD, UninstallFence::HELD, UninstallFence::DONE ), $found );
 			$this->assertSame( UninstallFence::OPEN, UninstallFence::row()['state'], 'and opens it again when it is done' );
 		} finally {
 			$this->seam( null );
@@ -497,7 +505,7 @@ final class UninstallFenceTest extends SwapTestCase {
 		$this->seam(
 			static function ( string $point ) use ( &$checks, &$healed, &$after, $wpdb ): void {
 				if ( 'check' === $point && 3 === ++$checks ) {
-					// Before the read for the staging step, its last beat more than an hour ago: an uninstall that runs
+					// Before the read for the staging step, its last beat longer ago than a fence is left closed: an uninstall that runs
 					// that long.
 					$wpdb->update( UninstallFence::name(), array( 'closed_at' => time() - UninstallFence::STALE_SECONDS - 60 ), array( 'id' => UninstallFence::ROW ) );
 				}
@@ -715,7 +723,7 @@ final class UninstallFenceTest extends SwapTestCase {
 		$this->assertContains( 'unit:cancel', $events, 'the control: the first step ran' );
 		$this->assertNotContains( 'unit:staging', $events, 'the next step did not' );
 		$this->assertStringContainsString( 'or the database refused the heartbeat', $log );
-		$this->assertSame( UninstallFence::OPEN, UninstallFence::row()['state'], 'its own fence opened again, not left closed for an hour' );
+		$this->assertSame( UninstallFence::OPEN, UninstallFence::row()['state'], 'its own fence opened again, not left closed until it is healed' );
 		$this->assertTrue( Schema::table_exists() );
 	}
 

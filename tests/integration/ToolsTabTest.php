@@ -120,4 +120,66 @@ final class ToolsTabTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'location ~*', $notices, 'other tabs still show the banner' );
 		unset( $_SERVER['SERVER_SOFTWARE'] );
 	}
+
+	public function test_a_directory_under_the_web_tree_that_was_never_checked_says_so_with_the_rule_and_makes_no_request(): void {
+		$requests = 0;
+		remove_all_filters( 'pre_http_request' );
+		add_filter( 'pre_http_request', static function () use ( &$requests ) {
+			++$requests;
+			return new WP_Error( 'blocked', 'no network in tests' );
+		} );
+		$_SERVER['SERVER_SOFTWARE'] = 'nginx/1.25';
+		try {
+			$dirs  = new Directories( array( 'is_web_request' => false, 'document_root' => '' ) );
+			$state = $dirs->state();
+			$this->assertSame( array(), $state['verification'], 'a directory just chosen: no check was made' );
+			$this->assertTrue( Protection::unchecked( $state ) );
+
+			set_current_screen( 'toplevel_page_wp-checkpoint' );
+			$_GET['tab'] = 'backups';
+			$notices     = ( new Notices( $dirs ) )->notices();
+			$this->assertArrayHasKey( 'unchecked', $notices );
+			$this->assertTrue( $notices['unchecked']['dismissible'] );
+			$this->assertStringContainsString( 'location ~*', $notices['unchecked']['extra'] );
+			$this->assertStringContainsString( 'tab=tools', $notices['unchecked']['link'][0] );
+			ob_start();
+			( new Notices( $dirs ) )->render();
+			$html = (string) ob_get_clean();
+			$this->assertStringContainsString( 'has not checked yet', $html );
+			$this->assertSame( 1, substr_count( $html, 'location ~*' ) );
+
+			// On the Tools tab the rule is shown once, by the tab.
+			$_GET['tab'] = 'tools';
+			ob_start();
+			( new Notices( $dirs ) )->render();
+			$this->assertStringNotContainsString( 'location ~*', (string) ob_get_clean() );
+			$this->assertSame( 0, $requests, 'saying so asked nothing of the web server' );
+			$html = $this->render( $dirs ); // The tab's own environment checks may ask (its loopback check).
+			$this->assertSame( 1, substr_count( $html, 'location ~*' ) );
+
+			// The observation works: the check itself is a request, and after it the notice is the check's own.
+			$before = $requests;
+			$this->assertSame( Protection::STATUS_UNVERIFIED, $dirs->verify_protection()['status'] );
+			$this->assertGreaterThan( $before, $requests );
+			$after = new Directories( array( 'is_web_request' => false, 'document_root' => '' ) );
+			$this->assertFalse( Protection::unchecked( $after->state() ) );
+			$this->assertArrayNotHasKey( 'unchecked', ( new Notices( $after ) )->notices() );
+			$this->assertArrayHasKey( 'unverified', ( new Notices( $after ) )->notices() );
+		} finally {
+			unset( $_SERVER['SERVER_SOFTWARE'] );
+		}
+	}
+
+	public function test_a_directory_that_is_not_under_the_web_tree_or_was_checked_is_not_unchecked(): void {
+		$dirs  = new Directories( array( 'is_web_request' => false, 'document_root' => '' ) );
+		$state = $dirs->state();
+		$this->assertTrue( Protection::unchecked( $state ), 'the control: this one is' );
+		foreach ( array( Protection::STATUS_PROTECTED, Protection::STATUS_EXPOSED, Protection::STATUS_UNVERIFIED, Protection::STATUS_NOT_APPLICABLE ) as $status ) {
+			$this->assertFalse( Protection::unchecked( array( 'verification' => array( 'status' => $status ) ) + $state ), $status );
+		}
+		$this->assertTrue( Protection::unchecked( array( 'verification' => array( 'status' => 'something else' ) ) + $state ), 'a status that is none of the four is no check' );
+		$this->assertFalse( Protection::unchecked( array( 'path' => sys_get_temp_dir() ) + $state ), 'outside the web tree' );
+		$this->assertFalse( Protection::unchecked( array( 'path' => '' ) + $state ) );
+		$this->assertFalse( Protection::unchecked( array( 'source' => 'elsewhere' ) + $state ) );
+	}
 }

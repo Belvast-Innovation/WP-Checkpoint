@@ -166,6 +166,26 @@ final class SwapRules {
 	}
 
 	/**
+	 * Whether the table under an entry's final name is seen to be the site's own, the one that was there before the
+	 * swap: a table of the backup's, when the restored copy is under its staging name next to it (not swapped in, or
+	 * put back); a live table only moved aside, when it is there and nothing is under its moved-aside name. Anything
+	 * else is not evidence (table_back() leaves a table alone that may be either).
+	 *
+	 * @param array{kind: string, live: string, stage: string, old: string, had_live: bool} $entry Entry.
+	 * @param array<string, bool>                                                           $there Name => true.
+	 * @return bool
+	 */
+	public static function own_in_place( array $entry, array $there ): bool {
+		if ( ! isset( $there[ $entry['live'] ] ) ) {
+			return false;
+		}
+		if ( SwapPlan::MOVE === $entry['kind'] ) {
+			return ! isset( $there[ $entry['old'] ] );
+		}
+		return '' !== (string) $entry['stage'] && isset( $there[ $entry['stage'] ] );
+	}
+
+	/**
 	 * The renames that put a table entry back, in one statement (none: nothing to do).
 	 *
 	 * A table of the backup: the restored table under F goes back to T and the old one comes back to F (with a live
