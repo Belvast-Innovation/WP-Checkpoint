@@ -16,6 +16,19 @@ Backup, migration and safe updates. Restores are always free, every change can b
 
 == Frequently Asked Questions ==
 
+= Does WP Checkpoint send anything to another server? =
+
+No. WP Checkpoint sends no request to any server but the site it runs on, has no telemetry, and loads nothing from elsewhere. Anything that would contact an outside service is off until you turn it on.
+
+It does send requests to your own site, at the site's public address, so they may pass through your CDN, proxy or firewall and appear in your access log:
+
+* to keep a backup or a restore going after you close the page that started it (a short request after each stretch of the job's work, only while a job is unfinished);
+* to learn what a request on your server is allowed (memory, time) and whether the site can reach itself: when you open the Tools tab and no result from the last 12 hours is kept, and when you press "Re-check";
+* to check that the storage directory cannot be downloaded from the web, when you press "Re-verify directory protection";
+* at the end of a restore, to check that the restored site answers, at the address the site had before the restore.
+
+With no unfinished job and nobody using its pages, WP Checkpoint sends nothing.
+
 = Does WP Checkpoint change how plugins are updated automatically? =
 
 Only its own automatic update, and only while a restore is in progress. WP Checkpoint uses the `auto_update_plugin` filter for itself alone: while a restore is queued, running or paused, or has failed and its work files have not been cleaned up yet (they are kept for 7 days, for a retry, and removed at WP Checkpoint's next housekeeping after that: when a job runs or its admin page is opened), it answers "do not update"; at any other time it passes WordPress's decision through unchanged. A restore puts the running copy of WP Checkpoint into the restored site, and an update in the middle would leave the plugin a different version partway through the restore. If WP Checkpoint cannot read its own job table, it cannot rule out a restore in progress, so it holds the update then too, and says so on its admin page. Other plugins, themes and WordPress itself are never affected, and a manual update is not blocked.

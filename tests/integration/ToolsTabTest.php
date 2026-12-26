@@ -70,6 +70,29 @@ final class ToolsTabTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'data-wpcheckpoint-copy="wpcheckpoint-report"', $html );
 	}
 
+	public function test_the_page_says_what_it_sends_and_sends_it_to_this_site_only_while_no_result_is_kept(): void {
+		$asked = array();
+		add_filter(
+			'pre_http_request',
+			static function ( $pre, $args, $url ) use ( &$asked ) {
+				$asked[] = (string) $url;
+				return $pre;
+			},
+			5,
+			3
+		);
+
+		$html = $this->render();
+		$this->assertStringContainsString( 'this site sends a request to its own address: when this page is opened and no result from the last 12 hours is kept', $html );
+		$this->assertStringContainsString( 'WP Checkpoint sends no request to any other server.', $html );
+		// The control for what follows: the request of the first rendering was seen, and it went to this site.
+		$this->assertCount( 1, $asked, 'one request, with no result kept' );
+		$this->assertSame( wp_parse_url( home_url(), PHP_URL_HOST ), wp_parse_url( $asked[0], PHP_URL_HOST ) );
+
+		$this->render();
+		$this->assertCount( 1, $asked, 'none while the result is kept' );
+	}
+
 	public function test_report_textarea_is_escaped(): void {
 		add_filter( 'pre_option_blogname', static function () {
 			return '</textarea><script>alert(1)</script>';
