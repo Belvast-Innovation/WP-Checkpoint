@@ -117,6 +117,18 @@ final class SwapCheckStep implements Step {
 	const DROP_INS = array( 'advanced-cache.php', 'db.php', 'object-cache.php', 'fatal-error-handler.php', 'sunrise.php', 'maintenance.php', 'db-error.php' );
 
 	/**
+	 * Whether an entry of the content directory is one of DROP_INS, in any capitals: on a file system that folds
+	 * case "Object-Cache.php" is the live object-cache.php, and the rule is the same on one that does not (there
+	 * such a file of the backup stays in the staging root, and WordPress would not load it).
+	 *
+	 * @param string $name The entry's name.
+	 * @return bool
+	 */
+	public static function is_drop_in( string $name ): bool {
+		return in_array( strtolower( $name ), self::DROP_INS, true );
+	}
+
+	/**
 	 * Sizes (tests may make them small): "rows" rows counted per unit, "lines" index lines per unit, "bytes"
 	 * bytes hashed per unit, "tables" live tables listed per unit, "batch" plan entries per statement,
 	 * "batch_bytes" bytes of names per statement.
@@ -978,7 +990,7 @@ final class SwapCheckStep implements Step {
 			}
 			sort( $names, SORT_STRING );
 			foreach ( $names as $name ) {
-				if ( '.' === $name || '..' === $name || in_array( $name, self::DROP_INS, true ) ) {
+				if ( '.' === $name || '..' === $name || self::is_drop_in( (string) $name ) ) {
 					continue;
 				}
 				$out[] = self::dir_entry( $layout->live_dir( StagingLayout::OTHER ) . '/' . $name, $stage . '/' . $name, $layout->root( StagingLayout::OTHER ) . '/old/' . StagingLayout::OTHER . '/' . $name );

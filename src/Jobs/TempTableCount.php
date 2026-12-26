@@ -141,7 +141,12 @@ final class TempTableCount {
 		while ( (int) $cursor['i'] < $total ) {
 			$table = $tables[ (int) $cursor['i'] ];
 			$state = $this->ledger->get( (int) $table['number'] );
-			if ( null !== $state && $state['transactional'] === $want ) {
+			if ( null === $state ) {
+				// The import ends only with a record of every planned table (DatabaseImportStep::finish()): one that
+				// is not there now was removed since, and a table without it would pass uncounted.
+				throw new WorkLost( sprintf( 'The restore\'s record of the rows it imported into the table %s is no longer there: it was changed after the import. Start the restore again.', $table['table'] ) );
+			}
+			if ( $state['transactional'] === $want ) {
 				break;
 			}
 			++$cursor['i'];

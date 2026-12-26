@@ -1181,7 +1181,7 @@ final class RestoreFilesPreflightStep implements Step {
 		}
 		if ( StagingLayout::OTHER === $map['group'] ) {
 			$top = explode( '/', $map['relative'] )[0];
-			if ( ! isset( $tops[ $top ] ) || in_array( $top, SwapCheckStep::DROP_INS, true ) ) {
+			if ( ! isset( $tops[ $top ] ) || SwapCheckStep::is_drop_in( $top ) ) {
 				return null;
 			}
 		}

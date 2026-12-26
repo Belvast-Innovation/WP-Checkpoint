@@ -21,9 +21,10 @@ defined( 'ABSPATH' ) || exit;
  * - enter, dirs, carry: roll back, as interrupted.
  * - rename: roll back; as interrupted, or as abandoned when every rename went through (the run decides, from what
  *   is there: such a swap is not committed until it is recorded).
- * - committed, post cache or verify (no verdict yet): reverse, as abandoned.
- * - committed, post forget: a failed verdict reverses (reversed); one that could not tell reverses when the policy
- *   says undo (undone); a passed one, or one that could not tell with keep or ask, is left.
+ * - committed, post cache, or verify with no verdict recorded yet: reverse, as abandoned.
+ * - committed, post verify with a verdict recorded, or forget: a failed verdict reverses (reversed); one that could
+ *   not tell reverses when the policy says undo (undone); a passed one, or one that could not tell with keep or ask,
+ *   is left. So is a recorded verdict that is none of the three.
  * - rollback with interrupted, incomplete, stopped, busy or abandoned; reverse with reversed, abandoned or undone:
  *   go on putting back.
  * - restored or reverted with any of those reasons: only the end.
@@ -71,11 +72,13 @@ final class RollbackEligibility {
 				return array( self::ROLL_BACK, '' );
 			case 'committed':
 				$post = is_string( $cursor['post'] ?? null ) ? $cursor['post'] : '';
-				if ( 'cache' === $post || 'verify' === $post ) {
+				// The check records its verdict in a checkpoint of its own, with "verify" still the stage: from that
+				// checkpoint on the verdict decides, as it does at "forget".
+				$verdict = is_string( $cursor['verdict'] ?? null ) ? $cursor['verdict'] : '';
+				if ( 'cache' === $post || ( 'verify' === $post && ! isset( $cursor['verdict'] ) ) ) {
 					return array( self::REVERSE, SwapStep::ABANDONED );
 				}
-				if ( 'forget' === $post ) {
-					$verdict = is_string( $cursor['verdict'] ?? null ) ? $cursor['verdict'] : '';
+				if ( 'forget' === $post || 'verify' === $post ) {
 					if ( SiteCheck::FAILED === $verdict ) {
 						return array( self::REVERSE, SwapStep::REVERSED );
 					}
