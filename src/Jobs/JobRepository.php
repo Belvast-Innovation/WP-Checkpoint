@@ -3492,7 +3492,9 @@ final class JobRepository implements RunnerRepository {
 	 * the cursor is compared in its JSON encoding where slashes, quotes and
 	 * non-ASCII characters are escaped. DB_USER is left out: it is not a
 	 * credential and is often a plain word that legitimately occurs in a
-	 * cursor (a site or table name); Redactor still masks it in logs.
+	 * cursor (a site or table name); Redactor still masks it in logs. A
+	 * secret that is itself a plain word is compared with whole values only
+	 * (CursorSecrets says where the line is and what goes unseen).
 	 *
 	 * @param array<mixed>  $cursor  Cursor, options, questions or answers.
 	 * @param string[]|null $secrets Secrets to check (tests); the installation's when null.
