@@ -73,12 +73,57 @@ final class Uninstaller {
 	}
 
 	/**
-	 * Run the uninstall routine.
+	 * What run() answers when another uninstall held the fence: nothing was removed, and one run again once that
+	 * uninstall is over (or five minutes after its last heartbeat) removes what this one would have.
+	 *
+	 * @var string
+	 */
+	const TURNED_AWAY = 'turned-away';
+
+	/**
+	 * The uninstall as WordPress runs it (uninstall.php, included by uninstall_plugin() before the plugin's files are
+	 * deleted). One turned away by the fence ends the request with what to do: WordPress then deletes nothing, so the
+	 * plugin is still there to be deleted again, and that uninstall removes what this one left. Without this the
+	 * files went and the tables, settings and storage stayed, with nothing left to remove them.
+	 *
+	 * Only that case. The other uninstalls that remove nothing return as before, and WordPress deletes the files:
+	 * a restore that holds the site may do so for good, and ending there would keep the plugin from being deleted.
+	 * Two of them could pass on a second try and are left as they were all the same (whether a job holds the site
+	 * could not be read; the fence could not be closed): what they leave is said in PHP's error log only.
 	 *
 	 * @return void
+	 * @throws \Throwable What run() throws.
+	 */
+	public static function from_wordpress(): void {
+		if ( self::TURNED_AWAY !== self::run() ) {
+			return;
+		}
+		wp_die(
+			esc_html( self::turned_away() ),
+			esc_html__( 'WP Checkpoint was not deleted', 'wp-checkpoint' ),
+			array(
+				'response'  => 409,
+				'back_link' => true,
+			)
+		);
+	}
+
+	/**
+	 * What an uninstall turned away by the fence says to the one who asked for it.
+	 *
+	 * @return string
+	 */
+	public static function turned_away(): string {
+		return __( 'WP Checkpoint was not deleted, and its backups, tables and settings were left as they are: another uninstall of it is under way (on this site or on one that shares its database), or one stopped less than five minutes ago. Try again in five minutes.', 'wp-checkpoint' );
+	}
+
+	/**
+	 * Run the uninstall routine.
+	 *
+	 * @return string TURNED_AWAY when another uninstall held the fence and nothing was removed; '' otherwise.
 	 * @throws \Throwable What a step that removes something threw, once a fence this uninstall closed is open again.
 	 */
-	public static function run(): void {
+	public static function run(): string {
 		self::clear_transient_state();
 		self::at( 'check' );
 		$held = self::holding();
@@ -88,7 +133,7 @@ final class Uninstaller {
 			// tables, job row and storage stay, whatever the user chose; the reason is logged. A count that cannot be
 			// read keeps them too.
 			error_log( self::held_back( $held ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
-			return;
+			return '';
 		}
 		// The fence first (UninstallFence): from here no swap enters the site. Its close waits for one entering now,
 		// and the read after it sees that one; a schema older than the fence has no swap that could use it. A fence
@@ -97,7 +142,7 @@ final class Uninstaller {
 			// The table is there without the columns of schema version 13 (the database refused to add them, or they
 			// cannot be read): it cannot be closed with an owner.
 			error_log( 'WP Checkpoint was uninstalled, but its uninstall fence table lacks columns this version adds and the database did not let them be added (or they could not be read); nothing was removed. Make sure the database user may alter WP Checkpoint\'s tables, then uninstall it again.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
-			return;
+			return '';
 		}
 		UninstallFence::heal();
 		$run   = bin2hex( random_bytes( 16 ) ); // This uninstall's own mark on the fence (closed_by).
@@ -105,13 +150,14 @@ final class Uninstaller {
 		self::at( 'closed:' . $fence );
 		if ( UninstallFence::FAILED === $fence ) {
 			error_log( 'WP Checkpoint was uninstalled, but the fence that keeps a restore from starting to change the site meanwhile could not be closed; nothing was removed. Reinstall WP Checkpoint and uninstall it again.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
-			return;
+			return '';
 		}
 		if ( UninstallFence::HELD === $fence ) {
 			// Another uninstall, on a site sharing this database, holds the fence and opens it when it is done: what
-			// this one removed after that would have nothing but the reads in between.
-			error_log( 'WP Checkpoint was uninstalled while it was being uninstalled on a site that shares this database (or such an uninstall stopped less than five minutes ago); nothing was removed. Reinstall WP Checkpoint and uninstall it again once that is over.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
-			return;
+			// this one removed after that would have nothing but the reads in between. The caller is told, so that
+			// the one WordPress runs can keep the plugin there to be uninstalled again (from_wordpress()).
+			error_log( 'WP Checkpoint was to be uninstalled while it was being uninstalled on a site that shares this database (or such an uninstall stopped less than five minutes ago); nothing was removed. Uninstall it again once that is over.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- uninstall has no screen to say it on.
+			return self::TURNED_AWAY;
 		}
 		// Beaten and opened again only by the uninstall that closed it ('': no fence, a schema older than it).
 		$by = UninstallFence::DONE === $fence ? $run : '';
@@ -125,6 +171,7 @@ final class Uninstaller {
 			}
 			throw $e;
 		}
+		return '';
 	}
 
 	/**

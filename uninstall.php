@@ -26,4 +26,4 @@ spl_autoload_register(
 	}
 );
 
-WPCheckpoint\Support\Uninstaller::run();
+WPCheckpoint\Support\Uninstaller::from_wordpress();

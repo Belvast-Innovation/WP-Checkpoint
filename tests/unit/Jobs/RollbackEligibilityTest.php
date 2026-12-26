@@ -40,15 +40,21 @@ final class RollbackEligibilityTest extends TestCase {
 			array( 'rename', static function ( array $c ): bool {
 				return 'rename' === ( $c['phase'] ?? '' );
 			}, array( E::ROLL_BACK, '' ) ),
-			array( 'committed, cache or verify', static function ( array $c ): bool {
-				return 'committed' === ( $c['phase'] ?? '' ) && in_array( $c['post'] ?? '', array( 'cache', 'verify' ), true );
+			array( 'committed, cache', static function ( array $c ): bool {
+				return 'committed' === ( $c['phase'] ?? '' ) && 'cache' === ( $c['post'] ?? '' );
 			}, array( E::REVERSE, SwapStep::ABANDONED ) ),
-			array( 'committed, forget, failed', static function ( array $c ): bool {
-				return 'committed' === ( $c['phase'] ?? '' ) && 'forget' === ( $c['post'] ?? '' ) && SiteCheck::FAILED === ( $c['verdict'] ?? '' );
+			array( 'committed, verify, no verdict recorded', static function ( array $c ): bool {
+				return 'committed' === ( $c['phase'] ?? '' ) && 'verify' === ( $c['post'] ?? '' ) && ! isset( $c['verdict'] );
+			}, array( E::REVERSE, SwapStep::ABANDONED ) ),
+			array( 'committed, verify with a verdict or forget, failed', static function ( array $c ): bool {
+				return 'committed' === ( $c['phase'] ?? '' ) && in_array( $c['post'] ?? '', array( 'verify', 'forget' ), true ) && SiteCheck::FAILED === ( $c['verdict'] ?? '' );
 			}, array( E::REVERSE, SwapStep::REVERSED ) ),
-			array( 'committed, forget, unknown, undo', static function ( array $c, string $p ): bool {
-				return 'committed' === ( $c['phase'] ?? '' ) && 'forget' === ( $c['post'] ?? '' ) && SiteCheck::UNKNOWN === ( $c['verdict'] ?? '' ) && RestoreJob::UNDO === $p;
+			array( 'committed, verify with a verdict or forget, unknown, undo', static function ( array $c, string $p ): bool {
+				return 'committed' === ( $c['phase'] ?? '' ) && in_array( $c['post'] ?? '', array( 'verify', 'forget' ), true ) && SiteCheck::UNKNOWN === ( $c['verdict'] ?? '' ) && RestoreJob::UNDO === $p;
 			}, array( E::REVERSE, SwapStep::UNDONE ) ),
+			array( 'committed, verify, passed: the check recorded it and the run ended before the next stage', static function ( array $c ): bool {
+				return 'committed' === ( $c['phase'] ?? '' ) && 'verify' === ( $c['post'] ?? '' ) && SiteCheck::PASSED === ( $c['verdict'] ?? '' );
+			}, array( E::LEAVE, '' ) ),
 			array( 'rollback, a reason of a forward failure', static function ( array $c ) use ( $back ): bool {
 				return 'rollback' === ( $c['phase'] ?? '' ) && in_array( $c['reason'] ?? '', $back, true );
 			}, array( E::GO_ON, '' ) ),

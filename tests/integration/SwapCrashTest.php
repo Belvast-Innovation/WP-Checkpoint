@@ -744,6 +744,37 @@ final class SwapCrashTest extends SwapTestCase {
 		$this->assertSame( $before, $this->site() );
 	}
 
+	public function test_a_plan_entry_for_a_drop_in_spelled_in_other_capitals_stops_the_swap_before_it_starts(): void {
+		global $wpdb;
+		$job    = $this->at_swap();
+		$before = $this->site();
+		$entry  = null;
+		foreach ( $this->plan_of( $job )['dirs'] as $dir ) {
+			if ( false !== strpos( $dir['stage'], '/other-content/' ) ) {
+				$entry = $dir;
+			}
+		}
+		$this->assertNotNull( $entry, 'the control: the plan has an entry of other content' );
+		// The entry the check would build for a staged copy of that name, were it not a drop-in: the same three
+		// paths with the name changed.
+		$cut    = strlen( basename( $entry['stage'] ) );
+		$forged = array();
+		foreach ( array( 'live', 'stage', 'old' ) as $column ) {
+			$this->assertSame( basename( $entry['stage'] ), basename( $entry[ $column ] ), 'the control: each path ends in the name' );
+			$forged[ $column ] = substr( $entry[ $column ], 0, -$cut ) . 'Object-Cache.php';
+		}
+		$this->assertSame( '', \WPCheckpoint\Restore\SwapRules::invalid( $forged + $entry, $job->storage_token, $job->id ), 'the control: the shape alone lets it through' );
+		$table = $wpdb->base_prefix . \WPCheckpoint\Restore\SwapPlan::TABLE;
+		$wpdb->query( $wpdb->prepare( "UPDATE `{$table}` SET live = %s, stage = %s, old = %s WHERE job_id = %d AND seq = %d", $forged['live'], $forged['stage'], $forged['old'], $job->id, $entry['seq'] ) );
+		$wpdb->query( 'COMMIT' );
+		$done = $this->cli_run( $job );
+		$this->assertSame( Job::FAILED, $done->status );
+		$this->assertStringContainsString( 'a directory entry the final check does not write', (string) $done->last_error );
+		$this->assertSame( SwapCheckStep::ID, $done->cursor[ JobRepository::RETRY_FROM_KEY ] ?? null );
+		$this->assertNotContains( 'entered', $this->seams );
+		$this->assertSame( $before, $this->site() );
+	}
+
 	/**
 	 * @dataProvider site_columns
 	 */
