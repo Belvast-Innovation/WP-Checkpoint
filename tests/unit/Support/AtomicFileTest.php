@@ -151,6 +151,44 @@ final class AtomicFileTest extends TestCase {
 		$this->assertSame( array(), $this->names(), 'nothing of unknown contents is left where it may be loaded' );
 	}
 
+	public function test_a_file_another_run_renamed_onto_the_name_meanwhile_is_left(): void {
+		$dir   = $this->dir;
+		$final = $this->dir . '/' . self::NAME;
+		// How the name comes to hold other contents after this call's rename: 'renamed' is another run's whole
+		// file renamed there, 'rewritten' is this call's own file written through.
+		foreach ( array( 'rewritten', 'renamed' ) as $how ) {
+			try {
+				AtomicFile::write(
+					$this->dir,
+					self::NAME,
+					'<?php // mine',
+					array(
+						'at' => static function ( string $stage ) use ( $dir, $final, $how ): void {
+							if ( 'renamed' !== $stage ) {
+								return;
+							}
+							if ( 'rewritten' === $how ) {
+								file_put_contents( $final, '<?php // changed' );
+								return;
+							}
+							file_put_contents( $dir . '/another-run', '<?php // theirs' );
+							rename( $dir . '/another-run', $final );
+						},
+					)
+				);
+				$this->fail( 'accepted: ' . $how );
+			} catch ( AtomicWriteFailed $e ) {
+				$this->assertSame( 'The file did not read back as written.', $e->getMessage(), $how );
+			}
+			if ( 'rewritten' === $how ) {
+				$this->assertSame( array(), $this->names(), 'the control: the file this call put there is removed' );
+				continue;
+			}
+			$this->assertSame( array( self::NAME ), $this->names(), 'the other run\'s file is still there, and nothing else' );
+			$this->assertSame( '<?php // theirs', file_get_contents( $final ), 'as the other run wrote it' );
+		}
+	}
+
 	public function test_a_file_that_cannot_be_moved_into_place_leaves_no_temporary_file(): void {
 		mkdir( $this->dir . '/' . self::NAME ); // A directory in the way.
 		try {
