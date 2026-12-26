@@ -68,7 +68,9 @@ final class ClaudeGitGuardTest extends TestCase {
 			return array( -1, '', 'not started' );
 		}
 		if ( null !== $input ) {
-			fwrite( $pipes[0], $input );
+			// A hook that ends before it reads (nothing on its PATH) closes the pipe: the write then fails with a
+			// broken pipe, by a race with the child's exit. What the hook answered is its status and output, read below.
+			@fwrite( $pipes[0], $input ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- see above.
 			fclose( $pipes[0] );
 		}
 		$out = (string) stream_get_contents( $pipes[1] );
