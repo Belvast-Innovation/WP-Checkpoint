@@ -81,6 +81,57 @@ final class SqlWriterTest extends TestCase {
 		}
 	}
 
+	public function test_under_such_a_charset_the_empty_string_is_hex_too(): void {
+		$w = new SqlWriter( 'gbk' );
+		$this->assertSame( "X''", $w->value( '', 'text' ), 'not a quoted string, which the import refuses under gbk' );
+		$this->assertSame( "X''", $w->value( '', 'binary' ) );
+		$this->assertSame( "''", ( new SqlWriter( 'utf8mb4' ) )->value( '', 'text' ), 'the control: as it always was elsewhere' );
+	}
+
+	public function test_a_text_column_whose_character_set_the_connection_does_not_carry_is_a_kind_of_its_own(): void {
+		// What SHOW FULL COLUMNS says of a column, to its character set.
+		$this->assertSame( 'utf8mb4', SqlWriter::column_charset( 'varchar(20)', 'utf8mb4_unicode_520_ci' ) );
+		$this->assertSame( 'utf8mb3', SqlWriter::column_charset( 'text', 'utf8_general_ci' ), 'two names of one set' );
+		$this->assertSame( 'utf8mb3', SqlWriter::column_charset( 'text', 'utf8mb3_bin' ) );
+		$this->assertSame( 'latin1', SqlWriter::column_charset( "enum('a','b')", 'LATIN1_SWEDISH_CI' ) );
+		$this->assertSame( 'utf8mb4', SqlWriter::column_charset( 'json', null ), 'the JSON type of MySQL: no collation, utf8mb4 text' );
+		$this->assertSame( 'utf8mb4', SqlWriter::column_charset( 'longtext', 'utf8mb4_bin' ), 'JSON as MariaDB has it' );
+		$this->assertSame( '', SqlWriter::column_charset( 'datetime', null ) );
+		$this->assertSame( '', SqlWriter::column_charset( 'int(11)', '' ) );
+		$this->assertSame( '', SqlWriter::column_charset( 'varbinary(8)', 'binary' ) );
+		$this->assertSame( '', SqlWriter::column_charset( 'text', 'not a name_ci' ) );
+
+		// Carried: the same set, and the sets whose every character has the same bytes in the connection's.
+		$carried = array( array( 'utf8mb4', 'utf8mb4' ), array( 'utf8', 'utf8mb3' ), array( 'utf8mb3', 'utf8' ), array( 'gbk', 'gbk' ), array( 'UTF8MB4', 'utf8mb4' ), array( 'utf8mb4', 'utf8mb3' ), array( 'utf8mb4', 'utf8' ), array( 'utf8mb4', 'ascii' ), array( 'utf8', 'ascii' ), array( 'latin1', 'ascii' ), array( 'utf8mb4', 'latin1' ), array( 'utf8', 'latin1' ) );
+		foreach ( $carried as $pair ) {
+			$this->assertTrue( SqlWriter::carries( $pair[0], $pair[1] ), implode( ' carries ', $pair ) );
+			$this->assertSame( 'text', SqlWriter::text_kind( $pair[0], $pair[1] ) );
+		}
+		$not = array( array( 'utf8mb4', 'latin2' ), array( 'utf8mb4', 'cp1252' ), array( 'utf8mb4', 'gbk' ), array( 'gbk', 'latin1' ), array( 'ascii', 'latin1' ), array( 'utf8mb3', 'utf8mb4' ), array( 'latin1', 'utf8mb4' ), array( 'gbk', 'utf8mb4' ), array( 'gbk', 'ascii' ), array( 'gbk', 'latin1' ), array( '', 'utf8mb4' ), array( '', 'ascii' ), array( 'not a name', 'utf8mb4' ) );
+		foreach ( $not as $pair ) {
+			$this->assertFalse( SqlWriter::carries( $pair[0], $pair[1] ), implode( ' does not carry ', $pair ) );
+			$this->assertSame( 'as:' . SqlWriter::charset_name( $pair[1] ), SqlWriter::text_kind( $pair[0], $pair[1] ) );
+		}
+		$this->assertSame( 'text', SqlWriter::text_kind( 'gbk', '' ), 'a column without a character set (a date) stays text' );
+
+		// The kind: selected as the column's own bytes, written as a literal of the column's set.
+		$this->assertSame( 'latin1', SqlWriter::kind_charset( 'as:latin1' ) );
+		foreach ( array( 'text', 'binary', 'numeric', 'bit', 'as:', 'as:two words', 'has:latin1' ) as $other ) {
+			$this->assertSame( '', SqlWriter::kind_charset( $other ), $other );
+		}
+		$this->assertSame( 'CAST(`a``b` AS BINARY)', SqlWriter::select_term( 'a`b', 'as:latin1' ) );
+		$this->assertSame( '`a`', SqlWriter::select_term( 'a', 'text' ), 'the control' );
+		foreach ( array( 'utf8mb4', 'gbk', '' ) as $connection ) {
+			$w = new SqlWriter( $connection );
+			$this->assertSame( "_latin1 X'c3a927'", $w->value( "\xc3\xa9'", 'as:latin1' ), $connection );
+			$this->assertSame( "_utf8mb4 X''", $w->value( '', 'as:utf8mb4' ), $connection );
+			$this->assertSame( 'NULL', $w->value( null, 'as:utf8mb4' ), $connection );
+			$this->assertSame( "_gbk X'3432'", $w->value( '42', 'as:gbk' ), 'text that looks like a number is still text' );
+		}
+		$this->expectException( \UnexpectedValueException::class );
+		SqlWriter::hex_as( 'x', "latin1 X'00', (SELECT 1)" );
+	}
+
 	public function test_identifiers_and_statement_heads(): void {
 		$this->assertSame( '`wp_posts`', SqlWriter::identifier( 'wp_posts' ) );
 		$this->assertSame( '`weird``name`', SqlWriter::identifier( 'weird`name' ) );

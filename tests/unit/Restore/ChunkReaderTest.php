@@ -265,6 +265,48 @@ final class ChunkReaderTest extends TestCase {
 		}
 	}
 
+	/**
+	 * Text of a column whose character set the connection does not carry is written as a hexadecimal literal of
+	 * that set; the reader takes exactly that form.
+	 */
+	public function test_a_hexadecimal_literal_of_a_character_set_is_read_at_every_read_size_and_nothing_like_it(): void {
+		$rows = SqlWriter::insert_head( 'wp_posts', array( 'ID', 'post_title' ) );
+		foreach ( array( 'utf8mb4', 'gbk' ) as $session ) {
+			$sql   = "/*!40101 SET NAMES {$session} */;\n" . $rows . "(1,_utf8mb4 X'e4b8ad'),(2,_latin1 X''),(3,NULL),\n(4, _gb18030 X'00ff' );\n" . $rows . "(5,_a X'41');\n";
+			$whole = $this->read( $sql );
+			$this->assertSame( array( 'set', 'insert', 'insert' ), array_column( $whole, 'kind' ), $session );
+			$this->assertSame( array( 4, 1 ), array( $whole[1]->rows, $whole[2]->rows ) );
+			$this->assertStringEndsWith( "VALUES (1,_utf8mb4 X'e4b8ad'),(2,_latin1 X''),(3,NULL),\n(4, _gb18030 X'00ff' )", $whole[1]->sql, 'as written' );
+			for ( $size = 1; $size <= 64; $size++ ) {
+				$this->assertEquals( $whole, $this->read( $sql, $size ), $session . ', read size ' . $size );
+			}
+		}
+		$head = "/*!40101 SET NAMES utf8mb4 */;\n";
+		$bad  = array(
+			"_utf8mb4 'x'"                       => 'a quoted string after the name',
+			"_utf8mb4  X'00'"                    => 'two spaces',
+			"_utf8mb4\tX'00'"                    => 'a tab',
+			"_utf8mb4X'00'"                      => 'no space',
+			"_UTF8MB4 X'00'"                     => 'upper case',
+			"_utf8mb4 x'00'"                     => 'a small x',
+			"_ X'00'"                            => 'no name',
+			'_' . str_repeat( 'a', 33 ) . " X'00'" => 'a name too long',
+			"_utf8mb4 X'zz'"                     => 'not hexadecimal',
+			"_utf8mb4 0x00"                      => 'another form of hexadecimal',
+			"_utf8mb4 X'00' COLLATE utf8mb4_bin" => 'something after it',
+			'_utf8mb4'                           => 'the name alone',
+			"_utf8mb4 (SELECT 1)"                => 'a subquery',
+		);
+		foreach ( $bad as $value => $what ) {
+			try {
+				$this->read( $head . $rows . '(1,' . $value . ");\n" );
+				$this->fail( $what );
+			} catch ( Refused $e ) {
+				$this->assertStringContainsString( 'INSERT with', $e->getMessage(), $what );
+			}
+		}
+	}
+
 	public function test_the_refusal_names_the_table_chunk_and_offset(): void {
 		try {
 			$this->read( "/*!40014 SET FOREIGN_KEY_CHECKS=0 */;\nUPDATE x;" );
