@@ -11,7 +11,8 @@ use PHPUnit\Framework\TestCase;
  * own, the code scanning reports the checks main requires on every pull request, and from the fetch of a pinned WP-CLI
  * on every step of the job that runs tests starts it (save the older one handed to the test of the plugin's refusal;
  * a step that runs tests is one naming bin/test-integration.sh, npm run test:integration or phpunit, and one that runs
- * them by any other name is not looked at). Read from the files as text: the
+ * them by any other name is not looked at), and every action is used at a whole commit, the same one wherever it is
+ * used (an action of the repository itself excepted; upper-case hexadecimal is not taken). Read from the files as text: the
  * jobs of a workflow are the blocks under "jobs:" that begin two spaces in, their comment lines left out (the comment
  * before a job is about the next one).
  */
@@ -458,6 +459,101 @@ final class WorkflowsTest extends TestCase {
 				$this->assertSame( 0, preg_match( '/^    name: Analyze/m', $other ), "$file, $id" );
 			}
 		}
+	}
+
+	/**
+	 * What the "uses:" lines of a workflow's text name, comment lines left out and quotes taken off.
+	 *
+	 * @param string $text A workflow's text.
+	 * @return string[] One per line, in the order of the text.
+	 */
+	public static function used( string $text ): array {
+		$used = array();
+		foreach ( explode( "\n", str_replace( "\r\n", "\n", $text ) ) as $line ) {
+			if ( 1 === preg_match( '/^\s*(?:-\s+)?uses:\s*(\S.*?)\s*(?:\s#.*)?$/', $line, $found ) ) {
+				$used[] = trim( $found[1], '"\'' );
+			}
+		}
+		return $used;
+	}
+
+	/**
+	 * Of what a workflow uses, what is not pinned to a commit: anything but "<path>@<40 hexadecimal characters>" and
+	 * an action of the repository itself ("./..."), which is of the commit that is checked out.
+	 *
+	 * @param string[] $used What used() gave.
+	 * @return string[] Those not pinned.
+	 */
+	public static function unpinned( array $used ): array {
+		return array_values(
+			array_filter(
+				$used,
+				static function ( string $name ): bool {
+					return 0 !== strpos( $name, './' ) && 1 !== preg_match( '/^[^@\s]+@[0-9a-f]{40}$/', $name );
+				}
+			)
+		);
+	}
+
+	public function test_every_action_a_workflow_uses_is_pinned_to_a_commit_the_same_one_wherever_it_is_used(): void {
+		$commits = array();
+		$count   = 0;
+		foreach ( self::workflows() as $file ) {
+			$text = (string) file_get_contents( self::root() . '/.github/workflows/' . $file );
+			$used = self::used( $text );
+			// Every line that says "uses:" was read, so none is left out of the check by the way it is written.
+			$this->assertSame( preg_match_all( '/^[^#\n]*\buses:/m', $text ), count( $used ), $file );
+			$this->assertSame( array(), self::unpinned( $used ), $file );
+			foreach ( $used as $name ) {
+				if ( 0 === strpos( $name, './' ) ) {
+					continue;
+				}
+				++$count;
+				list( $path, $commit ) = explode( '@', $name );
+				// The repository an action is in: its first two segments (github/codeql-action/init and .../analyze).
+				$commits[ implode( '/', array_slice( explode( '/', $path ), 0, 2 ) ) ][ $commit ] = true;
+			}
+		}
+		// The control: the scan finds what the workflows are known to use.
+		$this->assertGreaterThanOrEqual( 50, $count );
+		foreach ( array( 'actions/checkout', 'actions/cache', 'shivammathur/setup-php', 'github/codeql-action', 'WordPress/plugin-check-action' ) as $repository ) {
+			$this->assertArrayHasKey( $repository, $commits );
+		}
+		foreach ( $commits as $repository => $of ) {
+			$this->assertCount( 1, $of, $repository . ' is used at one commit' );
+		}
+	}
+
+	public function test_an_action_that_is_not_pinned_to_a_whole_commit_is_found(): void {
+		$commit = str_repeat( '0a1b2c3d', 5 );
+		$text   = "jobs:\n  a:\n    steps:\n"
+			. "      - uses: actions/checkout@{$commit} # v4\n"
+			. "      - name: Cache\n        uses: actions/cache@v4\n"
+			. "      - uses: actions/setup-node@" . substr( $commit, 0, 7 ) . " # v4\n"
+			. "      - uses: actions/upload-artifact@" . substr( $commit, 0, 39 ) . "\n"
+			. "      - uses: actions/download-artifact@" . strtoupper( $commit ) . "\n"
+			. "      - uses: \"github/codeql-action/init@main\"\n"
+			. "      - uses: github/codeql-action/analyze@{$commit}\n"
+			. "      - uses: owner/name\n"
+			. "      - uses: docker://alpine:3\n"
+			. "      - uses: ./.github/actions/local\n"
+			. "      # - uses: actions/commented@v1\n"
+			. "    uses: owner/name/.github/workflows/reused.yml@v2\r\n";
+		$used   = self::used( $text );
+		$this->assertCount( 11, $used, 'every line is read but the comment' );
+		$this->assertSame(
+			array(
+				'actions/cache@v4',
+				'actions/setup-node@' . substr( $commit, 0, 7 ),
+				'actions/upload-artifact@' . substr( $commit, 0, 39 ),
+				'actions/download-artifact@' . strtoupper( $commit ),
+				'github/codeql-action/init@main',
+				'owner/name',
+				'docker://alpine:3',
+				'owner/name/.github/workflows/reused.yml@v2',
+			),
+			self::unpinned( $used )
+		);
 	}
 
 	public function test_every_workflow_grants_read_only_at_the_top(): void {
