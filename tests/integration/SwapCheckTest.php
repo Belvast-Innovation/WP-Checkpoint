@@ -212,6 +212,17 @@ final class SwapCheckTest extends RestoreTestCase {
 		}
 	}
 
+	public function test_a_drop_in_of_the_backup_spelled_in_other_capitals_is_left_out_of_the_plan_as_a_drop_in_is(): void {
+		$files = self::files();
+		unset( $files['wp-content/object-cache.php'] );
+		$files['wp-content/Object-Cache.php'] = "<?php\n// The backup's drop-in, in other capitals.\n";
+		$files['wp-content/notes.txt']        = 'notes';
+		$job                                  = $this->run_restore( $this->start_restore( $this->backup( self::site_tables(), null, null, array( 'files' => $files ) ) ) );
+		$this->assertSame( Job::COMPLETED, $job->status, (string) $job->last_error );
+		// The control is the last name: an ordinary file at the top of other content is an entry of the plan.
+		$this->assertSame( array( 'plugins', 'uploads', 'languages', 'notes.txt' ), $this->plan_dirs( $job ), 'on a file system that folds case that name is the live object-cache.php' );
+	}
+
 	public function test_a_restore_left_as_it_was_written_passes_and_its_plan_is_complete(): void {
 		global $wpdb;
 		$q = $wpdb->base_prefix;
